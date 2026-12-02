@@ -56,6 +56,7 @@ FIELDS = (
     "ops", "copied_at", "filters", "alignment", "technique_source", "eels_role", "eels_role_source",
     "eels_group", "eels_linked", "derived_from", "custom_title", "survey", "dpc", "pca", "microscope", "curve_model", "atomic", "mask",
     "virtual", "disks", "beam", "calibration", "origin_map", "strain", "orientation", "templates", "polar",
+    "made_from", "timing",
 )
 # Bytes of a raw file hashed for its fingerprint.
 FINGERPRINT_BYTES = 1 << 20
@@ -270,6 +271,9 @@ def save_project(
             for ds_id in order:
                 ds = session.datasets[ds_id]
                 rec = {k: getattr(ds, k) for k in FIELDS}
+                if ds.made_from is not None:  # revisions start again on open: keep whether it is out of date
+                    rec["made_from"] = {**{k: v for k, v in ds.made_from.items() if k != "rev"},
+                                        "stale": session.is_stale(ds)}
                 rec["kind"] = ds.kind.value
                 rec["title"] = ds.title
                 rec["stored"] = {}
@@ -640,6 +644,7 @@ def open_project(
         with session._lock:
             session.files[fe["id"]].dataset_ids = [i for i in fe["dataset_ids"] if i in session.datasets]
     _restore_groups(session, project.get("eels_groups", {}), datasets)
+    session.settle_opened()
     return views, warnings
 
 
@@ -712,6 +717,8 @@ def _replay(session, ds, op: dict, repeat: bool) -> None:
     if kind == "rebin":
         ds.materialise()
         _rebin_in_place(ds, op["scale"])
+    elif kind == "rebin-4d":
+        session._rebin_4d(ds, op["factors"])
     elif kind == "rebin-series":
         ds.materialise()
         session._rebin_series(ds, op["scale"], op["time"])

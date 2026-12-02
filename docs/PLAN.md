@@ -2643,6 +2643,76 @@ moved between processes and plots at every step. Now:
   reload and are saved with an analysis; the cell's columns are placed
   again on loading, so the Cell plot comes back by itself.
 
+### 4.26c Propagating changes downstream (built: EELS and 4D-STEM, `ui-features`)
+
+When a dataset's data changes (rebin, ZLP alignment or energy shift in place,
+a re-run with new settings, a new calibration), what was made from it is
+**out of date** rather than remade on the spot; propagating redoes it from
+the new data on request, with its pixel settings following the new grid.
+
+- **Any dataset** made from another (not a file's own) records its source
+  then (`Dataset.made_from`: revision, size, each axis' size and scale), on
+  being added (`session._Datasets`) and whenever it is recomputed
+  (`Dataset.on_replace`). Out of date: the source's revision is another, or,
+  for a process made in calibrated units (`Process.calibrated`: polar
+  patterns), its calibration changed (`Session.is_stale`; the file summary
+  sends each dataset's `stale`). Sources in an in-situ series aren't tracked.
+- **Registry** (`si_viewer/propagation.py`): a `Process` per origin gives the
+  redo, its label, an estimate rate (s per MB), its source when not the
+  parent, whether it is `calibrated`, `cannot` (why not, before trying),
+  `applies` (when one origin covers several kinds) and `follows` (remade by
+  its source's redo: not a step of its own). A dataset whose origin has no
+  process is listed "No automatic redo" and left out of date. Core
+  processes: `propagators/eels.py` (background removal and its exponent map,
+  window and element maps, thickness, rebinned copies) and
+  `propagators/fourd.py` (polar transform, virtual images, disk detection
+  and the Bragg vector map, lattice fit, strain maps, orientation maps).
+- **Plugins** register the same way, e.g. the abTEM plugin's runs:
+  `from si_viewer.propagation import Param, Process, register` then
+  `register(Process("abtem-run", "HRTEM run", redo, params=…))`;
+  `redo(session, dataset, values)` remakes the dataset in place
+  (`replace_signal`) from `session.datasets[dataset.made_from["id"]]`, raising
+  `ValueError` (a message) when it can't.
+- **Current vs new** (`Process.params`): the settings in the source's pixels
+  as `Param`s (kind `length`, `x`, `y`, `area`, `intensity`, or `check`: no
+  rule; `space` signal or navigation; integer, odd, minimum). The rebin
+  factor of each axis is found from the grid (size ÷ f with the pixel × f;
+  a crop or calibration alone is 1), against the nearest source not itself
+  redone (`Session._unchanged_ancestor`; a table like the Bragg vectors is on
+  its source's pattern grid, `propagation.grid_of`). Suggestions: lengths and
+  positions ÷ f, areas ÷ f², summed intensities × f; rounded, odd, clamped
+  (then marked to check); unequal binning of x and y is marked too.
+- **Energy shifts:** ZLP alignment or a shift in place adds the shift to each
+  out-of-date dataset (`made_from["shift"]`); redoing moves its windows and
+  threshold with it.
+- **API:** `GET /api/datasets/{id}/propagation` (steps in order, each with
+  estimate, reason and `params` current → new), `POST
+  /api/datasets/{id}/propagate` `{params: {dataset id: {name: value}},
+  skip: [dataset id]}` (a job; the suggestions where not given; a skipped
+  one is left out of date with what is made from it; `{file, done,
+  failed}`). Each redo's
+  time is kept (`timing`) for the next estimate.
+- **Saved analyses** keep whether each was out of date (`settle_opened`).
+- **Datasets pane** (`state/propagation.ts`, `PropagateDialog.tsx`): an
+  outlined yellow triangle with a red arrow before the changed dataset's
+  chevron; hovering it (and while its dialog is open) draws the branches of
+  what would be redone red; out-of-date rows are dimmed. The dialog (the app
+  blurred behind it but the Datasets pane) lists each redo with its
+  estimate, nested under the redo it is made from (an orientation map under
+  its polar transform), each with a checkbox: unticked, it and what is
+  under it are left (and drawn grey); under each its settings current →
+  new, editable; Propagate runs the job.
+- **Orientation maps** sit under the polar patterns they matched in the
+  Datasets pane (`layoutTree`; their `parent_id` stays the 4D data).
+- **Older results:** polar patterns made before their record was saved are
+  redone with the settings `polar_scan` wrote into their metadata.
+- **Tests:** `test_propagation.py` (EELS chain, energy shift, failed steps,
+  rebinned copies, saved analyses, 4D Q rebin with suggested and edited
+  settings, calibration change, a plugin's process, an unregistered one).
+- **Next:** images and stacks (drift correction, masks), the atomic-column
+  processes (picks, cells, neighbourhoods), centring results (beam shifts,
+  origin map), DPC, digital dark fields; time binning of in-situ series.
+
 ### 4.27 Ideas from ptycho-quant-analysis (not planned yet)
 
 Noted from github.com/hexane360/ptycho-quant-analysis (notebooks on ZnMgSe,

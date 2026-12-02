@@ -415,18 +415,23 @@ def test_rerun_replaces_in_place(client, eels_cuzn):
     assert client.put("/api/datasets/nope/background", json={"options": CUZN}).status_code == 404
 
 
-def test_window_maps_of_the_result_follow_a_rerun(client, eels_cuzn):
+def test_window_maps_of_the_result_follow_a_rerun_when_propagated(client, eels_cuzn):
     si = _si(_open(client, eels_cuzn))
     bg_id = _remove(client, si, **CUZN)["result"]["dataset_id"]
     wm = client.post(f"/api/datasets/{bg_id}/window-maps", json={"lo": 940, "hi": 980}).json()["dataset"]
     before = _data(client, wm).copy()
     job = _wait(client, client.put(f"/api/datasets/{bg_id}/background", json={"options": {**CUZN, "model": "offset"}}).json())
     assert job["status"] == "done"
-    after = client.app.state.session.get_dataset(wm["id"])
+    session = client.app.state.session
+    after = session.get_dataset(wm["id"])
+    assert after.revision == wm["revision"] and session.is_stale(after)  # out of date, not remade
+    job = _wait(client, client.post(f"/api/datasets/{bg_id}/propagate").json())
+    assert job["status"] == "done", job
     assert after.revision == wm["revision"] + 1 and not np.array_equal(np.asarray(after.signal.data), before)
+    assert not session.is_stale(after)
 
 
-def test_rebin_of_the_source_recomputes_the_result(client, eels_cuzn):
+def test_rebin_of_the_source_recomputes_the_result_when_propagated(client, eels_cuzn):
     entry = _open(client, eels_cuzn)
     si = _si(entry)
     job = _remove(client, si, **CUZN)
@@ -438,6 +443,12 @@ def test_rebin_of_the_source_recomputes_the_result(client, eels_cuzn):
     r = client.post(f"/api/datasets/{si['id']}/rebin", json={"factors": [2, 2, 1]})
     assert r.status_code == 200, r.text
     datasets = {d["id"]: d for d in r.json()["file"]["datasets"]}
+    # Out of date until the change is propagated.
+    assert datasets[bg_id]["navigation_shape"] == [40, 50]
+    assert datasets[bg_id]["made_from"]["rev"] != datasets[si["id"]]["revision"]
+    job = _wait(client, client.post(f"/api/datasets/{si['id']}/propagate").json())
+    assert job["status"] == "done" and not job["result"]["failed"], job
+    datasets = {d["id"]: d for d in job["result"]["file"]["datasets"]}
     bg = datasets[bg_id]
     assert bg["navigation_shape"] == [20, 25] and bg["signal_shape"] == [11] and bg["revision"] == 1
     assert datasets[other_id]["navigation_shape"] == [20, 25] and datasets[other_id]["background"]["fast"] is False

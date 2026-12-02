@@ -288,8 +288,11 @@ export interface FileTree {
   dpcLinked: Map<string, string[]>;
 }
 
-/** The dataset ``d`` was made from, if it is in ``ids``. */
+/** The dataset ``d`` was made from, if it is in ``ids``: an orientation map's
+ * polar patterns (what it matched), else its parent. */
 const parentIn = (d: DatasetSummary, ids: Set<string>) => {
+  const polar = d.orientation?.output === "map" ? d.orientation.polar : undefined;
+  if (polar && polar !== d.parent_id && ids.has(polar)) return polar;
   const p = d.parent_id ?? d.derived_from;
   return p && p !== d.id && ids.has(p) ? p : null;
 };

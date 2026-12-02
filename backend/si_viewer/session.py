@@ -213,6 +213,15 @@ class Dataset:
     # A copy made by an operation run as a new dataset: how many of its
     # source's ``ops`` the source had then (its own ``ops`` follow).
     copied_at: int | None = None
+    # Made from another dataset (see ``propagation``): its source then, {"id",
+    # "rev" (the source's revision), "size" (its bytes), "grid" (each axis'
+    # size and scale), "shift" (eV the source's energy axis moved since)}.
+    # Out of date when the source's revision is another (``Session.is_stale``).
+    made_from: dict | None = None
+    # Its last redo: {"seconds", "size" (its source's bytes then)}.
+    timing: dict | None = None
+    # Called after its data is replaced (set by the session, see ``_Datasets``).
+    on_replace: object | None = field(default=None, repr=False, compare=False)
     # Non-destructive filters applied when the data is read (see
     # processing/filters.py); filter_rev is bumped whenever they change.
     filters: dict = field(default_factory=dict)
@@ -438,6 +447,8 @@ class Dataset:
         self.pixel_fits = self.curve_fits = None  # made from the old data
         self.thumbnails.clear()
         self.cache = {}  # a new dict: a result still being computed from the old data lands in the old one
+        if self.on_replace is not None:
+            self.on_replace(self)
 
     def refresh_data(self, signal) -> None:
         """Swap in other data of the same kind (the next frame): the same
@@ -510,6 +521,10 @@ class Dataset:
             },
             "revision": self.revision,
             "data_rev": self.data_rev,
+            # Its source and that source's revision when it was made: out of
+            # date when the source's is another.
+            "made_from": None if self.made_from is None else {
+                "id": self.made_from["id"], "rev": self.made_from["rev"]},
             "source_frame": self.source_frame,
             "rebinned": list(self.rebinned),
             "zlp_aligned": list(self.zlp_aligned),
@@ -630,7 +645,10 @@ class FileEntry:
             "embedded": self.saved_ref is not None,
             "experiment": experiment.summary() if experiment else None,
             "role": self.role(session) if experiment else None,
-            "datasets": [session.datasets[d].summary() for d in self.dataset_ids],
+            # Each with whether it is out of date (made from data, or a
+            # calibration, its source no longer has).
+            "datasets": [{**session.datasets[d].summary(), "stale": session.is_stale(session.datasets[d])}
+                         for d in self.dataset_ids],
         }
 
 
@@ -700,10 +718,36 @@ DECOMPOSITIONS: dict[str, tuple[str, bool]] = {
 }
 
 
+class _Datasets(dict):
+    """The session's datasets. One made from another (see
+    ``propagation.source_id``) records that source as it is then
+    (``made_from``), and again whenever it is recomputed (a rebinned copy
+    only when redone from its source: rebinning it in place is not)."""
+
+    def __setitem__(self, key, ds) -> None:
+        from . import propagation
+
+        super().__setitem__(key, ds)
+        if ds.made_from is None and ds.origin != "file":
+            src = self.get(propagation.source_id(ds))
+            if src is not None and src is not ds and src.insitu is None:  # of a series: snapshots of a frame
+                ds.made_from = propagation.stamp(src)
+        ds.on_replace = self._restamp
+
+    def _restamp(self, ds) -> None:
+        from . import propagation
+
+        if ds.made_from is None or ds.origin == "rebinned":
+            return
+        src = self.get(ds.made_from["id"])
+        if src is not None:
+            ds.made_from = propagation.stamp(src)
+
+
 class Session:
     def __init__(self) -> None:
         self.files: dict[str, FileEntry] = {}
-        self.datasets: dict[str, Dataset] = {}
+        self.datasets: dict[str, Dataset] = _Datasets()
         # Link groups of EELS spectrum images (two or more, at most one low
         # loss): group id -> member dataset ids.
         self.eels_groups: dict[str, list[str]] = {}
@@ -1286,8 +1330,7 @@ class Session:
         bg.replace_signal(signal)
         bg.background = options.model_dump()
         bg.rebinned = []
-        self._set_background_r(bg, r)
-        self._remake_window_maps(bg)
+        self._set_background_r(bg, r)  # its window maps are out of date until propagated
         return bg
 
     def rerun_background(self, bg: Dataset, options=None, report=lambda f: None) -> Dataset:
@@ -1440,6 +1483,156 @@ class Session:
             ids = self.files[src.file_id].dataset_ids
             ids.insert(ids.index(src.id) + 1, ds.id)
         return ds
+
+    # ---------- propagating a change downstream ----------
+
+    def is_stale(self, ds: Dataset) -> bool:
+        """``ds`` was made from data (or a calibration) its source no longer has."""
+        from . import propagation
+
+        mf = ds.made_from
+        src = self.datasets.get(mf["id"]) if mf else None
+        if src is None:
+            return False
+        if src.revision != mf["rev"]:
+            return True
+        p = propagation.process_of(ds)
+        return bool(p and p.calibrated and propagation.calibration_changed(mf, src))
+
+    def _made_children(self) -> dict[str, list[Dataset]]:
+        with self._lock:
+            out: dict[str, list[Dataset]] = {}
+            for d in self.datasets.values():
+                if d.made_from and d.made_from["id"] in self.datasets:
+                    out.setdefault(d.made_from["id"], []).append(d)
+            return out
+
+    def propagation(self, root: Dataset) -> list[dict]:
+        """What propagating ``root``'s change redoes, in order (each after its
+        source): its out-of-date datasets and everything made from them.
+        Each step: {id, title, process, source, source_title, seconds (an
+        estimate), reason (why it can't be redone, else None), params (its
+        settings the source's new grid changes: current → new)}."""
+        from . import propagation
+
+        children = self._made_children()
+        steps, ratio, redone, blocked = [], {}, set(), set()
+        queue = [d for d in children.get(root.id, []) if self.is_stale(d)]
+        while queue:
+            d = queue.pop(0)
+            if d.id in redone:
+                continue
+            redone.add(d.id)
+            src = self.datasets[d.made_from["id"]]
+            p = propagation.process_of(d)
+            # How the source's size changes: now (it isn't redone) or as its own redo's.
+            size = d.made_from.get("size") or 0
+            r = ratio.get(src.id) or (int(src.signal.data.nbytes) / size if size else 1.0)
+            ratio[d.id] = r
+            fresh_source = src.id not in redone
+            queue += children.get(d.id, [])
+            if p is not None and p.follows and not fresh_source:
+                continue  # remade with its source
+            changes: list = []
+            try:
+                if p is None:
+                    reason = "No automatic redo: make it again"
+                else:
+                    reason = p.cannot(self, d, src) if fresh_source and p.cannot is not None else None
+                    changes = [c.summary() for c in propagation.param_changes(d, self._unchanged_ancestor(d, redone))]
+            except Exception as e:  # a record it can't be redone from (older, incomplete)
+                reason, changes = f"Can't be redone ({type(e).__name__}): make it again", []
+            if src.id in blocked:
+                reason, changes = f"{src.title} isn't redone", []
+            if reason:
+                blocked.add(d.id)
+            steps.append({
+                "id": d.id, "title": d.title, "process": p.label if p else d.origin,
+                "source": src.id, "source_title": src.title,
+                "seconds": self._redo_estimate(d, p, size * r),
+                "reason": reason,
+                "params": changes,
+            })
+        return steps
+
+    def _unchanged_ancestor(self, d: Dataset, redone: set) -> Dataset:
+        """``d``'s source, or (that is redone too) the nearest source up its
+        chain that isn't: the grid a redo will be on."""
+        src = self.datasets[d.made_from["id"]]
+        seen = set()
+        while src.id in redone and src.made_from and src.made_from["id"] in self.datasets and src.id not in seen:
+            seen.add(src.id)
+            src = self.datasets[src.made_from["id"]]
+        return src
+
+    @staticmethod
+    def _redo_estimate(d: Dataset, p, source_bytes: float) -> float:
+        t = d.timing
+        if t and t.get("size"):
+            return t["seconds"] * source_bytes / t["size"]
+        return (p.rate if p else 0.0) * source_bytes / 1e6
+
+    def propagate(self, root: Dataset, params: dict | None = None, report=lambda f, m: None,
+                  skip: list[str] | None = None) -> dict:
+        """Redo what ``propagation(root)`` lists, in order, each with the new
+        settings its source's grid suggests and ``params`` ({dataset id:
+        {name: value}}) instead where given. One already remade by its
+        source's redo is left; one that fails is left out of date with what
+        was made from it. ``skip``: datasets not redone, with what is made
+        from them (left out of date, to propagate later). ``report(fraction,
+        message)`` before each (it may raise to cancel). Returns {done,
+        failed [{id, title, reason}]}."""
+        import time
+
+        from . import propagation
+
+        params = params or {}
+        steps = self.propagation(root)
+        suggested = {s["id"]: {c["name"]: c["new"] for c in s["params"]} for s in steps}
+        done, failed, left, held, skip = [], [], set(), set(), set(skip or [])
+        for k, step in enumerate(steps):
+            d = self.datasets.get(step["id"])
+            if d is None or d.made_from is None or not self.is_stale(d):
+                continue  # gone, or remade with its source
+            if d.id in skip or d.made_from["id"] in held:
+                held.add(d.id)  # skipped, or below one: left out of date
+                continue
+            p = propagation.process_of(d)
+            if d.made_from["id"] in left or p is None or step["reason"]:
+                left.add(d.id)
+                if p is None or step["reason"]:
+                    failed.append({"id": d.id, "title": d.title, "reason": step["reason"]})
+                continue
+            report(k / len(steps), f"{step['process']}: {d.title}")
+            src = self.datasets[d.made_from["id"]]
+            values = {**suggested.get(d.id, {}), **params.get(d.id, {})}
+            t0 = time.perf_counter()
+            try:
+                p.redo(self, d, values)
+            except Exception as e:  # noqa: BLE001  one step failing leaves the others to be redone
+                from .jobs import Cancelled
+
+                if isinstance(e, Cancelled):
+                    raise
+                reason = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"
+                failed.append({"id": d.id, "title": d.title, "reason": reason})
+                left.add(d.id)
+                continue
+            d.made_from = propagation.stamp(src)
+            d.timing = {"seconds": time.perf_counter() - t0, "size": int(src.signal.data.nbytes)}
+            done.append(d.id)
+        return {"done": done, "failed": failed}
+
+    def settle_opened(self) -> None:
+        """After an analysis is opened: what was saved out of date is again
+        (``made_from`` saved with "stale" instead of a revision)."""
+        for d in list(self.datasets.values()):
+            mf = d.made_from
+            if mf and "stale" in mf:
+                src = self.datasets.get(mf["id"])
+                stale = mf.pop("stale")
+                if src is not None:
+                    mf["rev"] = src.revision - (1 if stale else 0)
 
     # ---------- drift-corrected sum of an in-situ series ----------
 
@@ -1654,8 +1847,7 @@ class Session:
         dd.source_frame = frame
         dd.replace_signal(signal)
         dd.deconvolution = {**options.model_dump(), "low_loss_id": ll.id if ll else None}
-        dd.rebinned = []
-        self._remake_window_maps(dd)
+        dd.rebinned = []  # its window maps are out of date until propagated
         return dd
 
     # ---------- thickness of a low loss (EELS) ----------
@@ -3584,6 +3776,12 @@ class Session:
         from .processing.zlp import round_energy
 
         self._drop_fits(d)  # made from the old data: fit again to update
+        if d.insitu is None:
+            # What was made from it is out of date until the change is
+            # propagated; its energies then move with the axis.
+            for c in self._made_children().get(d.id, []):
+                c.made_from["shift"] = round_energy(c.made_from.get("shift", 0.0) + shift)
+            return
         for m in self.computed_maps(d):
             new_map = self._make_map(d, m.element)
             if new_map is None:
@@ -4010,16 +4208,15 @@ class Session:
         self._drop_fits(si)
         for d in self.zlp_shift_maps(si):
             self._remove(d)  # made at the old size: refit or align again to update
-        for m in self.computed_maps(si):
-            new_map = self._make_map(si, m.element)
-            if new_map is None:  # its line left the (rebinned) energy range
-                self._remove(m)
-            else:
-                m.replace_signal(new_map)
-        self._remake_window_maps(si)
-        if si.insitu is None:  # of an in-situ series they are snapshots of a frame, as they were made
-            self._remake_backgrounds(si)
-            self._remake_thickness(si)
+        if si.insitu is not None:  # its maps follow the frame shown
+            for m in self.computed_maps(si):
+                new_map = self._make_map(si, m.element)
+                if new_map is None:  # its line left the (rebinned) energy range
+                    self._remove(m)
+                else:
+                    m.replace_signal(new_map)
+            self._remake_window_maps(si)
+        # Else what was made from it is out of date until the change is propagated.
         if si.origin == "background":
             for r in self._background_r_maps(si):
                 self._remove(r)  # made at the old size: re-run from the source to update
@@ -4112,6 +4309,8 @@ class Session:
             if getattr(rebinned, "_lazy", False):
                 rebinned.compute(show_progressbar=False)
         ds.replace_signal(rebinned)
+        # What a saved analysis redoes on the raw data (summary order: y, x, ky, kx).
+        ds.ops.append(_op({"op": "rebin-4d", "factors": [int(f) for f in factors]}))
         return [ds]
 
     @staticmethod

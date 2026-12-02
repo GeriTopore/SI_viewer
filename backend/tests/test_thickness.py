@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from conftest import propagate
 from si_viewer.app import create_app
 from si_viewer.io import load_file
 from si_viewer.processing import thickness as T
@@ -495,6 +496,8 @@ def test_rebinning_the_low_loss_recomputes_it(client, tmp_path):
     # Rebinned from the core loss: the whole group is.
     r = client.post(f"/api/datasets/{hl['id']}/rebin", json={"factors": [2, 2, 1]})
     assert r.status_code == 200, r.text
+    assert client.get(f"/api/datasets/{auto['id']}").json()["revision"] == 0  # out of date until propagated
+    propagate(client, ll["id"])
     files = {d["id"]: d for f in client.get("/api/files").json() for d in f["datasets"]}
     t = files[auto["id"]]
     assert t["signal_shape"] == [4, 3] and t["revision"] == 1 and t["thickness"]["threshold"] == "auto"
@@ -508,18 +511,20 @@ def test_rebinning_the_low_loss_recomputes_it(client, tmp_path):
     assert fixed["id"] == auto["id"] and fixed["revision"] == 2  # replaced, not added
     r = client.post(f"/api/datasets/{ll['id']}/rebin", json={"factors": [1, 2, 1]})
     assert r.status_code == 200, r.text
-    again = {d["id"]: d for d in r.json()["file"]["datasets"]}[fixed["id"]]
+    again = {d["id"]: d for d in propagate(client, ll["id"])["file"]["datasets"]}[fixed["id"]]
     assert again["signal_shape"] == [2, 3] and again["revision"] == 3 and again["thickness"]["threshold"] == 6.0
 
 
-def test_a_rebin_that_leaves_no_room_removes_it(client, tmp_path):
+def test_a_rebin_that_leaves_no_room_leaves_it_out_of_date(client, tmp_path):
     _, _, ll = _open_low_loss(client, tmp_path, shape=(4, 4))
     t = _made(_run(client, ll, window=58.0))[0]  # searches 1–59 eV: just inside -20–59.5
     assert t["thickness"]["window"] == 58.0
     # 4 eV channels: the spectrum then ends at 56 eV.
     r = client.post(f"/api/datasets/{ll['id']}/rebin", json={"factors": [1, 1, 8]})
     assert r.status_code == 200, r.text
-    assert t["id"] not in {d["id"] for d in r.json()["file"]["datasets"]}
+    result = propagate(client, ll["id"])
+    assert [f["id"] for f in result["failed"]] == [t["id"]]
+    assert client.app.state.session.is_stale(client.app.state.session.get_dataset(t["id"]))
 
 
 def test_changing_the_filters_recomputes_it(client, tmp_path):

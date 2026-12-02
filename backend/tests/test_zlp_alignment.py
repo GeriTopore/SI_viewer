@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import propagate
 from si_viewer.app import create_app
 from si_viewer.processing.thickness import ThicknessOptions, thickness_map
 from si_viewer.processing.zlp import ZlpOptions, align_zero_loss_peak
@@ -338,6 +339,10 @@ def test_what_was_made_from_them_is_remade(client, tmp_path):
     assert job["status"] == "done", job
     shift = job["result"]["shift"]
     assert shift == pytest.approx(3.0, abs=0.1)
+    # Out of date until the change is propagated (the low loss's, and the core loss's aligned with it).
+    assert _children(client, ll, "window")[0]["revision"] == window["revision"]
+    propagate(client, ll["id"])
+    propagate(client, hl["id"])
 
     # The window map: the same dataset, on the plasmon again (the window moved with the axis).
     (win,) = _children(client, ll, "window")
@@ -369,7 +374,7 @@ def test_what_was_made_from_them_is_remade(client, tmp_path):
     assert np.ptp(centre) < 0.15
 
 
-def test_what_no_longer_fits_is_removed(client, tmp_path):
+def test_what_no_longer_fits_is_left_out_of_date(client, tmp_path):
     c, ll, hl = _open_pair(client, tmp_path)
     top = float(ENERGY[-1])
     _post(client, f"/api/datasets/{ll['id']}/window-maps", lo=top - 0.1, hi=top)
@@ -380,9 +385,11 @@ def test_what_no_longer_fits_is_removed(client, tmp_path):
 
     assert _align(client, ll)["status"] == "done"
     # The axis moved up by 3 eV: the window at its top and the threshold at its end left it.
-    (window,) = _children(client, ll, "window")
-    assert window["window"]["lo"] == pytest.approx(13.0, abs=0.1)
-    assert _children(client, ll, "thickness") == []
+    result = propagate(client, ll["id"])
+    assert len(result["done"]) == 1 and len(result["failed"]) == 2
+    windows = _children(client, ll, "window")
+    assert len(windows) == 2 and sum(w["window"]["lo"] == pytest.approx(13.0, abs=0.1) for w in windows) == 1
+    assert len(_children(client, ll, "thickness")) == 1  # kept, out of date
     assert len(_children(client, ll, "zlp-shift")) == 1
 
 
@@ -537,6 +544,7 @@ def test_a_core_loss_is_shifted_by_hand(client, tmp_path):
     assert s.signal.axes_manager.signal_axes[0].offset == pytest.approx(before + 2.5)
     np.testing.assert_array_equal(s.signal.data, data)  # the counts are where they were
     assert s.zlp_aligned == ["shifted +2.5 eV"] and s.ops[-1]["op"] == "energy-shift"
+    propagate(client, hl["id"])
     assert _dataset(client, wm["id"]).window["lo"] == pytest.approx(442.5)  # the window moved with it
 
     # As a new dataset: the source stays.

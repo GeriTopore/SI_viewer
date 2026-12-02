@@ -10,6 +10,7 @@
   --selected: #e2ebfb;
   --danger-bg: #fdecec;
   --danger: #b42318;
+  --propagate: #c99a06;
   --ok: #1f9d55;
 
   --badge-image: #3b82f6;
@@ -59,6 +60,7 @@
   --selected: #23324d;
   --danger-bg: #3a1d1d;
   --danger: #ff8a80;
+  --propagate: #f5c518;
   color-scheme: dark;
 }
 
@@ -6925,4 +6927,164 @@ kbd {
 /* A list row without an eye (Orientation mapping's phases): swatch, name, remove. */
 .layer-row.no-eye {
   grid-template-columns: 18px 1fr 18px;
+}
+
+/* Propagating a change: the triangle on the dataset that changed; hovering it
+   draws the branches of what would be redone red; out-of-date rows are dimmed. */
+.propagate-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.propagate-button .propagate-triangle {
+  stroke: var(--propagate);
+}
+
+.propagate-button .propagate-arrow {
+  stroke: var(--danger);
+}
+
+.propagate-button:hover svg,
+.propagate-button:focus-visible svg {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--propagate) 60%, transparent));
+}
+
+/* List rows with the triangle: a column of its own, before the chevron. */
+.dataset.has-propagate {
+  grid-template-columns: 18px auto minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.has-results {
+  grid-template-columns: 18px 10px auto minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.no-badge {
+  grid-template-columns: 18px minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.no-badge.has-results {
+  grid-template-columns: 18px 10px minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate {
+  padding-left: 0;
+}
+
+li.propagate-path {
+  --tree-line: var(--danger);
+}
+
+/* Off the path, a sibling below on it: only the trunk past it is red. */
+:is(.type-group, .tree-children-row) > .dataset-list > li.propagate-trunk::before {
+  background: var(--danger);
+}
+
+.out-of-date .dataset-name,
+.out-of-date .thumb img {
+  opacity: 0.55;
+}
+
+.propagate-table .propagate-target {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.propagate-table tfoot td {
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.propagate-skipped td {
+  color: var(--muted);
+}
+
+.propagate-table td.num {
+  white-space: nowrap;
+}
+
+.propagate-table .propagate-tick {
+  width: 20px;
+}
+
+.propagate-table .propagate-tick input {
+  margin: 0;
+  accent-color: var(--danger);
+}
+
+.propagate-table .propagate-process {
+  white-space: nowrap;
+}
+
+.propagate-branch {
+  color: var(--danger);
+  margin-right: 4px;
+}
+
+.propagate-skipped .propagate-branch {
+  color: var(--muted);
+}
+
+/* The propagation dialog: the app blurred behind it, the Datasets pane (the
+   path to be redone drawn red) kept clear above the blur, for looking only. */
+.propagate-backdrop {
+  background: rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+body.propagating .sidebar {
+  position: relative;
+  z-index: 11;
+  pointer-events: none;
+}
+
+/* Current → new settings of a redo, under its step. */
+.propagate-params-row > td {
+  padding-top: 0;
+}
+
+.propagate-params {
+  width: 100%;
+  margin: 0 0 6px;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.propagate-params th {
+  font-weight: 500;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+
+.propagate-params td {
+  padding: 2px 6px;
+  border-left: 2px solid color-mix(in srgb, var(--propagate) 55%, transparent);
+}
+
+.propagate-params td + td {
+  border-left: none;
+}
+
+.propagate-params input.cell-input {
+  width: 72px;
+  text-align: right;
+}
+
+.propagate-check td:first-child {
+  border-left-color: var(--danger);
+}
+
+.propagate-check input.cell-input {
+  border-color: var(--danger);
 }

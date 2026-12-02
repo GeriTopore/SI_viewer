@@ -576,6 +576,35 @@ export interface EelsPartner {
   group: string | null;
 }
 
+/** One redo of a propagation, in order (each after its source). */
+export interface PropagationStep {
+  id: string;
+  title: string;
+  process: string;
+  source: string;
+  source_title: string;
+  /** Estimated seconds. */
+  seconds: number;
+  /** Why it can't be redone (then it and what is made from it stay out of date). */
+  reason: string | null;
+  /** Its settings the source's new grid changes: current → suggested. */
+  params: PropagationParam[];
+}
+
+/** A setting of a redo that follows the source's grid (pixels, channels). */
+export interface PropagationParam {
+  name: string;
+  label: string;
+  unit: string;
+  current: number | string | null;
+  new: number | string | null;
+  /** How the new value was found, e.g. "÷ 4: pattern binned ×4". */
+  rule: string | null;
+  /** No exact rule, or the value had to be clamped: for the user to decide. */
+  check: boolean;
+  integer: boolean;
+}
+
 export interface DatasetSummary {
   id: string;
   file_id: string;
@@ -711,6 +740,11 @@ export interface DatasetSummary {
   parent_id: string | null;
   /** Bumped when the data is recomputed or rebinned. */
   revision: number;
+  /** Made by a process that can be redone: its source and that source's
+   * revision then (out of date when the source's is another). */
+  made_from?: { id: string; rev: number } | null;
+  /** Out of date: made from data (or a calibration) its source no longer has. */
+  stale?: boolean;
   /** Bumped when the data is replaced by other data of the same kind (the next
    * frame of an in-situ series): refetch, but keep contrast and zoom. */
   data_rev: number;
@@ -1488,6 +1522,7 @@ export const api = {
     }),
   closeFile: (id: string) => request<void>(`/api/files/${id}`, { method: "DELETE" }),
   getDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}`),
+  propagation: (id: string) => request<{ steps: PropagationStep[]; seconds: number }>(`/api/datasets/${id}/propagation`),
   loadDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}/load`, { method: "POST" }),
   navigators: (id: string) => request<NavigatorSource[]>(`/api/datasets/${id}/navigators`),
   calibrate: (id: string, axes: AxisCalibration[]) =>

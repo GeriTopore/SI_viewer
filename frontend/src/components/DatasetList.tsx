@@ -19,6 +19,8 @@ import { openAlignment } from "./AlignSection";
 import { RenameInput } from "./RenameInput";
 import { FitQuantitySwitch } from "./FitQuantitySwitch";
 import { ExportDialog } from "./ExportDialog";
+import { PropagateDialog } from "./PropagateDialog";
+import { madeFrom, propagationOf } from "../state/propagation";
 import { useExportFormats } from "../download";
 
 /** How many datasets are under ``id`` in ``tree``, at any depth. */
@@ -100,6 +102,11 @@ export function DatasetList() {
   // Right-click on a type group's row (Batch export…), and the Export dialog.
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; ds: DatasetSummary[] } | null>(null);
   const [exporting, setExporting] = useState<DatasetSummary[] | null>(null);
+  // Propagating a change: the triangle hovered (its downstream drawn red) and the one clicked.
+  const [hoverRoot, setHoverRoot] = useState<string | null>(null);
+  const [propagating, setPropagating] = useState<DatasetSummary | null>(null);
+  // The dialog's unticked steps: they and what is made from them aren't drawn red.
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const exportFormats = useExportFormats();
   // Link groups: candidates for the right-clicked EELS spectrum image.
   const [partners, setPartners] = useState<EelsPartner[] | null>(null);
@@ -180,6 +187,40 @@ export function DatasetList() {
   }
 
   const { colourOf, items } = layoutPane(files);
+  const all = allDatasets(files);
+  const prop = propagationOf(all);
+  // Drawn red while the triangle is hovered or its dialog is open (its ticked steps).
+  const shownRoot = propagating?.id ?? hoverRoot;
+  const affected = shownRoot ? prop.affected.get(shownRoot) : undefined;
+  const below = propagating && skipped.size ? new Set([...skipped, ...madeFrom(all, skipped)]) : undefined;
+  const downstream = affected && below ? new Set([...affected].filter((id) => !below.has(id))) : affected;
+  const pathClass = (on: boolean | undefined) => (on ? " propagate-path" : "");
+  // Off the path but a later sibling on it: the trunk past it is red, its own branch isn't.
+  const trunkClass = (on: boolean | undefined) => (on ? " propagate-trunk" : "");
+  const laterOnPath = (ids: string[][], i: number) =>
+    !!downstream && ids.slice(i + 1).some((r) => r.some((id) => downstream.has(id)));
+  const propagateButton = (d: DatasetSummary) =>
+    prop.roots.has(d.id) ? (
+      <button
+        className="propagate-button"
+        title="Propagate the change"
+        aria-label={`Propagate the change of ${d.title}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setHoverRoot(null);
+          setPropagating(d);
+        }}
+        onMouseEnter={() => setHoverRoot(d.id)}
+        onMouseLeave={() => setHoverRoot(null)}
+        onFocus={() => setHoverRoot(d.id)}
+        onBlur={() => setHoverRoot(null)}
+        onKeyDown={(e) => e.stopPropagation()}
+      >
+        <PropagateIcon />
+      </button>
+    ) : null;
+  const outOfDate = (d: DatasetSummary) => (prop.outOfDate.has(d.id) ? " out-of-date" : "");
+  const rowTitle = (d: DatasetSummary) => datasetTooltip(d, parentTitle(d)) + (prop.outOfDate.has(d.id) ? " · out of date" : "");
   const titles = new Map(allDatasets(files).map((x) => [x.id, x.title]));
   const titleOf = (d: DatasetSummary) =>
     renaming === d.id ? (
@@ -214,23 +255,25 @@ export function DatasetList() {
   // `inGroup`: a member of a type group, whose header already names the type
   // (list view only; the cards keep their badge). The dataset's results
   // follow it, one level in.
-  const renderDataset = (d: DatasetSummary, tree: FileTree, inGroup = false) => {
+  const renderDataset = (d: DatasetSummary, tree: FileTree, inGroup = false, trunk = false) => {
     const kids = tree.children.get(d.id);
+    const open = !!kids && !foldedNodes[d.id];
     return (
       <Fragment key={d.id}>
-        {renderRow(d, tree, inGroup)}
-        {kids && !foldedNodes[d.id] && (
-          <li className="tree-children-row">
+        {renderRow(d, tree, inGroup, trunk)}
+        {open && (
+          <li className={`tree-children-row${pathClass(downstream && kids.some((k) => rowIds(k).some((id) => downstream.has(id))))}${trunkClass(trunk)}`}>
             <ul className={listClass}>{renderRows(kids, tree)}</ul>
           </li>
         )}
       </Fragment>
     );
   };
-  const renderRow = (d: DatasetSummary, tree: FileTree, inGroup: boolean) =>
+  // ``trunk``: something on the path follows it (its trunk carries on red).
+  const renderRow = (d: DatasetSummary, tree: FileTree, inGroup: boolean, trunk = false) =>
     listMode === "grid" ? (
-      <li className={tree.children.has(d.id) ? "tree-node" : undefined}>
-        <div {...itemProps(d, "dataset-card")} title={datasetTooltip(d, parentTitle(d))}>
+      <li className={`${tree.children.has(d.id) ? "tree-node" : ""}${pathClass(downstream?.has(d.id))}${trunkClass(trunk && !downstream?.has(d.id))}` || undefined}>
+        <div {...itemProps(d, `dataset-card${outOfDate(d)}`)} title={rowTitle(d)}>
           <span className={`thumb thumb-${d.kind}`}>
             <img src={thumbnailUrl(d)} alt="" loading="lazy" draggable={false} />
             {isColourMap(d) && <MapTint d={d} />}
@@ -239,6 +282,7 @@ export function DatasetList() {
           </span>
           <span className="dataset-title">
             {nodeToggle(d, tree)}
+            {propagateButton(d)}
             {isColourMap(d) && <ColourDot d={d} />}
             <LinkGlyph d={d} files={files} colour={colourOf.get(d.id)} dpc={tree.dpcLinked.get(d.id)} />
             {titleOf(d)}
@@ -247,11 +291,12 @@ export function DatasetList() {
         </div>
       </li>
     ) : (
-      <li className={tree.children.has(d.id) ? "tree-node" : undefined}>
+      <li className={`${tree.children.has(d.id) ? "tree-node" : ""}${pathClass(downstream?.has(d.id))}${trunkClass(trunk && !downstream?.has(d.id))}` || undefined}>
         <div
-          {...itemProps(d, `${inGroup ? "dataset no-badge" : "dataset"}${tree.children.has(d.id) ? " has-results" : ""}`)}
-          title={datasetTooltip(d, parentTitle(d))}
+          {...itemProps(d, `${inGroup ? "dataset no-badge" : "dataset"}${tree.children.has(d.id) ? " has-results" : ""}${prop.roots.has(d.id) ? " has-propagate" : ""}${outOfDate(d)}`)}
+          title={rowTitle(d)}
         >
+          {propagateButton(d)}
           {/* Before the badge, as a type group's chevron is. */}
           {nodeToggle(d, tree)}
           {!inGroup && <span className={badgeClass(d)}>{kindLabel(d)}</span>}
@@ -271,7 +316,7 @@ export function DatasetList() {
     const isCollapsed = !!collapsedTypes[g.key];
     const active = isCollapsed && g.ds.some((d) => highlighted.has(d.id) || d.id === focusId);
     return (
-      <li key={g.key} className={`type-group${isCollapsed ? " collapsed" : ""}${active ? " active" : ""}`}>
+      <li key={g.key} className={`type-group${isCollapsed ? " collapsed" : ""}${active ? " active" : ""}${pathClass(g.ds.some((d) => downstream?.has(d.id)))}`}>
         <div className="type-group-header">
           <button
             className="type-group-toggle"
@@ -290,15 +335,19 @@ export function DatasetList() {
           </button>
           <FitQuantitySwitch ds={g.ds} />
         </div>
-        {!isCollapsed && <ul className={listClass}>{g.ds.map((d) => renderDataset(d, tree, true))}</ul>}
+        {!isCollapsed && (
+          <ul className={listClass}>
+            {g.ds.map((d, i) => renderDataset(d, tree, true, laterOnPath(g.ds.map((x) => [x.id]), i)))}
+          </ul>
+        )}
       </li>
     );
   };
   // One level of a file's tree: datasets, type groups and link boxes.
   const renderRows = (rows: RowItem[], tree: FileTree): ReactNode[] =>
-    rows.map((it) =>
+    rows.map((it, i) =>
       it.type === "dataset" ? (
-        renderDataset(it.d, tree)
+        renderDataset(it.d, tree, false, laterOnPath(rows.map(rowIds), i))
       ) : it.type === "types" ? (
         renderTypes(it, tree)
       ) : (
@@ -426,7 +475,22 @@ export function DatasetList() {
       )}
       {rebinTarget && <RebinDialog d={rebinTarget} onClose={() => setRebinTarget(null)} />}
       {exporting && <ExportDialog datasets={exporting} onClose={() => setExporting(null)} />}
+      {propagating && <PropagateDialog d={propagating} onClose={() => setPropagating(null)} onSkip={setSkipped} />}
     </>
+  );
+}
+
+/** The datasets of one row of a tree level (a dataset, a type group's, a link box's). */
+const rowIds = (it: RowItem): string[] => (it.type === "dataset" ? [it.d.id] : it.ds.map((d) => d.id));
+
+/** A yellow triangle with a right-angled arrow: a change that can be propagated downstream. */
+function PropagateIcon() {
+  return (
+    // The arrow (↳) is centred on the triangle's centroid (9, 11.3).
+    <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden fill="none" strokeLinecap="round" strokeLinejoin="round">
+      <path className="propagate-triangle" d="M9 2 16.8 15.6H1.2Z" strokeWidth="1.5" />
+      <path className="propagate-arrow" d="M6.9 8.4V12.6H11.6M10 11 11.6 12.6 10 14.2" strokeWidth="1.5" />
+    </svg>
   );
 }
 

@@ -1,13 +1,14 @@
 import { useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
 import type { DatasetSummary } from "../api/client";
 import { datasetTooltip, kindLabel, shapeLabel } from "../format";
-import { canDelete, layoutPane, layoutTree, useDatasets, workspaceOf, type FileTree, type RowItem } from "../state/datasets";
+import { allDatasets, canDelete, layoutPane, layoutTree, useDatasets, workspaceOf, type FileTree, type RowItem } from "../state/datasets";
 import { useExportFormats } from "../download";
 import { useUi } from "../state/ui";
 import { ContextMenu } from "./ContextMenu";
 import { badgeClass } from "./DatasetList";
 import { ExportDialog } from "./ExportDialog";
 import { RenameInput } from "./RenameInput";
+import { usePropagate } from "./usePropagate";
 
 /** Focus mode of the datasets pane (Shift F over it): everything in the
  * highlighted dataset's workspace (its file, or the folder or link group it
@@ -15,7 +16,8 @@ import { RenameInput } from "./RenameInput";
  * everything made from it. Nodes fold; results of one type are one node that
  * opens into a list. Drag to pan. Right-click a dataset to show it (or
  * double-click it: focus mode closes and the main view shows it), rename,
- * export or delete it, as in the list. */
+ * export or delete it, as in the list. A change to propagate has its
+ * triangle, as in the list. */
 export function ProcessTree() {
   const files = useDatasets((s) => s.files);
   const focusId = useDatasets((s) => s.focusId);
@@ -29,6 +31,7 @@ export function ProcessTree() {
   const [exporting, setExporting] = useState<DatasetSummary[] | null>(null);
   const exportFormats = useExportFormats();
   const pan = usePan();
+  const { prop, downstream, button: propagateButton, dialog } = usePropagate(allDatasets(files));
 
   const data = useMemo(() => {
     const file = files.find((f) => f.datasets.some((d) => d.id === current));
@@ -89,12 +92,15 @@ export function ProcessTree() {
 
   const card = (d: DatasetSummary, extra = "") => (
     <div
-      className={`process-tree-card${d.id === current ? " current" : ""}${extra}`}
-      title={datasetTooltip(d, d.parent_id ? titles.get(d.parent_id) : undefined)}
+      className={`process-tree-card${d.id === current ? " current" : ""}${prop.outOfDate.has(d.id) ? " out-of-date" : ""}${extra}`}
+      title={datasetTooltip(d, d.parent_id ? titles.get(d.parent_id) : undefined) + (prop.outOfDate.has(d.id) ? " · out of date" : "")}
       onContextMenu={(e) => onMenu(e, d)}
       onDoubleClick={() => renaming !== d.id && show(d)}
     >
-      <span className={badgeClass(d)}>{kindLabel(d)}</span>
+      <span className="process-tree-head">
+        {propagateButton(d)}
+        <span className={badgeClass(d)}>{kindLabel(d)}</span>
+      </span>
       {renaming === d.id ? (
         <RenameInput d={d} onDone={() => setRenaming(null)} />
       ) : (
@@ -104,12 +110,34 @@ export function ProcessTree() {
     </div>
   );
 
-  const node = (d: DatasetSummary, tree: FileTree) => {
+  // One level of a tree: its nodes, with the path being propagated drawn red
+  // (each node on it, and the bar from the parent to it).
+  const level = (rows: RowItem[], tree: FileTree) => {
+    const entries = rows.flatMap((it) =>
+      it.type !== "types" || it.ds.some((d) => tree.children.get(d.id)?.length)
+        ? members(it).map((d) => ({ ids: [d.id], el: (c: string) => node(d, tree, c) }))
+        : [{ ids: it.ds.map((d) => d.id), el: (c: string) => group(it, c) }],
+    );
+    const on = entries.map((e) => !!downstream && e.ids.some((id) => downstream.has(id)));
+    const mid = (entries.length - 1) / 2;
+    const items = entries.map((e, i) => {
+      const before = on.slice(0, i).some(Boolean);
+      const after = on.slice(i + 1).some(Boolean);
+      // The bar runs from each node on the path to the middle (under the parent).
+      const left = i < mid ? before : i > mid ? on[i] || after : before;
+      const right = i < mid ? on[i] || before : i > mid ? after : after;
+      return e.el(`${on[i] ? " pt-on" : ""}${left ? " pt-bar-l" : ""}${right ? " pt-bar-r" : ""}`);
+    });
+    return { on: on.some(Boolean), items };
+  };
+
+  const node = (d: DatasetSummary, tree: FileTree, cls = "") => {
     const rows = tree.children.get(d.id) ?? [];
     const isFolded = folded.has(d.id);
     const count = rows.reduce((n, it) => n + members(it).length, 0);
+    const below = rows.length > 0 && !isFolded ? level(rows, tree) : null;
     return (
-      <li key={d.id}>
+      <li key={d.id} className={cls.trim() || undefined}>
         {card(d)}
         {rows.length > 0 && (
           <button
@@ -121,18 +149,16 @@ export function ProcessTree() {
             {isFolded ? `+${count}` : "−"}
           </button>
         )}
-        {rows.length > 0 && !isFolded && <ul className="process-tree-level">{rows.map((it) => row(it, tree))}</ul>}
+        {below && <ul className={`process-tree-level${below.on ? " pt-on" : ""}`}>{below.items}</ul>}
       </li>
     );
   };
 
-  const row = (it: RowItem, tree: FileTree) => {
-    if (it.type !== "types") return members(it).map((d) => node(d, tree));
-    // Results of one type with nothing made from them: one node, a list.
-    if (it.ds.some((d) => tree.children.get(d.id)?.length)) return it.ds.map((d) => node(d, tree));
+  // Results of one type with nothing made from them: one node, a list.
+  const group = (it: Extract<RowItem, { type: "types" }>, cls = "") => {
     const isOpen = opened.has(it.key);
     return (
-      <li key={it.key}>
+      <li key={it.key} className={cls.trim() || undefined}>
         <div className="process-tree-group">
           <button
             className="process-tree-group-head"
@@ -178,7 +204,7 @@ export function ProcessTree() {
               <div className="process-tree-roots">
                 {tree.rows.map((it, i) => (
                   <ul key={i} className="process-tree-level root">
-                    {row(it, tree)}
+                    {level([it], tree).items}
                   </ul>
                 ))}
               </div>
@@ -202,6 +228,7 @@ export function ProcessTree() {
         />
       )}
       {exporting && <ExportDialog datasets={exporting} onClose={() => setExporting(null)} />}
+      {dialog}
     </div>
   );
 }

@@ -7049,6 +7049,61 @@ body.propagating .sidebar {
   pointer-events: none;
 }
 
+/* In the focus view the tree (which fills the window) stays clear, and the
+   dialog sits on it at the right. */
+body.propagating:has(.process-tree-panel) .sidebar {
+  z-index: auto;
+}
+
+body.propagating .process-tree-panel {
+  z-index: 11;
+  pointer-events: none;
+}
+
+body.propagating:has(.process-tree-panel) .propagate-backdrop {
+  z-index: 12;
+  place-items: center end;
+  padding-right: calc(var(--focus-inset-x) + 24px);
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.propagating:has(.process-tree-panel) .propagate-dialog {
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+}
+
+/* The tree moves left of the dialog (panned to, when the window is narrow). */
+body.propagating .process-tree-body {
+  padding-right: calc(min(520px, 100vw - 32px) + 48px); /* the dialog's width (rebin-dialog) */
+}
+
+/* The focus view's tree: the triangle before the badge, the path red. */
+.process-tree-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.process-tree-card.out-of-date .process-tree-title,
+.process-tree-card.out-of-date .process-tree-shape {
+  opacity: 0.55;
+}
+
+.process-tree-level.pt-on:not(.root)::before,
+.process-tree-level:not(.root) > li.pt-on::after {
+  border-left-color: var(--danger);
+}
+
+.process-tree-level:not(.root) > li.pt-on:last-child::before {
+  border-right-color: var(--danger);
+}
+
+.process-tree-level:not(.root) > li.pt-bar-l::before,
+.process-tree-level:not(.root) > li.pt-bar-r::after {
+  border-top-color: var(--danger);
+}
+
 /* Current → new settings of a redo, under its step. */
 .propagate-params-row > td {
   padding-top: 0;

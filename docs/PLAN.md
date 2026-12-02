@@ -2702,6 +2702,10 @@ the new data on request, with its pixel settings following the new grid.
   its polar transform), each with a checkbox: unticked, it and what is
   under it are left (and drawn grey); under each its settings current →
   new, editable; Propagate runs the job.
+- **Focus view** (Shift F over the pane, `ProcessTree.tsx`): the same
+  triangle on the card, dimmed out-of-date cards and the red path (bars
+  from the parent to each node on it); the dialog sits to the right of
+  the tree, which stays clear. Both use `usePropagate`.
 - **Orientation maps** sit under the polar patterns they matched in the
   Datasets pane (`layoutTree`; their `parent_id` stays the 4D data).
 - **Older results:** polar patterns made before their record was saved are

@@ -19,8 +19,7 @@ import { openAlignment } from "./AlignSection";
 import { RenameInput } from "./RenameInput";
 import { FitQuantitySwitch } from "./FitQuantitySwitch";
 import { ExportDialog } from "./ExportDialog";
-import { PropagateDialog } from "./PropagateDialog";
-import { madeFrom, propagationOf } from "../state/propagation";
+import { usePropagate } from "./usePropagate";
 import { useExportFormats } from "../download";
 
 /** How many datasets are under ``id`` in ``tree``, at any depth. */
@@ -102,11 +101,8 @@ export function DatasetList() {
   // Right-click on a type group's row (Batch export…), and the Export dialog.
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; ds: DatasetSummary[] } | null>(null);
   const [exporting, setExporting] = useState<DatasetSummary[] | null>(null);
-  // Propagating a change: the triangle hovered (its downstream drawn red) and the one clicked.
-  const [hoverRoot, setHoverRoot] = useState<string | null>(null);
-  const [propagating, setPropagating] = useState<DatasetSummary | null>(null);
-  // The dialog's unticked steps: they and what is made from them aren't drawn red.
-  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  // Propagating a change: the triangles, the path drawn red, the dialog.
+  const propagation = usePropagate(allDatasets(files));
   const exportFormats = useExportFormats();
   // Link groups: candidates for the right-clicked EELS spectrum image.
   const [partners, setPartners] = useState<EelsPartner[] | null>(null);
@@ -187,38 +183,12 @@ export function DatasetList() {
   }
 
   const { colourOf, items } = layoutPane(files);
-  const all = allDatasets(files);
-  const prop = propagationOf(all);
-  // Drawn red while the triangle is hovered or its dialog is open (its ticked steps).
-  const shownRoot = propagating?.id ?? hoverRoot;
-  const affected = shownRoot ? prop.affected.get(shownRoot) : undefined;
-  const below = propagating && skipped.size ? new Set([...skipped, ...madeFrom(all, skipped)]) : undefined;
-  const downstream = affected && below ? new Set([...affected].filter((id) => !below.has(id))) : affected;
+  const { prop, downstream, button: propagateButton } = propagation;
   const pathClass = (on: boolean | undefined) => (on ? " propagate-path" : "");
   // Off the path but a later sibling on it: the trunk past it is red, its own branch isn't.
   const trunkClass = (on: boolean | undefined) => (on ? " propagate-trunk" : "");
   const laterOnPath = (ids: string[][], i: number) =>
     !!downstream && ids.slice(i + 1).some((r) => r.some((id) => downstream.has(id)));
-  const propagateButton = (d: DatasetSummary) =>
-    prop.roots.has(d.id) ? (
-      <button
-        className="propagate-button"
-        title="Propagate the change"
-        aria-label={`Propagate the change of ${d.title}`}
-        onClick={(e) => {
-          e.stopPropagation();
-          setHoverRoot(null);
-          setPropagating(d);
-        }}
-        onMouseEnter={() => setHoverRoot(d.id)}
-        onMouseLeave={() => setHoverRoot(null)}
-        onFocus={() => setHoverRoot(d.id)}
-        onBlur={() => setHoverRoot(null)}
-        onKeyDown={(e) => e.stopPropagation()}
-      >
-        <PropagateIcon />
-      </button>
-    ) : null;
   const outOfDate = (d: DatasetSummary) => (prop.outOfDate.has(d.id) ? " out-of-date" : "");
   const rowTitle = (d: DatasetSummary) => datasetTooltip(d, parentTitle(d)) + (prop.outOfDate.has(d.id) ? " · out of date" : "");
   const titles = new Map(allDatasets(files).map((x) => [x.id, x.title]));
@@ -475,24 +445,13 @@ export function DatasetList() {
       )}
       {rebinTarget && <RebinDialog d={rebinTarget} onClose={() => setRebinTarget(null)} />}
       {exporting && <ExportDialog datasets={exporting} onClose={() => setExporting(null)} />}
-      {propagating && <PropagateDialog d={propagating} onClose={() => setPropagating(null)} onSkip={setSkipped} />}
+      {propagation.dialog}
     </>
   );
 }
 
 /** The datasets of one row of a tree level (a dataset, a type group's, a link box's). */
 const rowIds = (it: RowItem): string[] => (it.type === "dataset" ? [it.d.id] : it.ds.map((d) => d.id));
-
-/** A yellow triangle with a right-angled arrow: a change that can be propagated downstream. */
-function PropagateIcon() {
-  return (
-    // The arrow (↳) is centred on the triangle's centroid (9, 11.3).
-    <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden fill="none" strokeLinecap="round" strokeLinejoin="round">
-      <path className="propagate-triangle" d="M9 2 16.8 15.6H1.2Z" strokeWidth="1.5" />
-      <path className="propagate-arrow" d="M6.9 8.4V12.6H11.6M10 11 11.6 12.6 10 14.2" strokeWidth="1.5" />
-    </svg>
-  );
-}
 
 const ROLE_NAME = { low_loss: "low loss", core_loss: "core loss" } as const;
 

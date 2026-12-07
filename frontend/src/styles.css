@@ -10,6 +10,7 @@
   --selected: #e2ebfb;
   --danger-bg: #fdecec;
   --danger: #b42318;
+  --propagate: #c99a06;
   --ok: #1f9d55;
 
   --badge-image: #3b82f6;
@@ -29,6 +30,8 @@
   --badge-model: #059669;
   --badge-atomic: #9b3b92;
   --badge-mask: #080891;
+  --badge-4dstem: #3a0f57;
+  --badge-polar: #86198f;
 
   /* Colours of linked EELS pairs (read on light and dark panels) */
   --pair-0: #0d9488;
@@ -57,6 +60,7 @@
   --selected: #23324d;
   --danger-bg: #3a1d1d;
   --danger: #ff8a80;
+  --propagate: #f5c518;
   color-scheme: dark;
 }
 
@@ -519,6 +523,85 @@ button.primary:disabled {
 .badge-model { background: var(--badge-model); }
 .badge-atomic { background: var(--badge-atomic); }
 .badge-mask { background: var(--badge-mask); }
+.badge-4dstem { background: var(--badge-4dstem); }
+.badge-polar { background: var(--badge-polar); }
+.ipf-key { max-width: 260px; margin: 6px auto; }
+
+/* 4D-STEM: the scan and the diffraction pattern side by side. */
+.view.fourd-view { flex-direction: column; gap: 6px; }
+.fourd-topbar { display: flex; align-items: center; gap: 8px; flex: none; }
+.fourd-panes { flex: 1; display: flex; flex-direction: row; gap: 8px; min-height: 0; }
+.fourd-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.fourd-bar { gap: 8px; flex-wrap: wrap; }
+.fourd-footer { display: flex; flex-direction: column; gap: 4px; }
+.fourd-readout { font-variant-numeric: tabular-nums; }
+.fourd-overlay { pointer-events: none; }
+/* List layout: rows of pattern + virtual image, scrolling, the scroll bar always shown. */
+.fourd-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: scroll;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 4px 8px 8px;
+}
+.fourd-list::-webkit-scrollbar { width: 12px; }
+.fourd-list::-webkit-scrollbar-track { background: var(--bg); border-radius: 6px; }
+.fourd-list::-webkit-scrollbar-thumb { background: var(--border); border: 3px solid var(--bg); border-radius: 6px; min-height: 40px; }
+.fourd-list::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+.fourd-row {
+  flex: none;
+  height: var(--row-h);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px 6px;
+  border: 1px solid var(--border);
+  border-left: 3px solid;
+  border-radius: var(--radius);
+}
+.fourd-row.selected { background: var(--selected); }
+.fourd-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fourd-row-name { font-weight: 600; white-space: nowrap; }
+.fourd-row-views { flex: 1; display: flex; gap: 6px; min-height: 0; }
+.fourd-cell { flex: 1 1 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
+.fourd-cell > .contrast-controls { flex: none; min-height: 28px; }
+.fourd-list-bar { padding: 6px 8px; border-top: 1px solid var(--border); }
+.fourd-list-bar input[type="range"] { width: 110px; }
+/* The pattern pane is always on the left, the virtual images on the right. */
+.fourd-pane.fourd-pattern { order: -1; }
+.fourd-source { display: inline-flex; align-items: center; gap: 6px; max-width: 220px; }
+.fourd-source .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fourd-source.muted .label { color: var(--muted); }
+.fourd-swatch { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.calibration-info { margin-top: 10px; }
+.calibration-switch { margin: 0 6px 0 0; vertical-align: -2px; }
+.calibration-done { color: var(--ok); font-weight: 600; }
+.group-list { list-style: none; margin: 0; padding: 0; }
+.group-list .cell-input { min-width: 0; }
+/* A group dragged over another: merged into it, or moved before or after it. */
+.group-list .layer-row.drop-merge { outline: 1px dashed var(--accent); outline-offset: -1px; }
+.group-list .layer-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.group-list .layer-row.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+/* A detector's size: slider and box (calibrated units). */
+.size-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.size-control input[type="range"] { flex: 1; min-width: 60px; }
+.size-control .cell-input { width: 64px; flex: none; }
+.virtual-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.virtual-row .segmented {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
+  flex: 1 1 100%;
+}
+/* Right and bottom borders spill under the clipped container edge, so wrapped rows stay joined. */
+.virtual-row .segmented button,
+.virtual-row .segmented button + button {
+  border-left: none;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  margin: 0 -1px -1px 0;
+}
 
 .empty-list {
   margin: 0;
@@ -1462,6 +1545,8 @@ button.primary:disabled {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
+  /* Empty until something is hovered: keep the line. */
+  min-height: 18px;
 }
 
 .readout-pos {
@@ -2844,6 +2929,20 @@ button.primary:disabled {
   padding-left: 20px;
 }
 
+.context-menu button.checked {
+  color: var(--accent);
+  background: var(--selected);
+}
+
+.menu-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  vertical-align: 0;
+}
+
 /* Chain glyph on an EELS spectrum image linked with others */
 .link-glyph {
   display: inline-block;
@@ -2992,8 +3091,12 @@ button.primary.danger {
 .png-dialog {
   width: min(800px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
+  /* Room for the options even beside a short image. */
+  min-height: min(560px, calc(100vh - 48px));
   overflow-y: auto;
   padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
 }
 
 .png-dialog h2 {
@@ -3010,14 +3113,24 @@ button.primary.danger {
 
 .png-body {
   display: flex;
-  flex-wrap: wrap;
   gap: 16px;
-  align-items: flex-start;
+  align-items: stretch;
+  /* Fills the dialog; the options scroll within it. */
+  flex: 1 1 auto;
+  min-height: 0;
+}
+@media (max-width: 640px) {
+  .png-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
 }
 
 .png-preview-col {
   flex: 1 1 300px;
   min-width: 0;
+  /* Level with the middle of the options. */
+  align-self: center;
 }
 
 .png-preview {
@@ -3045,6 +3158,19 @@ button.primary.danger {
 .png-options {
   flex: 0 0 250px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+/* A section's heading folds it. */
+.png-options h3 .process-group-toggle {
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+}
+.png-options h3.collapsed .process-chevron {
+  margin: 0 3px 0 0;
+  transform: rotate(-45deg);
 }
 
 .png-options > h3:first-child {
@@ -3077,6 +3203,23 @@ button.primary.danger {
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--bg);
+}
+
+.png-row input[type="text"] {
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+.png-dialog .png-row input.png-title {
+  width: 92px;
+  min-width: 0;
+}
+.png-dialog .png-row input.png-units {
+  width: 44px;
+  min-width: 0;
 }
 
 .png-row select {
@@ -3488,6 +3631,42 @@ button.primary.danger {
   line-height: 1.35;
 }
 
+.example-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  font-weight: 600;
+}
+
+.example-group-head:hover {
+  background: var(--selected);
+}
+
+.example-group-caret {
+  width: 10px;
+  color: var(--muted);
+}
+
+.example-group-name {
+  flex: 1;
+}
+
+.example-group .example-item {
+  padding-left: 25px;
+}
+
+.example-download {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+}
+
 /* ---------- Collapsible side panes ---------- */
 .panel.collapsed {
   padding: 0;
@@ -3553,26 +3732,7 @@ button.primary.danger {
   margin: 0 0 8px;
 }
 
-/* Process tab: the dataset's name and the list/icon toggle */
-.process-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.process-header .q-title {
-  flex: 1;
-  min-width: 0;
-}
-
 /* A process of the Process tab, as a card */
-.process-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-}
-
 .process-group {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3653,14 +3813,6 @@ button.primary.danger {
 .process-tile:hover {
   background: var(--hover);
   border-color: var(--accent);
-}
-
-.process-tile-n {
-  position: absolute;
-  top: 4px;
-  left: 6px;
-  font-size: 10px;
-  color: var(--muted);
 }
 
 .process-tile-name {
@@ -6604,4 +6756,410 @@ kbd {
 .cell-unpicked text {
   fill: var(--muted);
   font-size: 11px;
+}
+
+/* A crystal structure in the viewer: its cell and atoms. */
+.structure-view {
+  margin: 24px auto;
+  width: min(560px, calc(100% - 32px));
+  overflow: auto;
+}
+.structure-view h2 {
+  margin: 0 0 12px;
+}
+.structure-view .axes {
+  margin-top: 12px;
+}
+
+/* [u v w]: three whole numbers in a row. */
+.uvw-input {
+  display: flex;
+  gap: 4px;
+}
+.uvw-input input {
+  width: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+/* orix's plots drawn by the app (Structure and Templates views). */
+.templates-view {
+  margin: 24px auto;
+  width: min(820px, calc(100% - 32px));
+  overflow: auto;
+}
+.templates-view h2 {
+  margin: 0 0 4px;
+}
+.templates-panes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  margin: 12px 0;
+}
+.templates-panes figure {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.orix-plot {
+  width: 100%;
+  max-width: 380px;
+  aspect-ratio: 1;
+}
+.orix-clickable {
+  cursor: crosshair;
+}
+.templates-find {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.templates-find .uvw-input {
+  width: 140px;
+}
+
+/* 3D structure view (ported from the abTEM plugin). */
+.structure3d-view { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; outline: none; }
+.structure3d-view:focus-within .structure3d-canvas { box-shadow: inset 0 0 0 1px var(--accent); }
+.structure3d-zones { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.structure3d-zones button { padding: 2px 6px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text); background: none; border: 1px solid var(--border); border-radius: 4px; }
+.structure3d-zones button.active { color: var(--accent-text); background: var(--accent); border-color: var(--accent); }
+.structure3d-zones label { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.structure3d-zones input:not([type="checkbox"]) { width: 76px; padding: 2px 5px; font-size: 11px; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+.structure3d-zones input.invalid { border-color: #e5484d; }
+.structure3d-zones .structure3d-zone-pick { padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 4px; }
+/* The rotate buttons: the arrows larger, the buttons the zone buttons' height. */
+.structure3d-zones button.structure3d-roll { display: inline-flex; align-items: center; justify-content: center; width: 21.5px; height: 21.4px; padding: 0; font-size: 17px; line-height: 1; }
+.structure3d-zone-error { font-size: 11px; color: #e5484d; }
+.structure3d-options { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 8px; font-size: 11px; border-bottom: 1px solid var(--border); }
+.structure3d-options .cell-input { width: 46px; }
+.structure3d-options input[type="range"] { width: 72px; }
+.structure3d-options .spacer { flex: 1; }
+.structure3d-options button { padding: 2px 7px; font-size: 11px; color: var(--text); background: none; border: 1px solid var(--border); border-radius: 4px; }
+.structure3d-canvas { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: grab; }
+.structure3d-canvas:active { cursor: grabbing; }
+.structure3d-canvas canvas { position: absolute; inset: 0; display: block; }
+.structure3d-legend { position: absolute; top: 6px; left: 8px; right: 8px; z-index: 1; cursor: default; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; pointer-events: none; }
+.structure3d-legend button { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; font-size: 11px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.structure3d-legend button.off { color: var(--muted); opacity: 0.6; }
+.structure3d-legend .spacer { flex: 1; }
+.structure3d-dot { width: 9px; height: 9px; border-radius: 50%; }
+.structure3d-axes { position: absolute; left: 6px; bottom: 4px; pointer-events: none; }
+.structure3d-axes text { font-size: 11px; font-style: italic; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+.structure3d-readout { flex: none; display: flex; gap: 12px; padding: 3px 10px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.structure3d-readout-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.structure3d-orientation { flex: none; color: var(--text); }
+.structure3d-message { margin: auto; color: var(--muted); }
+
+/* A Structure's Templates tab and process. */
+.templates-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  min-height: 0;
+  overflow: auto;
+}
+.templates-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.templates-tab .templates-panes {
+  margin: 0;
+}
+.templates-tab .orix-plot {
+  max-width: 320px;
+}
+.zone-axis-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.zone-axis-row .uvw-input {
+  width: 120px;
+}
+.zone-axis-angle {
+  width: 52px;
+}
+
+/* The Structure tab under a 4D-STEM pattern: the 3D view filling it. */
+.structure-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* The pattern's Match tab (template matching at the cursors). */
+.match-key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.match-scale {
+  width: 80px;
+  height: 8px;
+  border-radius: 2px;
+}
+.match-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+/* The Match tab: the correlation's IPF always above the tables, centred. */
+.templates-tab .templates-panes.match-panes {
+  grid-template-columns: minmax(0, 1fr);
+}
+.match-panes > figure:last-child {
+  align-items: stretch;
+  min-width: 0;
+}
+.match-panes .orix-plot {
+  width: 100%;
+}
+.match-table tr.selected td {
+  background: var(--hover, rgba(127, 127, 127, 0.15));
+}
+/* Every template matched at the active cursor (Match tab): collapsible, rows picked. */
+.match-ranked { margin-top: 8px; }
+.match-ranked summary { cursor: pointer; padding: 2px 0; }
+.match-ranked-scroll { max-height: 260px; overflow: auto; }
+.match-ranked-scroll thead th { position: sticky; top: 0; background: var(--panel, #1c1c1e); }
+.match-ranked-scroll tbody tr { cursor: pointer; }
+.match-ranked-scroll tbody tr:hover td { background: var(--hover, rgba(127, 127, 127, 0.1)); }
+
+/* Bragg vectors' magnitude histogram (VectorMaskSection) */
+.magnitude-plot { display: block; margin: 4px 0; }
+.magnitude-bars { fill: var(--accent, #4f8cff); opacity: 0.85; }
+.magnitude-axis { stroke: var(--muted, #888); stroke-width: 1; }
+.magnitude-tick { fill: var(--muted, #888); font-size: 8px; }
+.magnitude-reflection { stroke: var(--text, #ddd); stroke-width: 0.75; stroke-dasharray: 3 2; opacity: 0.7; }
+.magnitude-hkl { fill: var(--text, #ddd); font-size: 8px; }
+
+.omap-label { font-size: 9px; paint-order: stroke; stroke: rgba(0, 0, 0, 0.75); stroke-width: 2px; pointer-events: none; }
+
+/* A list row without an eye (Orientation mapping's phases): swatch, name, remove. */
+.layer-row.no-eye {
+  grid-template-columns: 18px 1fr 18px;
+}
+
+/* Propagating a change: the triangle on the dataset that changed; hovering it
+   draws the branches of what would be redone red; out-of-date rows are dimmed. */
+.propagate-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.propagate-button .propagate-triangle {
+  stroke: var(--propagate);
+}
+
+.propagate-button .propagate-arrow {
+  stroke: var(--danger);
+}
+
+.propagate-button:hover svg,
+.propagate-button:focus-visible svg {
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--propagate) 60%, transparent));
+}
+
+/* List rows with the triangle: a column of its own, before the chevron. */
+.dataset.has-propagate {
+  grid-template-columns: 18px auto minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.has-results {
+  grid-template-columns: 18px 10px auto minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.no-badge {
+  grid-template-columns: 18px minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate.no-badge.has-results {
+  grid-template-columns: 18px 10px minmax(10ch, 1fr) minmax(0, auto) 18px;
+}
+
+.dataset.has-propagate {
+  padding-left: 0;
+}
+
+li.propagate-path {
+  --tree-line: var(--danger);
+}
+
+/* Off the path, a sibling below on it: only the trunk past it is red. */
+:is(.type-group, .tree-children-row) > .dataset-list > li.propagate-trunk::before {
+  background: var(--danger);
+}
+
+.out-of-date .dataset-name,
+.out-of-date .thumb img {
+  opacity: 0.55;
+}
+
+.propagate-table .propagate-target {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.propagate-table tfoot td {
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.propagate-skipped td {
+  color: var(--muted);
+}
+
+.propagate-table td.num {
+  white-space: nowrap;
+}
+
+.propagate-table .propagate-tick {
+  width: 20px;
+}
+
+.propagate-table .propagate-tick input {
+  margin: 0;
+  accent-color: var(--danger);
+}
+
+.propagate-table .propagate-process {
+  white-space: nowrap;
+}
+
+.propagate-branch {
+  color: var(--danger);
+  margin-right: 4px;
+}
+
+.propagate-skipped .propagate-branch {
+  color: var(--muted);
+}
+
+/* The propagation dialog: the app blurred behind it, the Datasets pane (the
+   path to be redone drawn red) kept clear above the blur, for looking only. */
+.propagate-backdrop {
+  background: rgba(0, 0, 0, 0.25);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+body.propagating .sidebar {
+  position: relative;
+  z-index: 11;
+  pointer-events: none;
+}
+
+/* In the focus view the tree (which fills the window) stays clear, and the
+   dialog sits on it at the right. */
+body.propagating:has(.process-tree-panel) .sidebar {
+  z-index: auto;
+}
+
+body.propagating .process-tree-panel {
+  z-index: 11;
+  pointer-events: none;
+}
+
+body.propagating:has(.process-tree-panel) .propagate-backdrop {
+  z-index: 12;
+  place-items: center end;
+  padding-right: calc(var(--focus-inset-x) + 24px);
+  background: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.propagating:has(.process-tree-panel) .propagate-dialog {
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.4);
+}
+
+/* The tree moves left of the dialog (panned to, when the window is narrow). */
+body.propagating .process-tree-body {
+  padding-right: calc(min(520px, 100vw - 32px) + 48px); /* the dialog's width (rebin-dialog) */
+}
+
+/* The focus view's tree: the triangle before the badge, the path red. */
+.process-tree-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.process-tree-card.out-of-date .process-tree-title,
+.process-tree-card.out-of-date .process-tree-shape {
+  opacity: 0.55;
+}
+
+.process-tree-level.pt-on:not(.root)::before,
+.process-tree-level:not(.root) > li.pt-on::after {
+  border-left-color: var(--danger);
+}
+
+.process-tree-level:not(.root) > li.pt-on:last-child::before {
+  border-right-color: var(--danger);
+}
+
+.process-tree-level:not(.root) > li.pt-bar-l::before,
+.process-tree-level:not(.root) > li.pt-bar-r::after {
+  border-top-color: var(--danger);
+}
+
+/* Current → new settings of a redo, under its step. */
+.propagate-params-row > td {
+  padding-top: 0;
+}
+
+.propagate-params {
+  width: 100%;
+  margin: 0 0 6px;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.propagate-params th {
+  font-weight: 500;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+
+.propagate-params td {
+  padding: 2px 6px;
+  border-left: 2px solid color-mix(in srgb, var(--propagate) 55%, transparent);
+}
+
+.propagate-params td + td {
+  border-left: none;
+}
+
+.propagate-params input.cell-input {
+  width: 72px;
+  text-align: right;
+}
+
+.propagate-check td:first-child {
+  border-left-color: var(--danger);
+}
+
+.propagate-check input.cell-input {
+  border-color: var(--danger);
 }

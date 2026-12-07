@@ -6,7 +6,7 @@ const LETTERS = ["A", "B", "C", "D"] as const;
 
 /** The images DPC can be made from: segment images (and DPC images, to tune them). */
 export const canMakeDpc = (d: DatasetSummary) =>
-  (d.kind === "image" || d.kind === "stack") && (!!d.detector || d.origin === "dpc");
+  (d.kind === "image" || d.kind === "stack") && (!!d.detector || d.origin === "dpc") && d.dpc?.source !== "4d";
 
 /** Process tab, images of a segmented detector: a DPC object (the direction
  * of A − C, B − D rotated into the image's frame, in a circular colour map
@@ -117,7 +117,7 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
         </span>
       </label>
       <div className="process-actions">
-        <label className="q-check" title="Flip the detector's y axis (its segments run the other way round)">
+        <label className="q-check" title="Flip the detector's y axis">
           <input type="checkbox" checked={s.mirror} onChange={(e) => set({ mirror: e.target.checked })} />
           Mirror
         </label>
@@ -128,7 +128,7 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
               setNote(null);
             }}
             disabled={busy}
-            title="The detector rotation recorded in the file (as Velox uses it)"
+            title="The detector rotation recorded in the file"
           >
             Recorded
           </button>

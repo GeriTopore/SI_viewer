@@ -89,6 +89,11 @@ interface DatasetsState {
   clearErrors: () => void;
 }
 
+/** Maps whose values are fractions (strain), shown as percentages on request. */
+export const isFractionMap = (d: DatasetSummary): boolean =>
+  ["exx", "eyy", "exy"].includes(d.strain?.output ?? "")
+  || ["exx", "eyy", "exy", "strain-par", "strain-perp"].includes(d.atomic?.output ?? "");
+
 export const allDatasets = (files: FileSummary[]): DatasetSummary[] =>
   files.flatMap((f) => f.datasets);
 
@@ -283,8 +288,11 @@ export interface FileTree {
   dpcLinked: Map<string, string[]>;
 }
 
-/** The dataset ``d`` was made from, if it is in ``ids``. */
+/** The dataset ``d`` was made from, if it is in ``ids``: an orientation map's
+ * polar patterns (what it matched), else its parent. */
 const parentIn = (d: DatasetSummary, ids: Set<string>) => {
+  const polar = d.orientation?.output === "map" ? d.orientation.polar : undefined;
+  if (polar && polar !== d.parent_id && ids.has(polar)) return polar;
   const p = d.parent_id ?? d.derived_from;
   return p && p !== d.id && ids.has(p) ? p : null;
 };
@@ -803,14 +811,10 @@ export const useDatasets = create<DatasetsState>((set, get) => {
   };
 });
 
-/** Datasets made in the app that can be deleted: maps, thickness, ZLP shifts,
- * background-removed SIs (with their r maps), deconvolved SIs and line scans cut from SIs. */
+/** Anything made in the app can be deleted (with what was made from it); a
+ * file's own data can't (close the file). As the backend's ``delete_dataset``. */
 export const canDelete = (d: DatasetSummary) =>
-  d.is_element_map || isWindowMap(d) || d.origin === "background" || d.origin === "background-r" ||
-  d.origin === "thickness" || d.origin === "zlp-shift" || d.origin === "deconvolved" || d.origin === "line-scan" ||
-  d.origin === "aligned-sum" || d.origin === "rebinned" || d.origin === "zlp-aligned" || d.origin === "aligned" ||
-  d.origin === "dpc" || d.origin === "pca" || d.origin === "pca-factors" || d.origin === "pca-denoised" ||
-  d.origin === "cropped" || d.origin === "atomic" || d.origin === "mask" || d.origin.startsWith("plugin:");
+  d.is_element_map || isWindowMap(d) || (!!d.origin && d.origin !== "file");
 
 /** Maps shown in a solid colour: element maps and window maps. */
 export const isColourMap = (d: DatasetSummary) => d.is_element_map || isWindowMap(d);
@@ -823,6 +827,8 @@ export function initialColormap(d: DatasetSummary): string {
   if (d.plugin?.colormap) return d.plugin.colormap;
   if (isWindowMap(d)) return useDisplay.getState().ensureWindowColour(d.id);
   if (d.dpc?.output === "colour") return "hsv"; // a direction: a circular map
+  // A phase map: each phase index in its phase's colour.
+  if (d.orientation?.output === "phase" && d.orientation.phases?.length) return `stops:${d.orientation.phases.map((p) => p.colour).join(",")}`;
   // Atomic-resolution maps: a phase is circular; strains and rotations diverge from 0.
   if (d.atomic?.output === "phase") return "phase"; // cmocean's, as kemstem plots it
   // Amplitudes: a colour per peak, so overlaid they map the domains.
@@ -831,6 +837,8 @@ export function initialColormap(d: DatasetSummary): string {
   // Masks: a colour each, so overlaid they stay apart.
   if (d.origin === "mask") return useDisplay.getState().ensureElementColour(`mask:${d.id}`);
   if (d.atomic && d.atomic.output !== "grating") return "rdbu";
+  // 4D-STEM strain maps, as kemstem's.
+  if (d.origin === "strain-fit" && ["exx", "eyy", "exy", "oxy"].includes(d.strain?.output ?? "")) return "rdbu";
   return d.is_element_map ? useDisplay.getState().ensureElementColour(elementOf(d)) : DEFAULT_COLORMAP;
 }
 

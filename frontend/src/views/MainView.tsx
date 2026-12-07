@@ -1,15 +1,20 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { DatasetSummary } from "../api/client";
+import { fourDOf } from "../components/FourDCalibrationInfo";
+import { setCalibrationSwitches } from "../state/calibration";
+import { segmented } from "./FourDView";
 import { allDatasets, isColumnItem, planeSize, useDatasets } from "../state/datasets";
 import { useAlignment } from "../state/alignment";
 import { isLineScan } from "../format";
 import { PluginItemView } from "../plugins/ItemView";
 import { AlignmentWorkspace } from "./AlignmentWorkspace";
+import { FourDView } from "./FourDView";
 import { ImagesView } from "./ImagesView";
 import { LineScanView } from "./LineScanView";
 import { SpectrumImageView } from "./SpectrumImageView";
 import { SpectrumView } from "./SpectrumView";
 import { StackView } from "./StackView";
+import { StructureView } from "../components/StructureInfo";
 
 /** Shows exactly the highlighted datasets: one spectrum image, stack or
  * spectrum (if any) with the highlighted images overlaid in colour. */
@@ -52,6 +57,17 @@ export function MainView() {
   // Keyed by the primary dataset and its revision: each gets fresh view
   // state, and so does rebinned data.
   const key = primary && `${primary.id}@${primary.revision}`;
+  // Bragg vectors (a table): shown on their 4D-STEM data's patterns.
+  if (primary?.origin === "disks") {
+    const cube = byId.get(primary.parent_id ?? "");
+    if (cube?.kind === "4dstem") return <FourDView key={`${cube.id}@${cube.revision}`} ds={cube} vectors />;
+  }
+  if (primary?.structure) return <StructureView key={primary.id} d={primary} />;
+  // A Structure's templates: the Structure, its Templates tab on them.
+  if (primary?.origin === "templates" && primary.templates) {
+    const structure = byId.get(primary.parent_id ?? "");
+    if (structure?.structure) return <StructureView key={structure.id} d={structure} templatesId={primary.id} />;
+  }
   switch (primary?.kind) {
     case "spectrum_image":
       if (isLineScan(primary)) return <LineScanView key={key} ds={primary} />;
@@ -69,13 +85,17 @@ export function MainView() {
       );
     case "spectrum":
       return <SpectrumView key={key} ds={primary} />;
+    case "4dstem":
+      return <FourDView key={key} ds={primary} />;
     case "item":
       return <PluginItemView key={key} d={primary} />;
     case undefined: {
       const shown = [...images, ...implied];
       if (!shown.length) return <div className="placeholder"><p className="muted">Its image is gone.</p></div>;
       const [w, h] = planeSize(shown[0]);
-      return <ImagesView key={`images:${w}x${h}`} images={shown} items={items} implied={implied.map((d) => d.id)} />;
+      // A Bragg vector map on its own: shown raw or calibrated.
+      const footer = shown.length === 1 && shown[0].origin === "bragg-map" ? <BvmSwitch bvm={shown[0]} /> : undefined;
+      return <ImagesView key={`images:${w}x${h}`} images={shown} items={items} implied={implied.map((d) => d.id)} footer={footer} />;
     }
     default:
       return (
@@ -85,4 +105,30 @@ export function MainView() {
         </div>
       );
   }
+}
+
+/** Under a Bragg vector map: its view raw (pattern px, as found) or with
+ * its data's calibrations switched on (Info tab), made again at once. */
+function BvmSwitch({ bvm }: { bvm: DatasetSummary }) {
+  const files = useDatasets((s) => s.files);
+  const cube = fourDOf(bvm, allDatasets(files));
+  const [error, setError] = useState<string | null>(null);
+  if (!cube) return null;
+  const on = cube.calibration?.enabled ?? {};
+  const anyOn = !!(on.origin || on.ellipse || on.scale);
+  const shown = (bvm.disks as { map?: { view?: "raw" | "calibrated" } } | null | undefined)?.map?.view ?? "raw";
+  const set = (view: "raw" | "calibrated") =>
+    setCalibrationSwitches(cube.id, { view }).then(() => setError(null), (e: Error) => setError(e.message));
+  return (
+    <div className="stack-bar fourd-bar">
+      {segmented("Bragg vector map", [
+        { id: "raw", label: "Raw", title: "The disks as found (pattern pixels)" },
+        {
+          id: "calibrated", label: "Calibrated", disabled: !anyOn,
+          title: anyOn ? "With the calibrations switched on in the Info tab" : "Switch a calibration on first (Info tab)",
+        },
+      ], shown, (v) => void set(v))}
+      {error && <span className="field-error small">{error}</span>}
+    </div>
+  );
 }

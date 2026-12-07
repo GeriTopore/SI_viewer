@@ -169,3 +169,40 @@ def jsonable(value):
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     return str(value)
+
+
+# ---------- propagating a change downstream ----------
+
+
+@router.get("/{dataset_id}/propagation")
+def propagation(dataset_id: str, request: Request) -> dict:
+    """What propagating this dataset's change redoes, in order (see
+    ``Session.propagation``), and the estimated seconds of it all."""
+    steps = request.app.state.session.propagation(_dataset(request, dataset_id))
+    return {"steps": steps, "seconds": sum(s["seconds"] for s in steps if not s["reason"])}
+
+
+class PropagateBody(BaseModel):
+    # Settings to redo with instead of the suggested ones: {dataset id: {name: value}}.
+    params: dict[str, dict] = {}
+    # Datasets not redone, with what is made from them.
+    skip: list[str] = []
+
+
+@router.post("/{dataset_id}/propagate")
+def propagate(dataset_id: str, request: Request, body: PropagateBody | None = None) -> dict:
+    """Redo everything made from this dataset that is out of date (a job),
+    each with the settings its source's new grid suggests or ``params``.
+    The job's result is ``{file, done, failed}``."""
+    session = request.app.state.session
+    ds = _dataset(request, dataset_id)
+    if not session.propagation(ds):
+        raise HTTPException(409, f"Nothing made from {ds.title} is out of date")
+    params = body.params if body else {}
+    skip = body.skip if body else []
+
+    def run(job) -> dict:
+        result = session.propagate(ds, params, lambda f, m: job.report(f, m), skip)
+        return {"file": session.file_of(ds).summary(session), **result}
+
+    return request.app.state.jobs.submit("propagate", f"Propagate {ds.title}", run).summary()

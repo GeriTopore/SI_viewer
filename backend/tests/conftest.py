@@ -5,7 +5,8 @@ import h5py
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES = REPO_ROOT / "examples"
+# SI_VIEWER_EXAMPLES: another checkout's examples (a worktree has none of its own).
+EXAMPLES = Path(os.environ.get("SI_VIEWER_EXAMPLES") or REPO_ROOT / "examples")
 # Where example data is looked for, in order.
 DATA_DIRS = (EXAMPLES, REPO_ROOT, REPO_ROOT / "data")
 
@@ -89,3 +90,19 @@ def eels_linescan() -> Path:
 def eels_linescan_low_loss() -> Path:
     """EELS line scan (low loss), 40 points × 1024 channels."""
     return _example("LSMO_linescan_low_loss.hspy")
+
+
+def propagate(client, dataset_id: str, timeout: float = 120) -> dict:
+    """Propagate a change of ``dataset_id`` downstream (redo what is out of
+    date) and wait: the job's result ({file, done, failed})."""
+    import time
+
+    r = client.post(f"/api/datasets/{dataset_id}/propagate")
+    assert r.status_code == 200, r.text
+    job, t0 = r.json(), time.time()
+    while job["status"] in ("queued", "running"):
+        assert time.time() - t0 < timeout, "propagation did not finish"
+        time.sleep(0.02)
+        job = client.get(f"/api/jobs/{job['id']}").json()
+    assert job["status"] == "done", job
+    return job["result"]

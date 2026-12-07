@@ -3,13 +3,14 @@ import type { Frame } from "../api/arrays";
 import { useDisplay } from "../state/display";
 import { useViewerImage } from "../state/viewerImage";
 import { ImageRenderer, type DisplayParams, type ViewTransform } from "../viewer/renderer";
-import { formatValue, niceScaleBar } from "../format";
+import { axisTitles, formatValue, niceScaleBar, valueTitle } from "../format";
 import { isTyping, useShortcuts } from "../keyboard";
 import { safeFileName } from "../download";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
 import { ViewerLoupe, lastPointer, overFft, useLoupeLink } from "./Loupe";
 import { useUi } from "../state/ui";
+import { allDatasets, isFractionMap, useDatasets } from "../state/datasets";
 import { scanPixel } from "../views/si/scan";
 
 export interface AxisCal {
@@ -86,8 +87,6 @@ interface Props {
   children?: ReactNode;
   /** Interactive panel drawn top-right (e.g. the layer list). */
   panel?: ReactNode;
-  /** Hint shown in the readout bar when the pointer is outside the image. */
-  hint?: string;
   /** Message shown when there are no layers to draw. */
   empty?: string | null;
   interaction?: Interaction;
@@ -121,6 +120,30 @@ interface Props {
   scanFactor?: number;
   /** Receives Fit and 1:1 for this view (null on unmount). */
   controlRef?: { current: ViewControls | null };
+  /** "modifier" (views in a scrolling list, inside an element marked
+   * ``data-wheel-scroll``): the wheel zooms, and with ⌘ (Ctrl elsewhere than
+   * macOS) it scrolls the list instead; a trackpad pinch (Ctrl + wheel on
+   * macOS) zooms. Default "always" (the wheel always zooms). */
+  wheelZoom?: "always" | "modifier";
+  /** How layers over the first combine: their colours added (default), or
+   * the brighter kept per channel ("max"). */
+  blend?: "add" | "max";
+}
+
+const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** Whether the current wheel gesture scrolls the list (views with
+ * ``wheelZoom`` "modifier"): decided when it starts, from ⌘ (Ctrl off macOS),
+ * and kept until the wheel rests for ``WHEEL_LATCH_MS``, so momentum, or a
+ * key let go partway, doesn't switch a scroll into a zoom or back. Shared by
+ * all views, as a gesture passes from one to the next. */
+const WHEEL_LATCH_MS = 400;
+const wheelLatch = { scrolling: false, last: -Infinity };
+function wheelScrolls(e: WheelEvent): boolean {
+  const now = performance.now();
+  if (now - wheelLatch.last > WHEEL_LATCH_MS) wheelLatch.scrolling = IS_MAC ? e.metaKey : e.ctrlKey;
+  wheelLatch.last = now;
+  return wheelLatch.scrolling;
 }
 
 export interface ViewControls {
@@ -149,9 +172,9 @@ const valueAt = (frame: Frame, ix: number, iy: number) => {
 let hoveredView: string | null = null;
 
 export function ImageView({
-  viewKey, layers, fullWidth, fullHeight, calX, calY, loading, error, children, panel, hint, empty,
+  viewKey, layers, fullWidth, fullHeight, calX, calY, loading, error, children, panel, empty,
   interaction, renderOverlay, analysisKey, publish: publishes = true, scaleBar = true, fftView, loupeGroup,
-  readout = true, follow = false, hoverChip = false, onSave, controlRef, scanFactor = 1,
+  readout = true, follow = false, hoverChip = false, onSave, controlRef, scanFactor = 1, wheelZoom = "always", blend = "add",
 }: Props) {
   const anyFrame = layers.some((l) => l.frame);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -223,8 +246,11 @@ export function ImageView({
   // Switching to a different view key: restore its saved view, or fit.
   useEffect(() => {
     const saved = useDisplay.getState().views[viewKey];
-    fitted.current = !saved;
     imageSize.current = { w: fullWidth, h: fullHeight };
+    // No saved view and the panel already sized: fit now (the size effect
+    // below won't run again, and nothing is drawn without a view).
+    if (!saved && size.w && fullWidth) return fit();
+    fitted.current = !saved;
     viewRef.current = saved ?? null;
     setViewState(saved ?? null);
   }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -262,10 +288,10 @@ export function ImageView({
       const draws = layers
         .filter((l) => l.visible && l.frame && l.display)
         .map((l) => ({ key: l.key, display: l.display!, opacity: l.opacity }));
-      r.draw(view, draws, window.devicePixelRatio || 1);
+      r.draw(view, draws, window.devicePixelRatio || 1, blend);
     });
     return () => cancelAnimationFrame(id);
-  }, [view, layers, size]);
+  }, [view, layers, size, blend]);
 
   // Publish the analysed layer and the part of it in view (e.g. for the FFT).
   const owner = useId();
@@ -309,6 +335,13 @@ export function ImageView({
     const onWheel = (e: WheelEvent) => {
       if (!view) return;
       e.preventDefault();
+      // In a scrolling list: ⌘ + wheel scrolls it (browsers don't, reliably).
+      if (wheelZoom === "modifier" && wheelScrolls(e)) {
+        const list = el.closest<HTMLElement>("[data-wheel-scroll]");
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? (list?.clientHeight ?? 400) : 1;
+        list?.scrollBy({ left: e.deltaX * unit, top: e.deltaY * unit });
+        return;
+      }
       const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
       const zoom = Math.min(MAX_ZOOM, Math.max(fitZoom / 4, view.zoom * factor));
       const p = toData(e.clientX, e.clientY, view);
@@ -437,13 +470,31 @@ export function ImageView({
   const saveImage = () => {
     const shown = layers.filter((l) => l.visible && l.frame && l.display);
     if (!shown.length) return;
+    const all = allDatasets(useDatasets.getState().files);
+    const datasetOf = (id?: string) => (id ? all.find((x) => x.id === id) : undefined);
+    const fraction = (id?: string) => {
+      const d = datasetOf(id);
+      return !!d && isFractionMap(d);
+    };
+    // Automatic titles: the axes of the first layer's dataset, the values of
+    // the one a colour bar would show (the first without its own colours).
+    const axesOf = datasetOf(shown.find((l) => l.datasetId)?.datasetId);
+    const valuesOf = datasetOf(shown.find((l) => !l.frame!.rgb && l.datasetId)?.datasetId);
+    const named = axesOf ? axisTitles(axesOf, fullWidth, fullHeight) : null;
+    const titles = {
+      x: named?.x ?? { title: "x", units: calX.units },
+      y: named?.y ?? { title: "y", units: calY.units },
+      value: valuesOf ? valueTitle(valuesOf) : { title: shown[0].label, units: "" },
+    };
     setExporting({
       name: `${safeFileName(shown.map((l) => l.label).join("+"))}.png`,
       panels: [{
-        layers: shown.map((l) => ({ key: l.key, frame: l.frame!, display: l.display!, opacity: l.opacity })),
+        layers: shown.map((l) => ({ key: l.key, frame: l.frame!, display: l.display!, opacity: l.opacity, fraction: fraction(l.datasetId) })),
         width: fullWidth,
         height: fullHeight,
         calX,
+        calY,
+        titles,
       }],
     });
   };
@@ -567,11 +618,7 @@ export function ImageView({
                 ))}
             </>
           ) : (
-            <span className="muted">
-              {fullWidth} × {fullHeight} px
-              {(layers[0]?.frame?.bin ?? 1) > 1 && ` · preview binned ×${layers[0].frame!.bin}`}
-              {hint && ` · ${hint}`}
-            </span>
+            (layers[0]?.frame?.bin ?? 1) > 1 && <span className="muted">Preview binned ×{layers[0].frame!.bin}</span>
           )}
         </span>
         <span className="readout-zoom">
@@ -590,7 +637,7 @@ export function ImageView({
             className="link-button"
             onClick={saveImage}
             disabled={!anyFrame}
-            title="Save the whole image as shown (layers, colours, contrast) at full resolution, with a scale bar, as PNG"
+            title="Save the image as shown, at full resolution, as PNG"
           >
             Save PNG
           </button>

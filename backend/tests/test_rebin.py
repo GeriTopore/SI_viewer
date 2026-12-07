@@ -3,6 +3,7 @@ import pytest
 import tifffile
 from fastapi.testclient import TestClient
 
+from conftest import propagate
 from si_viewer.app import create_app
 
 
@@ -37,7 +38,7 @@ def test_rebin_takes_the_whole_scan(client):
     raw = _array(client.get(f"/api/datasets/{haadf['id']}/frame"))
 
     r = client.post(f"/api/datasets/{si['id']}/rebin", json={"factors": [2, 4, 1]}).json()
-    datasets = {d["id"]: d for d in r["file"]["datasets"]}
+    datasets = {d["id"]: d for d in propagate(client, si["id"])["file"]["datasets"]}  # its maps too
     assert datasets[si["id"]]["navigation_shape"] == [16, 32]  # (x, y)
     # The HAADF on the same scan is binned the same way, so it still lines up.
     h = datasets[haadf["id"]]
@@ -74,8 +75,9 @@ def test_rebin_spectrum_image_in_place(client, example_emd):
     # Total-counts map at the new size.
     assert _array(client.get(f"/api/datasets/{si['id']}/frame")).shape == (128, 128)
 
-    # Its maps are recomputed in place at the new size.
-    after = {d["element"]: d for d in r["file"]["datasets"] if d["parent_id"] == si["id"]}
+    # Its maps are recomputed in place at the new size, once the change is propagated.
+    assert all(d["revision"] == maps[d["element"]]["revision"] for d in r["file"]["datasets"] if d["parent_id"] == si["id"])
+    after = {d["element"]: d for d in propagate(client, si["id"])["file"]["datasets"] if d["parent_id"] == si["id"]}
     assert after.keys() == maps.keys()
     for el, m in after.items():
         assert m["id"] == maps[el]["id"] and m["revision"] == maps[el]["revision"] + 1

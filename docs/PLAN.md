@@ -415,6 +415,26 @@ viewer's active layer.
   - **Save PNG** under the image saves the whole image as shown (layers,
     colours, contrast) at full resolution with a scale bar. Small scans are
     enlarged by a whole factor to about 1024 px.
+  - A single image can carry axes and, if drawn with a colour map (e.g.
+    strain), a colour bar (2026-11-28; `snapshot.ts: decorate`):
+    - Colour bar: beside the right, left, top or bottom edge, as long as
+      that edge, beyond the axis on that side; width and distance in output
+      pixels; the map's colour map, contrast and gamma.
+    - Axes: the calibrated x below and y on the left, with the units.
+    - Each has a font, a number of ticks (evenly from end to end) and
+      decimals (empty: automatic). Strain maps (`isFractionMap`) offer
+      Percent: the colour bar's values × 100, its units "%".
+    - Titles and units, typed or automatic: the axes' names and units
+      (`format.ts: axisTitles`), the values' from HyperSpy's Signal.quantity
+      ("Shift (px)" → Shift, px; strain and other maps of a set by their own
+      title; `valueTitle`, the summary's `signal_quantity`).
+    - Margins: background (white, black, none) and text colour.
+    - The dialog: at least 560 px tall (or the window's height), the
+      options scrolling beside a preview level with their middle, each
+      section folded by its heading (remembered).
+    - The dialog's choices are kept when it is closed (stored at once);
+      the scale bar length and titles are kept per image while the app is
+      open.
   - The spectrum plot saves CSV (every series shown) and PNG.
   - The quantification table and line profiles save as CSV.
 - **Keyboard shortcuts** (`?` or the ? button lists them):
@@ -2593,12 +2613,14 @@ data, not pictures**, and every view of them is linked.
 
 ### 4.26b Process pane split (built)
 
+(2026-11-27: the list view was removed; the Process tab is tiles only,
+unnumbered, every process with an icon.)
+
 Multi-step analyses (columns → sublattices → neighbourhoods → cells, cages)
 moved between processes and plots at every step. Now:
-- Dragging a process's icon (grid tile, open process's title) or title
-  (list view) onto the Process tab splits it: the left / right third puts
-  it beside, the middle above or below, the tab's own view (grid or list)
-  in the other half, as the bottom pane's tabs split (same drop zones and
+- Dragging a process's icon (its tile, or the open process's title) onto
+  the Process tab splits it: the left / right third puts it beside, the
+  middle above or below, the tab's own tiles in the other half, as the bottom pane's tabs split (same drop zones and
   divider; the share is remembered).
 - The split-off process has its own title: its icon (dragged to move it
   to another side, or to swap in another process), the dataset it works on,
@@ -2624,6 +2646,80 @@ moved between processes and plots at every step. Now:
   for datasets the page has none for (`state/picks.ts`). They survive a
   reload and are saved with an analysis; the cell's columns are placed
   again on loading, so the Cell plot comes back by itself.
+
+### 4.26c Propagating changes downstream (built: EELS and 4D-STEM, `ui-features`)
+
+When a dataset's data changes (rebin, ZLP alignment or energy shift in place,
+a re-run with new settings, a new calibration), what was made from it is
+**out of date** rather than remade on the spot; propagating redoes it from
+the new data on request, with its pixel settings following the new grid.
+
+- **Any dataset** made from another (not a file's own) records its source
+  then (`Dataset.made_from`: revision, size, each axis' size and scale), on
+  being added (`session._Datasets`) and whenever it is recomputed
+  (`Dataset.on_replace`). Out of date: the source's revision is another, or,
+  for a process made in calibrated units (`Process.calibrated`: polar
+  patterns), its calibration changed (`Session.is_stale`; the file summary
+  sends each dataset's `stale`). Sources in an in-situ series aren't tracked.
+- **Registry** (`si_viewer/propagation.py`): a `Process` per origin gives the
+  redo, its label, an estimate rate (s per MB), its source when not the
+  parent, whether it is `calibrated`, `cannot` (why not, before trying),
+  `applies` (when one origin covers several kinds) and `follows` (remade by
+  its source's redo: not a step of its own). A dataset whose origin has no
+  process is listed "No automatic redo" and left out of date. Core
+  processes: `propagators/eels.py` (background removal and its exponent map,
+  window and element maps, thickness, rebinned copies) and
+  `propagators/fourd.py` (polar transform, virtual images, disk detection
+  and the Bragg vector map, lattice fit, strain maps, orientation maps).
+- **Plugins** register the same way, e.g. the abTEM plugin's runs:
+  `from si_viewer.propagation import Param, Process, register` then
+  `register(Process("abtem-run", "HRTEM run", redo, params=…))`;
+  `redo(session, dataset, values)` remakes the dataset in place
+  (`replace_signal`) from `session.datasets[dataset.made_from["id"]]`, raising
+  `ValueError` (a message) when it can't.
+- **Current vs new** (`Process.params`): the settings in the source's pixels
+  as `Param`s (kind `length`, `x`, `y`, `area`, `intensity`, or `check`: no
+  rule; `space` signal or navigation; integer, odd, minimum). The rebin
+  factor of each axis is found from the grid (size ÷ f with the pixel × f;
+  a crop or calibration alone is 1), against the nearest source not itself
+  redone (`Session._unchanged_ancestor`; a table like the Bragg vectors is on
+  its source's pattern grid, `propagation.grid_of`). Suggestions: lengths and
+  positions ÷ f, areas ÷ f², summed intensities × f; rounded, odd, clamped
+  (then marked to check); unequal binning of x and y is marked too.
+- **Energy shifts:** ZLP alignment or a shift in place adds the shift to each
+  out-of-date dataset (`made_from["shift"]`); redoing moves its windows and
+  threshold with it.
+- **API:** `GET /api/datasets/{id}/propagation` (steps in order, each with
+  estimate, reason and `params` current → new), `POST
+  /api/datasets/{id}/propagate` `{params: {dataset id: {name: value}},
+  skip: [dataset id]}` (a job; the suggestions where not given; a skipped
+  one is left out of date with what is made from it; `{file, done,
+  failed}`). Each redo's
+  time is kept (`timing`) for the next estimate.
+- **Saved analyses** keep whether each was out of date (`settle_opened`).
+- **Datasets pane** (`state/propagation.ts`, `PropagateDialog.tsx`): an
+  outlined yellow triangle with a red arrow before the changed dataset's
+  chevron; hovering it (and while its dialog is open) draws the branches of
+  what would be redone red; out-of-date rows are dimmed. The dialog (the app
+  blurred behind it but the Datasets pane) lists each redo with its
+  estimate, nested under the redo it is made from (an orientation map under
+  its polar transform), each with a checkbox: unticked, it and what is
+  under it are left (and drawn grey); under each its settings current →
+  new, editable; Propagate runs the job.
+- **Focus view** (Shift F over the pane, `ProcessTree.tsx`): the same
+  triangle on the card, dimmed out-of-date cards and the red path (bars
+  from the parent to each node on it); the dialog sits to the right of
+  the tree, which stays clear. Both use `usePropagate`.
+- **Orientation maps** sit under the polar patterns they matched in the
+  Datasets pane (`layoutTree`; their `parent_id` stays the 4D data).
+- **Older results:** polar patterns made before their record was saved are
+  redone with the settings `polar_scan` wrote into their metadata.
+- **Tests:** `test_propagation.py` (EELS chain, energy shift, failed steps,
+  rebinned copies, saved analyses, 4D Q rebin with suggested and edited
+  settings, calibration change, a plugin's process, an unregistered one).
+- **Next:** images and stacks (drift correction, masks), the atomic-column
+  processes (picks, cells, neighbourhoods), centring results (beam shifts,
+  origin map), DPC, digital dark fields; time binning of in-situ series.
 
 ### 4.27 Ideas from ptycho-quant-analysis (not planned yet)
 

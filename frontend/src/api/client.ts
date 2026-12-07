@@ -3,8 +3,6 @@
 export type Technique = "EDS" | "EELS";
 export type TechniqueSource = "metadata" | "dm_tag" | "energy_axis" | "user";
 
-export type DatasetKind = "image" | "stack" | "spectrum" | "spectrum_image" | "other" | "item";
-
 /** A dataset made by a plugin; ``item`` when it is a tree item, not data. */
 export interface DatasetPlugin {
   id: string;
@@ -30,6 +28,129 @@ export interface DatasetPlugin {
   /** The processes of its data kind that don't apply to it. */
   hidden_processes?: string[];
 }
+
+/** A crystal structure read from a CIF (as orix's Phase.from_cif). */
+export interface StructureInfo {
+  name: string;
+  formula: string;
+  spacegroup: { number: number; symbol: string } | null;
+  point_group: string | null;
+  crystal_system: string | null;
+  /** a, b, c (Å), α, β, γ (degrees). */
+  cell: number[];
+  /** Atoms per cell, by occupancy. */
+  composition: Record<string, number>;
+  sites: { element: string; xyz: number[]; occupancy: number }[];
+}
+
+/** An inverse pole figure's sector as orix draws it (stereographic x, y; y up). */
+export interface IpfSector {
+  outline: { x: number[]; y: number[] };
+  corners: { x: number; y: number; label: string }[];
+  /** orix's colour key (PNG data URL) over ``extent`` [x0, x1, y0, y1], first row at y1. */
+  key: string;
+  extent: number[];
+  point_group: string;
+}
+
+/** A Templates object's inverse pole figure: each template's beam direction. */
+export interface TemplatesIpf {
+  sector: IpfSector;
+  points: { x: number[]; y: number[]; rgb: number[][] };
+}
+
+/** One template: its reflections (1/Å; intensity: the brightest 1). */
+export interface TemplatePattern {
+  index: number;
+  x: number[];
+  y: number[];
+  intensity: number[];
+  hkl: number[][];
+  /** The crystal direction along the beam (largest 1). */
+  uvw: number[];
+  /** Bunge Euler angles (°). */
+  euler: number[];
+  reciprocal_radius: number;
+}
+
+/** pyxem's template matching at one scan position (``orientation.match``). */
+export interface MatchResult {
+  x: number;
+  y: number;
+  best: {
+    index: number;
+    correlation: number;
+    /** In-plane rotation (°). */
+    rotation: number;
+    mirror: boolean;
+    /** Bunge Euler angles (°). */
+    euler: number[];
+    /** The template's beam direction (largest 1). */
+    uvw: number[];
+    /** How the crystal is seen: towards the viewer and the screen's up, [uvw]. */
+    view?: number[];
+    up?: number[];
+  };
+  /** The best template's reflections as pyxem draws them: 1/Å on the pattern's axes. */
+  vectors: { x: number[]; y: number[]; intensity: number[]; hkl: number[][] };
+  /** The same on the polar transform: angle (rad), radius (1/Å). */
+  polar: { theta: number[]; r: number[] };
+  /** Every template's correlation (null: not matched): of the phase matched. */
+  correlations: (number | null)[];
+  /** Several phases (a phase map): the phase matched best, its Templates
+   * object, and every phase's best. */
+  phase?: string;
+  phase_index?: number;
+  templates?: string;
+  phases?: { name: string; templates: string; correlation: number; uvw?: number[] }[];
+  /** Every template matched, best first (all phases'; ``phase``: its index
+   * in the templates matched). Not in an orientation map's. */
+  ranked?: RankedMatch[];
+}
+
+/** One template of a match's ranked list: at what in-plane rotation it matched. */
+export interface RankedMatch {
+  index: number;
+  correlation: number;
+  rotation: number;
+  mirror: boolean;
+  uvw: number[];
+  phase: number;
+}
+
+/** orix's plots of a Structure. */
+export interface StructurePlots {
+  symmetry: { name: string; upper: { x: number[]; y: number[] }; lower: { x: number[]; y: number[] } };
+  sector: IpfSector;
+}
+
+/** A zone axis the templates are kept near (within ``angle``, degrees). */
+export interface ZoneAxis {
+  uvw: number[];
+  angle: number;
+}
+
+/** A Structure's templates: diffsims and orix settings (the backend's ``TemplateOptions``). */
+export interface TemplateOptions {
+  kv: number;
+  resolution: number;
+  zone_axes: ZoneAxis[];
+  reciprocal_radius: number;
+  max_excitation_error: number;
+  precession_angle: number;
+  minimum_intensity: number;
+}
+
+/** A Structure's templates (origin "templates", under the Structure). */
+export interface TemplatesInfo {
+  /** The phase (the Structure's title). */
+  name: string;
+  templates: number;
+  options: TemplateOptions;
+}
+
+/** ``item``: a plugin's tree item, not data. */
+export type DatasetKind = "image" | "stack" | "spectrum" | "spectrum_image" | "4dstem" | "other" | "item";
 
 /** What an in-situ series dataset holds: one frame, or the mean/sum of frames
  * start…end (0-based, inclusive). */
@@ -222,6 +343,27 @@ export interface FftPeakOptions {
 }
 
 /** What Fourier filtering makes (per peak), and how (kemstem). */
+/** How a lattice was fitted at every position of 4D-STEM data. */
+export interface StrainFitMeta {
+  lattice: { ox: number; oy: number; g1x: number; g1y: number; g2x: number; g2y: number };
+  options: { tolerance: number; min_disks: number; weighted: boolean };
+  frame: { centred: boolean; ellipse: boolean; rotation: { theta: number; mirror: boolean } | null };
+}
+export type StrainMapOutput = "exx" | "eyy" | "exy" | "oxy";
+/** The strain maps' x axis: the scan's, along g1, or at ``angle``° (counter-clockwise on screen). */
+export interface StrainAxes {
+  along: "scan" | "g1" | "angle";
+  angle: number;
+}
+/** The unstrained g1 and g2 (calibrated frame, pattern px), the positions
+ * they are the median of, the maps' x axis (degrees, counter-clockwise). */
+export interface StrainReference {
+  g1: [number, number];
+  g2: [number, number];
+  positions: number;
+  x_angle: number;
+}
+
 export type AtomicOutput = "amplitude" | "grating" | "phase" | "strain";
 
 export interface FourierSettings {
@@ -384,9 +526,12 @@ export interface RefinedPeak {
 }
 
 export interface DpcSettings {
-  /** The image of each quadrant (A–D). */
+  /** The image of each quadrant (A–D); none for DPC made from 4D-STEM data. */
   inputs: Record<string, string>;
   normalise: boolean;
+  /** "4d": made from 4D-STEM data's centre of mass (``cube``: its id). */
+  source?: "4d";
+  cube?: string;
   /** Rotation of the detector's axes into the image's (degrees). */
   theta: number;
   mirror: boolean;
@@ -458,6 +603,35 @@ export interface EelsPartner {
   group: string | null;
 }
 
+/** One redo of a propagation, in order (each after its source). */
+export interface PropagationStep {
+  id: string;
+  title: string;
+  process: string;
+  source: string;
+  source_title: string;
+  /** Estimated seconds. */
+  seconds: number;
+  /** Why it can't be redone (then it and what is made from it stay out of date). */
+  reason: string | null;
+  /** Its settings the source's new grid changes: current → suggested. */
+  params: PropagationParam[];
+}
+
+/** A setting of a redo that follows the source's grid (pixels, channels). */
+export interface PropagationParam {
+  name: string;
+  label: string;
+  unit: string;
+  current: number | string | null;
+  new: number | string | null;
+  /** How the new value was found, e.g. "÷ 4: pattern binned ×4". */
+  rule: string | null;
+  /** No exact rule, or the value had to be clamped: for the user to decide. */
+  check: boolean;
+  integer: boolean;
+}
+
 export interface DatasetSummary {
   id: string;
   file_id: string;
@@ -472,6 +646,8 @@ export interface DatasetSummary {
   nbytes: number;
   lazy: boolean;
   axes: Axis[];
+  /** What the values are (HyperSpy's Signal.quantity, e.g. "Shift (px)"). */
+  signal_quantity?: string | null;
   /** Present for EDS spectra and spectrum images. */
   eds: EdsInfo | null;
   /** Spectra and spectrum images only; null when unknown (or not a spectrum). */
@@ -493,7 +669,7 @@ export interface DatasetSummary {
   origin:
     | "file" | "computed" | "fitted" | "aligned-average" | "window" | "background" | "background-r"
     | "thickness" | "zlp-shift" | "deconvolved" | "line-scan" | "aligned-sum" | "rebinned" | "zlp-aligned" | "aligned" | "dpc" | "atomic"
-    | "pca" | "pca-factors" | "pca-denoised" | "cropped" | "curve-fit" | "curve-model" | "mask";
+    | "pca" | "pca-factors" | "pca-denoised" | "cropped" | "curve-fit" | "curve-model" | "mask" | "virtual" | "disks" | "bragg-map" | "beam-shift" | "centred" | "origin-map" | "strain-fit" | "templates" | "polar" | "vector-masked" | "orientation-map";
   /** Window maps: the energy window (in the spectrum's units) it sums. */
   window: { lo: number; hi: number; units: string } | null;
   /** Element symbol of an element map. */
@@ -513,10 +689,90 @@ export interface DatasetSummary {
   atomic?: AtomicMapInfo | null;
   /** A mask made from an image (origin "mask"): how. */
   mask?: MaskInfo | null;
+  /** A virtual image of 4D-STEM data: the detector (pattern pixels) and response it was made with. */
+  virtual?: { source_id: string; detector: Record<string, number | string>; response: string } | null;
+  /** Bragg disks found in 4D-STEM data (the "Bragg vectors" table, origin
+   * "disks", and its "Bragg vector map", origin "bragg-map"). */
+  /** 4D-STEM data's calibration (py4DSTEM-style): the pattern's pixel size
+   * (scale, units, how), the ring's ellipse, each scan position's origin;
+   * which are applied to the Bragg vectors (``enabled``), and whether the
+   * Bragg vector map shows them (``bvm``). Each part may be missing. */
+  calibration?: {
+    scale?: number;
+    units?: string;
+    how?: { standard?: string; hkl?: string; d?: number; camera_length?: number; pixel?: number; kv?: number; entered?: boolean };
+    ring?: { cx: number; cy: number; a: number; b: number; angle: number; radius: number; ellipticity: number; rms?: number } | null;
+    affine?: number[][] | null;
+    origin?: { source: "vectors" | "beam"; plane: { mode: "none" | "plane" | "corners"; corners: number }; mean: [number, number]; rms: number };
+    /** The QR rotation: the pattern's axes into the scan's (degrees; y flipped first if mirrored). */
+    rotation?: { theta: number; mirror: boolean; how: "curl" | "com" | "entered"; curl_ratio?: number };
+    enabled?: { origin?: boolean; ellipse?: boolean; scale?: boolean; rotation?: boolean };
+    bvm?: "raw" | "calibrated";
+  } | null;
+  /** Strain from 4D-STEM Bragg vectors (origin "strain-fit"): the 4D data and
+   * which output. The fit's ("Lattice fit" stack, "Indexed disks", "Fit
+   * residual"): the lattice picked, the fit settings, the calibration it was
+   * fitted in. The strain maps' (εxx, εyy, εxy, ωxy): the reference, the axes
+   * and the fit they are from. */
+  /** A crystal structure (a CIF, read as an orix phase). */
+  structure?: StructureInfo | null;
+  /** 4D-STEM data: orientation and phase mapping (pyxem). */
+  /** Orientation mapping results: an orientation map ("map") and its
+   * images ("correlation", "ipf" along ``direction``), with what was matched. */
+  orientation?: {
+    output: "map" | "correlation" | "phase" | "ipf";
+    direction?: "x" | "y" | "z";
+    /** The Templates matched (several, one per phase, joined by commas). */
+    templates: string;
+    polar: string;
+    phase: string;
+    /** A phase map: each phase, its Templates and colour. */
+    phases?: { name: string; templates: string; colour: string }[];
+    options: { n_best: number; frac_keep: number };
+    map_id?: string;
+  } | null;
+  /** A Structure's templates (origin "templates"). */
+  templates?: TemplatesInfo | null;
+  /** Polar patterns: what they were made from (the source's pattern axes
+   * then, ky and kx; source null when made in place). */
+  polar?: { source: string | null; axes: { scale: number; offset: number; units: string }[]; options: Record<string, unknown> } | null;
+  /** 4D-STEM data: the accelerating voltage the file records (kV). */
+  beam_energy?: number | null;
+  strain?: Partial<StrainFitMeta> & {
+    source_id: string;
+    output: "lattice" | "count" | "residual" | StrainMapOutput;
+    components?: string[];
+    reference?: StrainReference & { region: unknown };
+    axes?: StrainAxes;
+    fit?: StrainFitMeta;
+  } | null;
+  /** An origin map of 4D-STEM data ("Origin x / y", "(fit)"; origin "origin-map"). */
+  origin_map?: { axis: "x" | "y"; kind: "measured" | "fitted"; source_id: string } | null;
+  /** The direct beam found in 4D-STEM data ("Beam shift x" / "Beam shift y", origin "beam-shift"). */
+  beam?: {
+    source_id: string;
+    axis: "x" | "y";
+    options: Record<string, unknown>;
+    range: { x: [number, number]; y: [number, number] };
+    /** The data's revision it was found on (centring it makes it stale). */
+    revision?: number;
+  } | null;
+  disks?: {
+    source_id: string;
+    options: Record<string, unknown>;
+    template: { kind: string; cx: number; cy: number; r: number };
+    count: number;
+    positions: number;
+  } | null;
   /** Spectrum image a computed map was made from. */
   parent_id: string | null;
   /** Bumped when the data is recomputed or rebinned. */
   revision: number;
+  /** Made by a process that can be redone: its source and that source's
+   * revision then (out of date when the source's is another). */
+  made_from?: { id: string; rev: number } | null;
+  /** Out of date: made from data (or a calibration) its source no longer has. */
+  stale?: boolean;
   /** Bumped when the data is replaced by other data of the same kind (the next
    * frame of an in-situ series): refetch, but keep contrast and zoom. */
   data_rev: number;
@@ -1095,6 +1351,14 @@ export interface JobSummary {
     pca_id?: string;
     /** Opening an analysis: the files its drift corrections changed. */
     files?: FileSummary[];
+    /** Disk detection: the Bragg vectors table's id and how many disks. */
+    id?: string;
+    count?: number;
+    /** Finding the beam: the shift images' ids and each shift's range (px). */
+    ids?: string[];
+    range?: { x: [number, number]; y: [number, number] };
+    /** A Structure's templates made: how many. */
+    templates?: number;
   } | null;
 }
 
@@ -1108,11 +1372,15 @@ export interface QuantSpec {
   min_counts: number;
 }
 
-/** A bundled example dataset (offline). */
+/** An example dataset: bundled, simulated, or pyxem's (downloaded on first use). */
 export interface ExampleInfo {
   id: string;
   title: string;
   description: string;
+  /** What it is for: the menu's group. */
+  group: string;
+  /** Not downloaded yet: its size (MB). */
+  download_mb?: number;
 }
 
 export interface Health {
@@ -1284,6 +1552,7 @@ export const api = {
     }),
   closeFile: (id: string) => request<void>(`/api/files/${id}`, { method: "DELETE" }),
   getDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}`),
+  propagation: (id: string) => request<{ steps: PropagationStep[]; seconds: number }>(`/api/datasets/${id}/propagation`),
   loadDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}/load`, { method: "POST" }),
   navigators: (id: string) => request<NavigatorSource[]>(`/api/datasets/${id}/navigators`),
   calibrate: (id: string, axes: AxisCalibration[]) =>
@@ -1476,6 +1745,59 @@ export const api = {
   alignedSum: (id: string, choice: ShiftsChoice) =>
     request<JobSummary>(`/api/datasets/${id}/insitu/aligned-sum`, { method: "POST", body: JSON.stringify(choice) }),
   getJob: (id: string) => request<JobSummary>(`/api/jobs/${id}`),
+  /** Find the direct beam in every pattern of 4D-STEM data (a job). */
+  /** The polar transform of every pattern (a job): a copy under the data, or in place. */
+  polarTransform: (id: string, options: object, inPlace: boolean) =>
+    request<JobSummary>(`/api/datasets/${id}/4d/polar`, { method: "POST", body: JSON.stringify({ options, in_place: inPlace }) }),
+  /** Simulate a Structure's templates (a job): a new Templates object under it. */
+  makeTemplates: (id: string, options: TemplateOptions) =>
+    request<JobSummary>(`/api/datasets/${id}/templates/make`, { method: "POST", body: JSON.stringify({ options }) }),
+  /** A Templates object's inverse pole figure (orix). */
+  templatesIpf: (id: string) => request<TemplatesIpf>(`/api/datasets/${id}/templates`),
+  /** Template ``index`` of a Templates object. */
+  template: (id: string, index: number) => request<TemplatePattern>(`/api/datasets/${id}/templates/${index}`),
+  /** The template nearest the zone axis [u v w]. */
+  nearestTemplate: (id: string, uvw: number[]) =>
+    request<{ index: number }>(`/api/datasets/${id}/templates/nearest?u=${uvw[0]}&v=${uvw[1]}&w=${uvw[2]}`),
+  /** The template nearest the beam direction [u v w], its reflections on that zone. */
+  templateToward: (id: string, uvw: number[]) =>
+    request<{ index: number; angle: number; hkl: number[][]; intensity: number[] }>(
+      `/api/datasets/${id}/templates/toward?u=${uvw[0]}&v=${uvw[1]}&w=${uvw[2]}`),
+  /** pyxem's template matching at scan ``positions`` of the data's polar transform. */
+  /** An orientation map at scan positions: its best template there, described as a match is. */
+  mapAt: (omapId: string, positions: number[][]) =>
+    request<{ matches: MatchResult[] }>(`/api/datasets/${omapId}/orientation/at`, {
+      method: "POST", body: JSON.stringify({ positions }),
+    }),
+  /** A template at an in-plane rotation described as a match (one of a match's ranked). */
+  describeTemplate: (id: string, row: Pick<RankedMatch, "index" | "rotation" | "mirror" | "correlation">) =>
+    request<MatchResult>(`/api/datasets/${id}/templates/describe`, {
+      method: "POST", body: JSON.stringify({ index: row.index, rotation: row.rotation, mirror: row.mirror, correlation: row.correlation }),
+    }),
+  matchAt: (id: string, templates: string, positions: number[][], polar?: string | null) =>
+    request<{ polar: string; matches: MatchResult[] }>(`/api/datasets/${id}/4d/orientation/match`, {
+      method: "POST", body: JSON.stringify({ templates, positions, polar: polar ?? null }),
+    }),
+  /** orix's plots of a Structure. */
+  structurePlots: (id: string) => request<StructurePlots>(`/api/datasets/${id}/structure/plots`),
+  findBeam: (id: string, options: object) =>
+    request<JobSummary>(`/api/datasets/${id}/4d/beam/find`, { method: "POST", body: JSON.stringify({ options }) }),
+  /** Shift every pattern so the beam is at the centre (a job; not ``inPlace``: a copy),
+   * or (``move`` "axes") only put the pattern axes' 0 on the beam. */
+  centreBeam: (id: string, plane: object, inPlace: boolean, move: "patterns" | "axes" = "patterns") =>
+    request<JobSummary>(`/api/datasets/${id}/4d/beam/centre`, {
+      method: "POST",
+      body: JSON.stringify({ plane, in_place: inPlace, move }),
+    }),
+  /** Subtract the background of every pattern of 4D-STEM data (a job), in place or as a copy. */
+  subtractBackground: (id: string, options: object, inPlace: boolean) =>
+    request<JobSummary>(`/api/datasets/${id}/4d/background/run`, {
+      method: "POST",
+      body: JSON.stringify({ options, in_place: inPlace }),
+    }),
+  /** Find the Bragg disks of every pattern of 4D-STEM data (a job). */
+  findDisks: (id: string, options: object) =>
+    request<JobSummary>(`/api/datasets/${id}/4d/disks/run`, { method: "POST", body: JSON.stringify({ options }) }),
   /** Every queued or running job, then the ``recent`` latest to finish (no results). */
   listJobs: (recent = 3) => request<JobSummary[]>(`/api/jobs?recent=${recent}`),
   /** A new spectrum image under ``id``, cropped to a rectangle (navigation

@@ -12,6 +12,10 @@ dependencies = [
     "hyperspy>=2.4",
     "exspy>=0.3",
     "rosettasciio>=0.14",
+    # 4D-STEM processing (HyperSpy-native).
+    "pyxem>=0.21",
+    # Crystal structures: atoms, colours and radii for the 3D view.
+    "ase",
     "sparse",
     "tifffile",
     "pillow",
@@ -24,7 +28,7 @@ dependencies = [
 dev = ["pytest", "httpx"]
 
 [project.scripts]
-si-viewer = "si_viewer.app:main"
+si-viewer = "si_viewer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["backend"]

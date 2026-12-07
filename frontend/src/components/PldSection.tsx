@@ -41,7 +41,7 @@ export function PldSection({ d }: { d: DatasetSummary }) {
     <section className="q-form">
       <h4 className="process-heading">Superlattice peaks</h4>
       <div className="process-actions">
-        <label className="q-check" title="Click the FFT to add a peak, or to switch one between damped and not; right-click a peak to delete it">
+        <label className="q-check" title="Click the FFT to add a peak or toggle damping; right-click removes">
           <input type="checkbox" checked={st.picking} onChange={(e) => patch({ picking: e.target.checked })} />
           Pick on the FFT
         </label>
@@ -109,12 +109,12 @@ export function PldSection({ d }: { d: DatasetSummary }) {
       </div>
 
       <h4 className="process-heading">Reference</h4>
-      <label title="Each damped peak is set to its background within this radius (FFT px)">
+      <label title="Damping radius round each peak (FFT px)">
         <span>Radius (px)</span>
         <input type="number" min={1} step={1} value={s.radius} onChange={(e) => set({ radius: Math.max(0.5, num(e.target.value, s.radius)) })} />
       </label>
       <div className="process-actions">
-        <button className="primary" disabled={busy || !damped || !windowOk} onClick={() => makeReference(d)} title="The image without the damped peaks: PLD reference (and difference) under it">
+        <button className="primary" disabled={busy || !damped || !windowOk} onClick={() => makeReference(d)} title="The image without the damped peaks, as the reference">
           {st.busy === "Damping" ? "Damping…" : reference ? "Make again" : "Make reference"}
         </button>
       </div>
@@ -126,7 +126,7 @@ export function PldSection({ d }: { d: DatasetSummary }) {
         </p>
       ) : (
         <>
-          <label title="How far (px) a column may have moved between the reference and the image">
+          <label title="How far (px) a column may have moved">
             <span>Within (px)</span>
             <input type="number" min={0.05} step={0.1} value={s.threshold} onChange={(e) => set({ threshold: Math.max(0.01, num(e.target.value, s.threshold)) })} />
           </label>
@@ -141,7 +141,7 @@ export function PldSection({ d }: { d: DatasetSummary }) {
             </div>
           ) : (
             <div className="process-actions">
-              <button className="primary" disabled={busy || !reference} onClick={() => measureDisplacements(d, columns)} title={reference ? "Fit the columns again in the reference and measure how far each moved" : "Make the reference first"}>
+              <button className="primary" disabled={busy || !reference} onClick={() => measureDisplacements(d, columns)} title={reference ? "Measure how far each column moved from the reference" : "Make the reference first"}>
                 {displacements ? "Measure again" : "Measure"}
               </button>
             </div>

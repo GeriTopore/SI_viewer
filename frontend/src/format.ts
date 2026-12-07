@@ -5,6 +5,7 @@ export const KIND_LABEL: Record<DatasetKind, string> = {
   stack: "Stack",
   spectrum: "Spectrum",
   spectrum_image: "SI",
+  "4dstem": "4D-STEM",
   other: "Data",
   item: "Item",
 };
@@ -80,6 +81,21 @@ export function kindLabel(d: DatasetSummary): string {
   if (d.atomic?.kind === "cage") return "Disp";
   if (d.atomic) return ATOMIC_LABEL[d.atomic.output];
   if (d.origin === "mask") return "Mask";
+  if (d.structure) return "Structure";
+  if (d.origin === "templates") return "Templates";
+  if (d.signal_type === "polar_diffraction") return "Polar";
+  if (d.orientation?.output === "map") return "Orient";
+  if (d.orientation?.output === "correlation") return "Corr";
+  if (d.orientation?.output === "ipf") return "IPF";
+  if (d.orientation?.output === "phase") return "Phase";
+  if (d.origin === "disks") return "Bragg";
+  if (d.origin === "bragg-map") return "BVM";
+  if (d.origin === "beam-shift") return "Shift";
+  if (d.origin === "origin-map") return "Origin";
+  if (d.origin === "strain-fit") {
+    const out = d.strain?.output;
+    return out === "lattice" ? "Lattice" : out === "count" ? "Disks" : out === "residual" ? "Resid" : out ? ATOMIC_LABEL[out] : "Strain";
+  }
   if (d.origin === "fitted" || d.origin === "curve-fit") return "Fit";
   const t = hasTechnique(d) ? d.technique : null;
   // EELS spectrum images say whether they are low loss or core loss.
@@ -94,11 +110,13 @@ export function kindLabel(d: DatasetSummary): string {
 export function kindName(d: DatasetSummary): string {
   if (d.plugin?.label) return d.plugin.label;
   const t = hasTechnique(d) && d.technique ? `${d.technique} ` : "";
-  const name = isLineScan(d)
+  const name = d.signal_type === "polar_diffraction"
+    ? "polar patterns"
+    : isLineScan(d)
     ? "LineScan"
     : isInsituView(d)
       ? "in-situ spectrum image"
-      : ({ image: "image", stack: "stack", spectrum: "spectrum", spectrum_image: "spectrum image", other: "data", item: d.plugin?.label?.toLowerCase() ?? "item" })[
+      : ({ image: "image", stack: "stack", spectrum: "spectrum", spectrum_image: "spectrum image", "4dstem": "4D-STEM data", other: "data", item: d.plugin?.label?.toLowerCase() ?? "item" })[
           d.kind
         ];
   return t ? t + name : name[0].toUpperCase() + name.slice(1);
@@ -246,7 +264,8 @@ export function shapeLabel(d: DatasetSummary): string {
   }
   const nav = d.navigation_shape.join("×");
   const sig = d.signal_shape.join("×");
-  return nav ? `${nav} | ${sig}` : sig;
+  // Ragged (e.g. diffraction vectors: a list at each position): navigation only.
+  return nav && sig ? `${nav} | ${sig}` : nav || sig;
 }
 
 /** Compact number for readouts: integers as is, others to 4 significant digits. */
@@ -293,4 +312,37 @@ export function bytesLabel(n: number): string {
     i++;
   }
   return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+/** A title and its units, written "title (units)". */
+export interface Titled {
+  title: string;
+  units: string;
+}
+export const titledText = (t: Titled) => (t.units ? `${t.title} (${t.units})` : t.title).trim();
+
+const undefinedName = (n: string | undefined) => !n || /^<?undefined>?$/i.test(n.trim());
+
+/** What an image's values are, for a colour bar: from HyperSpy's
+ * Signal.quantity ("Shift (px)" → Shift, px); maps that are one of a set
+ * (strain components, …) by their own title, with the quantity's units. */
+export function valueTitle(d: DatasetSummary): Titled {
+  const q = (d.signal_quantity ?? "").trim();
+  const m = /^(.*?)\s*\(([^()]*)\)$/.exec(q);
+  const qTitle = (m ? m[1] : q).trim();
+  const units = m ? m[2].trim() : "";
+  const named = !!d.strain || !!d.atomic || !!d.dpc;
+  return { title: named || !qTitle ? d.title : qTitle, units };
+}
+
+/** The names and units of the axes of ``d`` drawn ``width`` × ``height``
+ * (its signal or its navigation plane, whichever has that size). */
+export function axisTitles(d: DatasetSummary, width: number, height: number): { x: Titled; y: Titled } {
+  const plane = (nav: boolean) => d.axes.filter((a) => a.navigate === nav).slice(-2);
+  const [ay, ax] = [plane(false), plane(true)].find(([y, x]) => x?.size === width && y?.size === height) ?? [];
+  const named = (a: { name: string; units: string } | undefined, fallback: string): Titled => ({
+    title: undefinedName(a?.name) ? fallback : a!.name,
+    units: a?.units ?? "",
+  });
+  return { x: named(ax, "x"), y: named(ay, "y") };
 }

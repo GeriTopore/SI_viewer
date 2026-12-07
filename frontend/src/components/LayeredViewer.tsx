@@ -16,7 +16,7 @@ import { autoContrast, useImageDisplay } from "../views/useImageDisplay";
 import { useOverlayFrames } from "../views/useOverlayFrames";
 import { ContrastControls } from "./ContrastControls";
 import { ImageView, type Interaction, type Pt, type Transform, type ViewLayer } from "./ImageView";
-import { LayersPanel, type LayersPanelProps } from "./LayersPanel";
+import { LayersPanel, type LayersPanelProps, type PanelLayer } from "./LayersPanel";
 import { LineOverlay } from "./LineOverlay";
 import { FftBoxOverlay } from "./FftBoxOverlay";
 import { FftCompare } from "./FftCompare";
@@ -49,7 +49,7 @@ import { stretch } from "../views/si/scan";
 
 /** Tooltip of the FFT box tool (the image views' and the navigator's). */
 export const FFT_TOOL_TITLE =
-  "FFT region: drag to draw a square (its FFT shows in the FFT panel), drag a corner or the inside to change it, Delete removes it";
+  "FFT region: drag to draw a square, Delete removes it";
 
 /** Drag-and-drop type for datasets dragged from the sidebar. */
 export const DATASET_MIME = "application/x-si-viewer-dataset";
@@ -97,12 +97,20 @@ interface Props {
   empty?: string;
   /** Pointer tool and SVG overlay passed to the image view. */
   interaction?: Interaction;
-  renderOverlay?: (t: Transform) => ReactNode;
+  /** ``key``: the layer of the grid panel drawn on (undefined when merged). */
+  renderOverlay?: (t: Transform, key?: string) => ReactNode;
+  /** Always a grid (no merged choice), e.g. the 4D view's panels. */
+  gridOnly?: boolean;
+  /** Merged: the layers' colours added (default) or the brighter kept. */
+  blend?: "add" | "max";
   /** The line (profile) tool is active. Without this prop the viewer offers
    * its own Pan / Line / FFT tool buttons. */
   lineTool?: boolean;
   /** The FFT box tool is active (with ``lineTool``: the view's own tool bar). */
   fftTool?: boolean;
+  /** Show the viewer's tool buttons (default true). False when another viewer
+   * beside it shows them: the tool chosen there (shared) works here too. */
+  toolButtons?: boolean;
   /** Points picked on the profile plot (spectrum images: their spectrum). */
   profilePick?: boolean;
   /** Cuts a line scan along a profile line (spectrum images). */
@@ -122,7 +130,7 @@ interface Props {
   /** In focus mode's navigator flap: a menu in the image area's top-left
    * corner (e.g. which navigator is shown), fixed there whatever the zoom. */
   focusCorner?: ReactNode;
-  /** Maps can be overlaid here (drop target and hint); default true. */
+  /** Maps can be overlaid here (a drop target); default true. */
   overlays?: boolean;
   /** Several images can be shown merged or as a grid; the choice is
    * remembered per kind of view. Without it they are always merged. */
@@ -137,6 +145,21 @@ interface Props {
    * on (a sub-scan navigator): they are stretched over it, k × k image pixels
    * per map pixel (``views/si/scan.ts``). Default 1. */
   scanFactor?: number;
+  /** Publish the layers to this section of the Layers tab (a view of several
+   * panes, e.g. 4D-STEM's "Diffraction pattern"), not as its only list. */
+  layersSection?: string;
+  /** Rows the view adds to the Layers tab after its images (marks it draws
+   * itself: a detector, disks, cursors), with their own actions. */
+  extraLayers?: ExtraLayers;
+}
+
+/** Layers tab rows a view draws itself (see ``extraLayers``). */
+export interface ExtraLayers {
+  rows: PanelLayer[];
+  onActivate?: (id: string) => void;
+  onChange: (id: string, patch: { visible?: boolean; opacity?: number }) => void;
+  onColour: (id: string, colour: string) => void;
+  onRemove?: (id: string) => void;
 }
 
 /** A stack shown next to the base stack (see ``stacks``), or one frame of a
@@ -154,6 +177,11 @@ export interface StackLayer {
   version?: string;
   /** Its panel can be closed (deselecting the dataset); default true. */
   removable?: boolean;
+  /** The panel's size and calibration (default: the dataset's image plane),
+   * e.g. a 4D-STEM dataset's virtual image on its scan. */
+  geometry?: ImageGeometry;
+  /** Its starting colormap or colour (default: the dataset's). */
+  colormap?: string;
 }
 
 /** One layer of the view besides the base: a stack's frame or a map. */
@@ -165,6 +193,7 @@ interface Entry {
   displayKey: string;
   stack: boolean;
   removable: boolean;
+  geometry?: ImageGeometry;
 }
 
 const BASE = "base";
@@ -173,12 +202,35 @@ export const BASE_LAYER = BASE;
 
 const TOOL_LABELS = { line: "╱", fft: "FFT", rect: "▭", ellipse: "◯", polygon: "⬠" } as const;
 const TOOL_TITLES = {
-  line: "Line profile: drag to draw (Shift snaps the angle), drag ends or the line to change it, Delete removes it",
+  line: "Line profile: drag to draw, Shift snaps the angle",
   fft: FFT_TOOL_TITLE,
-  rect: "Rectangle region: drag to draw, drag inside to move; right-click it to crop",
-  ellipse: "Ellipse region: drag to draw, drag inside to move",
-  polygon: "Polygon region: click vertices; click the first, double-click or Enter to close",
+  rect: "Rectangle region: drag to draw, right-click to crop",
+  ellipse: "Ellipse region: drag to draw",
+  polygon: "Polygon region: click vertices, Enter to close",
 } as const;
+
+/** The viewer's image tools (line, FFT box, rectangle, ellipse, polygon):
+ * one is switched on and off; with none on, dragging pans. The tool is
+ * shared by every viewer (e.g. shown once over the 4D view's two panes). */
+export function ImageToolButtons() {
+  const imageTool = useProfiles((s) => s.imageTool);
+  const setImageTool = useProfiles((s) => s.setImageTool);
+  return (
+    <div className="segmented tool-buttons" role="group" aria-label="Image tool">
+      {(["line", "fft", "rect", "ellipse", "polygon"] as const).map((t) => (
+        <button
+          key={t}
+          className={imageTool === t ? "active" : undefined}
+          aria-pressed={imageTool === t}
+          onClick={() => setImageTool(imageTool === t ? "pan" : t)}
+          title={`${TOOL_TITLES[t]} · click again to pan`}
+        >
+          {TOOL_LABELS[t]}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Contrast toolbar + image view composing a base image and highlighted maps. */
 /** Narrowest the navigator's flap gets in focus mode (room for its toolbar). */
@@ -186,9 +238,11 @@ export const FLAP_MIN_W = 220;
 
 export function LayeredViewer({
   viewKey, base, images: maps, items = [], implied = [], stacks = [], geometry, loading, error, children, empty, interaction, renderOverlay,
-  lineTool, fftTool, profilePick, onLineScan, imageMenu, footer, bottomTabs = [], focusCorner, overlays = true, gridContext, requestActive, onActiveChange,
+  gridOnly = false, blend, lineTool, fftTool, toolButtons = true, profilePick, onLineScan, imageMenu, footer, bottomTabs = [], focusCorner, overlays = true, gridContext, requestActive, onActiveChange,
   histogramRegions,
   scanFactor = 1,
+  layersSection,
+  extraLayers,
 }: Props) {
   const focusId = useDatasets((s) => s.focusId);
   const { setFocus, deselect, addToSelection } = useDatasets.getState();
@@ -204,7 +258,7 @@ export function LayeredViewer({
   const entries: Entry[] = [
     ...stacks.map((s) => ({
       key: s.key ?? s.dataset.id, dataset: s.dataset, label: s.label ?? s.dataset.title, frame: s.frame,
-      displayKey: s.displayKey, stack: true, removable: s.removable ?? true,
+      displayKey: s.displayKey, stack: true, removable: s.removable ?? true, geometry: s.geometry,
     })),
     ...maps.map((d) => ({
       key: d.id, dataset: d, label: d.title, frame: overlayFrames[d.id] ?? null, displayKey: d.id, stack: false,
@@ -236,7 +290,7 @@ export function LayeredViewer({
       if (f) autoContrast(d.id, f, contrastVersion(d), () => initialColormap(d));
     }
     for (const s of stacks) {
-      if (s.frame) autoContrast(s.displayKey, s.frame, s.version ?? contrastVersion(s.dataset), () => initialColormap(s.dataset));
+      if (s.frame) autoContrast(s.displayKey, s.frame, s.version ?? contrastVersion(s.dataset), () => s.colormap ?? initialColormap(s.dataset));
     }
   }); // every render: cheap, it only acts when a version changes
 
@@ -294,6 +348,8 @@ export function LayeredViewer({
   const flapOpen = focusNav && bottomTabs.length > 0;
   const setGridMode = useUi((s) => s.setGridMode);
   const sizes = panelLayers.map((l) => {
+    const given = l.key === BASE ? undefined : entryOf(l.key)?.geometry;
+    if (given) return { geometry: given, w: given.width, h: given.height };
     const d = l.key === BASE ? undefined : resolve(l.key)?.dataset;
     if (!d) return { geometry, w: geometry.width, h: geometry.height };
     const [w0, h0] = planeSize(d);
@@ -302,8 +358,8 @@ export function LayeredViewer({
     return { geometry: own, w: own.width, h: own.height };
   });
   const sameSize = sizes.every((z) => z.w === sizes[0].w && z.h === sizes[0].h);
-  const canSwitch = !!gridContext && panelLayers.length > 1 && !(flapOpen && sameSize);
-  const mode: GridMode = canSwitch
+  const canSwitch = !gridOnly && !!gridContext && panelLayers.length > 1 && !(flapOpen && sameSize);
+  const mode: GridMode = gridOnly ? "grid" : canSwitch
     ? !sameSize
       ? "grid"
       : (gridPref ?? (gridContext === "si" ? "merged" : "grid"))
@@ -436,7 +492,7 @@ export function LayeredViewer({
       ...(r.shape.kind === "rect" && target
         ? [{
             label: `Crop ${target.title} to ${r.name}`,
-            title: "A new dataset of the pixels in this rectangle (a stack: every frame)",
+            title: "A new dataset of the pixels in this rectangle",
             onSelect: () => void cropDataset(target, { region: shapeToRegion(r.shape) }),
           }]
         : []),
@@ -593,20 +649,32 @@ export function LayeredViewer({
     const l = imageLayers.find((x) => x.key === activeLayer.key);
     return l ? [imageRow(l), ...foundRows(l.datasetId && foundImages.includes(l.datasetId) ? [l.datasetId] : [])] : rowsAll;
   })();
+  // The view's own rows (its marks) after the images, handled by the view.
+  const extra = extraLayers;
+  const isExtra = (id: string) => !!extra?.rows.some((r) => r.id === id);
   const tabProps: LayersPanelProps = {
     ...panelProps,
-    layers: tabRows,
+    layers: [...tabRows, ...(extra?.rows ?? [])],
     active: editBg && activeLayer ? `bg:${activeLayer.key}` : panelProps.active,
     opacity: true,
+    onActivate: (id) => (isExtra(id) ? extra!.onActivate?.(id) : panelProps.onActivate(id)),
+    onChange: (id, p) => (isExtra(id) ? extra!.onChange(id, p) : panelProps.onChange(id, p)),
+    onColour: (id, c) => (isExtra(id) ? extra!.onColour(id, c) : panelProps.onColour(id, c)),
+    onRemove: (id) => (isExtra(id) ? extra!.onRemove?.(id) : panelProps.onRemove(id)),
   };
   const panel = showPanel ? <LayersPanel {...panelProps} /> : null;
-  // The Layers tab shows this list: the first viewer mounted owns it until it goes.
+  // The Layers tab shows this list: the first viewer mounted owns it until it
+  // goes; a viewer with a section publishes there instead.
   const tabOwner = useId();
   useEffect(() => {
-    const { owner, publish } = useLayersTab.getState();
-    if (owner === null || owner === tabOwner) publish(tabOwner, tabProps);
+    const { owner, publish, publishSection } = useLayersTab.getState();
+    if (layersSection) publishSection(layersSection, tabOwner, tabProps);
+    else if (owner === null || owner === tabOwner) publish(tabOwner, tabProps);
   });
-  useEffect(() => () => useLayersTab.getState().clear(tabOwner), [tabOwner]);
+  useEffect(
+    () => () => (layersSection ? useLayersTab.getState().clearSection(layersSection, tabOwner) : useLayersTab.getState().clear(tabOwner)),
+    [tabOwner, layersSection],
+  );
 
   // Focus mode with the navigator pulled out: the image goes into the flap,
   // sized to the image's shape (no dead space around it): as tall as the
@@ -671,22 +739,7 @@ export function LayeredViewer({
     >
       <div ref={topRef} className={`viewer-top${lifted ? " focus-nav-lifted" : ""}`}>
         <div className="layer-toolbar">
-          {lineTool === undefined && (
-            <div className="segmented tool-buttons" role="group" aria-label="Image tool">
-              {/* A tool is switched on and off; with none on, dragging pans. */}
-              {(["line", "fft", "rect", "ellipse", "polygon"] as const).map((t) => (
-                <button
-                  key={t}
-                  className={imageTool === t ? "active" : undefined}
-                  aria-pressed={imageTool === t}
-                  onClick={() => setImageTool(imageTool === t ? "pan" : t)}
-                  title={`${TOOL_TITLES[t]} · click again to pan`}
-                >
-                  {TOOL_LABELS[t]}
-                </button>
-              ))}
-            </div>
-          )}
+          {lineTool === undefined && toolButtons && <ImageToolButtons />}
           {lineTool === undefined && <AnnotationsToggle view={viewKey} />}
           <LoupeToggle which="viewer" />
           {canSwitch && (
@@ -757,7 +810,7 @@ export function LayeredViewer({
               layoutKey={viewKey}
               renderOverlay={(t, p) => (
                 <>
-                  {renderOverlay?.(t)}
+                  {renderOverlay?.(t, p.layer.key)}
                   {!annotationsHidden && (
                     <>
                       <FftBoxOverlay t={t} view={viewKey} />
@@ -806,6 +859,7 @@ export function LayeredViewer({
               empty={imageLayers.length ? null : (empty ?? null)}
               panel={panel}
               interaction={toolInteraction}
+              blend={blend}
               fftView={viewKey}
               renderOverlay={(t) => (
                 <>
@@ -843,7 +897,6 @@ export function LayeredViewer({
               )}
               analysisKey={activeLayer && isItem(activeLayer.key) ? (itemImage(activeLayer.key) ?? undefined) : activeLayer?.key}
               scanFactor={scanFactor}
-              hint={showPanel || !overlays ? undefined : "click or drag maps to overlay them"}
             >
               {children}
             </ImageView>

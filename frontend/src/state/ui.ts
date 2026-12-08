@@ -15,9 +15,9 @@ export type GridContext = "si" | "images" | "stacks";
  * a stored one that is not shown falls back, see BottomPane). */
 export type BottomTab =
   | "spectrum" | "profile" | "histogram" | "exploded" | "alignment" | "pca-component" | "pca-scree" | "neighbourhood"
-  | "cell" | "templates" | "symmetry" | "sites" | "structure" | "match" | "ipf-key" | "phase-key" | `eels:${string}`;
+  | "cell" | "templates" | "symmetry" | "sites" | "structure" | "match" | "ipf-key" | "phase-key" | "volume" | `eels:${string}`;
 const isBottomTab = (t: string | undefined): t is BottomTab =>
-  t === "spectrum" || t === "profile" || t === "histogram" || t === "exploded" || t === "alignment" ||
+  t === "spectrum" || t === "profile" || t === "histogram" || t === "exploded" || t === "alignment" || t === "volume" ||
   t === "pca-component" || t === "pca-scree" || t === "neighbourhood" || t === "cell" ||
   t === "templates" || t === "symmetry" || t === "sites" || t === "structure" || t === "match" || t === "ipf-key" || t === "phase-key" ||
   (!!t && t.startsWith("eels:") && t.length > 5);

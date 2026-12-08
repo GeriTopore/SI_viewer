@@ -70,6 +70,7 @@ export function kindLabel(d: DatasetSummary): string {
   if (isThickness(d)) return d.thickness?.output === "absolute" ? "nm" : "t/λ";
   if (isZlpShift(d)) return "eV";
   if (d.survey) return "Survey";
+  if (d.ptycho) return "Ptycho";
   if (d.origin === "curve-model") return "Model";
   if (d.atomic?.kind === "cage") return "Disp";
   if (d.atomic) return ATOMIC_LABEL[d.atomic.output];
@@ -104,6 +105,8 @@ export function kindName(d: DatasetSummary): string {
   const t = hasTechnique(d) && d.technique ? `${d.technique} ` : "";
   const name = d.signal_type === "polar_diffraction"
     ? "polar patterns"
+    : d.ptycho
+    ? "ptychography slices"
     : isLineScan(d)
     ? "LineScan"
     : isInsituView(d)

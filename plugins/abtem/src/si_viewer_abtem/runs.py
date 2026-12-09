@@ -27,11 +27,13 @@ Coherence = Literal["envelope", "focal-series"]
 
 class HrtemSettings(BaseModel):
     """A plane wave through the potential the run is made from. With ``ctf``
-    (a CTF of the project), its energy, and the image it forms is added."""
+    (a CTF of the project), its energy, and the image it forms is added. With
+    ``thickness_step``, the exit wave is kept after every that many slices."""
 
     energy_kv: float = Field(300.0, ge=20, le=1000)  # without a CTF
     ctf: str | None = None
     coherence: Coherence = "envelope"
+    thickness_step: int | None = Field(None, ge=1)  # slices
 
 
 class ImageSettings(BaseModel):
@@ -53,6 +55,17 @@ class WaveSettings(BaseModel):
     cs_um: float = Field(0.0, ge=-100000, le=100000)  # µm
     tile: list[int] = Field(default=[1, 1], min_length=2, max_length=2)
     position: list[float] | None = Field(None, min_length=2, max_length=2)  # Å; None: the centre
+
+
+def exit_planes_of(slices: int, step: int) -> list[int]:
+    """The slice indices a thickness range keeps: every ``step`` slices (those
+    that fit; the incident wave is not one)."""
+    return list(range(step - 1, slices, step))
+
+
+def thickness_axis(thicknesses: list[float]) -> list[dict]:
+    """A run's thickness range as a sweep axis (none without one)."""
+    return [{"param": "thickness", "name": "t", "units": "Å", "values": [round(t, 6) for t in thicknesses]}] if thicknesses else []
 
 
 def wavelength(energy_kv: float) -> float:

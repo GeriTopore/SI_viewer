@@ -79,15 +79,17 @@ class PluginContext:
     def add_dataset(
         self, parent, signal, title: str, settings: dict | None = None,
         label: str | None = None, stack: dict | None = None, hidden_processes: list[str] | None = None,
-        entry=None, colormap: str | None = None,
+        entry=None, colormap: str | None = None, backing: str | None = None,
     ):
         """A result of the plugin as a dataset under ``parent`` (or, with no
         parent, last in ``entry``). ``label`` makes it an object of its own
         type, which keeps its data kind's processes except ``hidden_processes``;
-        ``colormap`` is the one it is first shown in (see
-        ``Session.add_plugin_dataset``)."""
+        ``colormap`` is the one it is first shown in; ``backing`` the file in
+        the project's folder ``signal`` was loaded from (lazily), which saved
+        analyses link to (see ``Session.add_plugin_dataset``)."""
         return self.session.add_plugin_dataset(
             parent, signal, self.manifest.id, title, settings, label, stack, hidden_processes, entry, colormap,
+            backing,
         )
 
     def add_project(self, path: str | Path, project_type: str, label: str | None = None):

@@ -214,6 +214,36 @@ def read_model(path: str | Path):
     return ase.io.read(path, format="extxyz", index=0)
 
 
+def periods(model, tolerance: float = 0.02) -> list[int]:
+    """How many times the model repeats along x and along y: for each, the
+    largest k such that a shift of the cell's length / k along it takes every
+    atom onto one of the same element (within ``tolerance`` Å, x and y
+    wrapping). The smallest area that tiles the model is 1/kx × 1/ky of it."""
+    from scipy.spatial import cKDTree
+
+    lengths = np.asarray(model.cell.lengths(), float)
+    numbers = model.numbers
+    if not len(model):
+        return [1, 1]
+    # z wraps too, over the cell's height, so the tree takes every atom (no shift along it).
+    box = lengths.copy()
+    box[2] = max(box[2], float(np.ptp(model.positions[:, 2])) + 1.0)
+    positions = np.mod(model.positions - [0, 0, model.positions[:, 2].min()], box)
+    tree = cKDTree(positions, boxsize=box)
+    # Every element repeats as often as the whole: k divides each element's count.
+    most = int(np.gcd.reduce(np.unique(numbers, return_counts=True)[1]))
+    out = []
+    for axis in (0, 1):
+        for k in sorted((k for k in range(1, most + 1) if most % k == 0), reverse=True):
+            shift = np.zeros(3)
+            shift[axis] = lengths[axis] / k
+            distance, index = tree.query(np.mod(positions + shift, box))
+            if np.all(distance < tolerance) and np.array_equal(numbers[index], numbers):
+                out.append(k)
+                break
+    return out
+
+
 def model_summary(model) -> dict:
     """The composition and formula of a built model."""
     symbols, counts = np.unique(model.get_chemical_symbols(), return_counts=True)

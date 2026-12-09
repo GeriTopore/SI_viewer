@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type JobSummary } from "../api/client";
+import { api, followJob, jobActive, type JobSummary } from "../api/client";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 
@@ -21,8 +21,6 @@ export const DEFAULT_PATTERN_BACKGROUND: PatternBackgroundOptions = {
   method: "median kernel", footprint: 19, min_sigma: 1, max_sigma: 55, h: 0.25,
 };
 
-const ACTIVE = new Set(["queued", "running"]);
-
 interface State {
   options: Record<string, PatternBackgroundOptions>;
   /** The patterns shown with their background subtracted (while tuning). */
@@ -37,7 +35,7 @@ interface State {
 }
 
 export const backgroundOptionsOf = (s: State, id: string) => s.options[id] ?? DEFAULT_PATTERN_BACKGROUND;
-export const backgroundJobRunning = (job: JobSummary | undefined) => !!job && ACTIVE.has(job.status);
+export const backgroundJobRunning = (job: JobSummary | undefined) => !!job && jobActive(job);
 
 export const usePatternBackground = create<State>((set, get) => ({
   options: {},
@@ -50,18 +48,8 @@ export const usePatternBackground = create<State>((set, get) => ({
     const setJob = (job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
     set((s) => ({ errors: { ...s.errors, [id]: null } }));
     try {
-      let job = await api.subtractBackground(id, backgroundOptionsOf(get(), id), inPlace);
-      setJob(job);
-      // Polled here, not in the Process tab, so it finishes if the tab is closed.
-      while (ACTIVE.has(job.status)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      // Followed here, not in the Process tab, so it finishes if the tab is closed.
+      const job = await followJob(await api.subtractBackground(id, backgroundOptionsOf(get(), id), inPlace), setJob);
       if (job.status === "done" && job.result) {
         useDatasets.getState().replaceFile(job.result.file);
         // Done in place: the patterns shown are the result (no preview on top of it).

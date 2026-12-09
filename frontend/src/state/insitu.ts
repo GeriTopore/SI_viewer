@@ -1,9 +1,7 @@
 import { create } from "zustand";
-import { api, type JobSummary, type ShiftsChoice, type TimeScanSource } from "../api/client";
+import { api, followJob, jobActive, type JobSummary, type ShiftsChoice, type TimeScanSource } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 import { useLayers } from "./layers";
-
-const ACTIVE = new Set(["queued", "running"]);
 
 interface InsituStore {
   /** The frame being read (0-based), per dataset; absent when none. */
@@ -32,6 +30,10 @@ const busy = new Set<string>();
 
 export const useInsitu = create<InsituStore>((set, get) => {
   const setJob = (id: string, job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
+  // While it runs only: the job's end is set by the caller, after its result.
+  const progressOf = (id: string) => (job: JobSummary) => {
+    if (jobActive(job)) setJob(id, job);
+  };
   const setError = (id: string, e: string | null) => set((s) => ({ errors: { ...s.errors, [id]: e } }));
   const viewOf = (id: string) => allDatasets(useDatasets.getState().files).find((d) => d.id === id)?.insitu?.view;
 
@@ -74,18 +76,8 @@ export const useInsitu = create<InsituStore>((set, get) => {
     reduce: async (id, mode, start, end) => {
       setError(id, null);
       try {
-        let job = await api.reduceInsitu(id, mode, start, end);
-        setJob(id, job);
-        // Polled here, not in the bar, so it finishes if the dataset is left.
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            if (ACTIVE.has(job.status)) setJob(id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        // Followed here, not in the bar, so it finishes if the dataset is left.
+        const job = await followJob(await api.reduceInsitu(id, mode, start, end), progressOf(id));
         // The new view first, then the job's end: the bar never shows the old view in between.
         if (job.status === "done" && job.result) useDatasets.getState().replaceFile(job.result.file);
         else if (job.status === "failed") setError(id, job.error);
@@ -99,17 +91,7 @@ export const useInsitu = create<InsituStore>((set, get) => {
       setError(id, null);
       const { notify } = useLayers.getState();
       try {
-        let job = await api.timeScan(id, source, name);
-        setJob(id, job);
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            if (ACTIVE.has(job.status)) setJob(id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        const job = await followJob(await api.timeScan(id, source, name), progressOf(id));
         setJob(id, job);
         if (job.status === "done" && job.result) {
           const { replaceFile, select } = useDatasets.getState();
@@ -128,17 +110,7 @@ export const useInsitu = create<InsituStore>((set, get) => {
       setError(id, null);
       const { notify } = useLayers.getState();
       try {
-        let job = await api.alignedSum(id, choice);
-        setJob(id, job);
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            if (ACTIVE.has(job.status)) setJob(id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        const job = await followJob(await api.alignedSum(id, choice), progressOf(id));
         setJob(id, job);
         if (job.status === "done" && job.result) {
           const { replaceFile, select } = useDatasets.getState();
@@ -159,4 +131,4 @@ export const useInsitu = create<InsituStore>((set, get) => {
 });
 
 /** Whether a frame-range job of ``id`` is running. */
-export const reducing = (job: JobSummary | undefined) => !!job && ACTIVE.has(job.status);
+export const reducing = (job: JobSummary | undefined) => !!job && jobActive(job);

@@ -1,13 +1,17 @@
 import React, { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
-import { api, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
+import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
-import { allDatasets, initialColormap, useDatasets } from "../state/datasets";
+import { allDatasets, initialColormap, objectLabels, useDatasets } from "../state/datasets";
 import { useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
 import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
 import { colormapLut } from "../viewer/colormaps";
 import { useUi, type BottomTab, type BrowserPick } from "../state/ui";
+import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
+import { useImagePreviews, type ImagePreview } from "./imagePreviews";
+import { ContextMenu } from "../components/ContextMenu";
+import { pluginIcons } from "../components/ProcessIcons";
 
 /** A process a plugin adds to the Process tab. */
 export interface PluginProcess {
@@ -16,6 +20,9 @@ export interface PluginProcess {
   tip: string;
   section?: string;
   summary?: string | null;
+  /** Its tile's picture: SVG content in a 48 × 48 box, stroked in the text
+   * colour (``var(--accent)`` for what it makes), as the core's processes. */
+  icon?: () => ReactNode;
   applies: (d: DatasetSummary) => boolean;
   render: (d: DatasetSummary) => ReactNode;
 }
@@ -24,6 +31,14 @@ export interface PluginProcess {
 export interface PluginBottomTab {
   id: string;
   label: string;
+  applies: (d: DatasetSummary) => boolean;
+  render: (d: DatasetSummary) => ReactNode;
+}
+
+/** Controls a plugin adds to a bar under the viewer (where a stack's slider
+ * and projections are) while the dataset focused in it is one they apply to. */
+export interface PluginViewerControl {
+  id: string;
   applies: (d: DatasetSummary) => boolean;
   render: (d: DatasetSummary) => ReactNode;
 }
@@ -62,15 +77,26 @@ export interface PluginInfo {
 export interface PluginHost {
   /** The app's React: a plugin must not bundle its own. */
   React: typeof React;
+  /** The app's menu at (x, y): ``{x, y, items: [{label, title?, onSelect?, disabled?}], onClose}``. */
+  ContextMenu: typeof ContextMenu;
   addProcess: (process: PluginProcess) => void;
   addBottomTab: (tab: PluginBottomTab) => void;
+  addViewerControl: (control: PluginViewerControl) => void;
   addCommand: (command: PluginCommand) => void;
   addProjectPanel: (panel: PluginProjectPanel) => void;
   addItemView: (view: PluginItemView) => void;
+  /** List this plugin's datasets with ``label`` each as an object of its own
+   * in the Datasets pane (with its badge), never grouped by type. */
+  addObjectLabel: (label: string) => void;
   /** Ask for a file or a new folder in the file browser (null: cancelled). */
   pickPath: (pick: Omit<BrowserPick, "resolve">) => Promise<string | null>;
   /** Show ``file`` (added if new) and, if given, one of its datasets. */
   showFile: (file: FileSummary, datasetId?: string) => void;
+  /** Show these datasets together in the viewer (images of different
+   * sizes side by side), the first focused. */
+  showDatasets: (ids: string[]) => void;
+  /** The datasets the viewer shows. */
+  useSelection: () => string[];
   /** Take a file's new summary (e.g. after a plugin changed it), changing nothing shown. */
   updateFile: (file: FileSummary) => void;
   request: typeof request;
@@ -92,6 +118,16 @@ export interface PluginHost {
   /** The colormap a dataset's view uses, and colormaps as 256 × RGBA8 lookup tables. */
   useColormap: (d: DatasetSummary) => string;
   colormapLut: (name: string) => Uint8Array;
+  /** A rectangle drawn on the views of some datasets (while one of the
+   * plugin's processes is shown), moved and resized there. */
+  addViewRect: (rect: PluginViewRect) => void;
+  /** A rectangle's value (data pixels of its view), or null: not drawn. */
+  useViewRect: (key: string) => ViewRect | null;
+  getViewRect: (key: string) => ViewRect | null;
+  setViewRect: (key: string, rect: ViewRect | null) => void;
+  /** Show ``preview`` in place of the image dataset ``id`` in the viewer
+   * (or beside it, ``compare``); null: the image again. */
+  setImagePreview: (id: string, preview: ImagePreview | null) => void;
 }
 
 const useLines = (view: string) => {
@@ -108,13 +144,15 @@ interface PluginsState {
   plugins: PluginInfo[];
   processes: PluginProcess[];
   bottomTabs: PluginBottomTab[];
+  viewerControls: PluginViewerControl[];
   commands: PluginCommand[];
   projectPanels: (PluginProjectPanel & { plugin: string })[];
   itemViews: (PluginItemView & { plugin: string })[];
+  viewRects: PluginViewRect[];
 }
 
 export const usePlugins = create<PluginsState>(() => ({
-  plugins: [], processes: [], bottomTabs: [], commands: [], projectPanels: [], itemViews: [],
+  plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [],
 }));
 
 const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
@@ -132,6 +170,16 @@ function showFile(file: FileSummary, datasetId?: string) {
   useUi.getState().setRightTab("process");
 }
 
+function showDatasets(ids: string[]) {
+  const store = useDatasets.getState();
+  const all = allDatasets(store.files);
+  const shown = ids.map((id) => all.find((d) => d.id === id)).filter((d): d is DatasetSummary => !!d);
+  if (!shown.length) return;
+  store.showOnly(shown[0]);
+  for (const d of shown.slice(1)) useDatasets.getState().addToSelection(d);
+  useDatasets.getState().setFocus(shown[0].id);
+}
+
 /** Run a plugin's command; what goes wrong is shown as a message. */
 export async function runCommand(command: PluginCommand) {
   try {
@@ -141,23 +189,14 @@ export async function runCommand(command: PluginCommand) {
   }
 }
 
-const POLL_MS = 200;
-const isActive = (job: JobSummary) => job.status === "queued" || job.status === "running";
-
 async function runJob(path: string, body: unknown, onUpdate?: (job: JobSummary) => void) {
   const job = await request<JobSummary>(path, { method: "POST", body: JSON.stringify(body) });
-  return followJob(job, onUpdate);
+  return followPluginJob(job, onUpdate);
 }
 
 /** Follow a job to its end; a result naming a file updates that file. */
-async function followJob(started: JobSummary, onUpdate?: (job: JobSummary) => void) {
-  let job = started;
-  onUpdate?.(job);
-  while (isActive(job)) {
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    job = await api.getJob(job.id);
-    onUpdate?.(job);
-  }
+async function followPluginJob(started: JobSummary, onUpdate?: (job: JobSummary) => void) {
+  const job = await followJob(started, onUpdate, 200);
   const file = (job.result as { file?: FileSummary } | null | undefined)?.file;
   if (file) useDatasets.getState().replaceFile(file);
   return job;
@@ -177,24 +216,35 @@ export async function loadPlugins() {
     if (plugin.status !== "active" || !plugin.frontend) continue;
     const processes: PluginProcess[] = [];
     const bottomTabs: PluginBottomTab[] = [];
+    const viewerControls: PluginViewerControl[] = [];
     const commands: PluginCommand[] = [];
     const projectPanels: PluginsState["projectPanels"] = [];
     const itemViews: PluginsState["itemViews"] = [];
+    const viewRects: PluginViewRect[] = [];
     try {
       const module = await import(/* @vite-ignore */ plugin.frontend);
       await module.activate({
         React,
-        addProcess: (p: PluginProcess) => processes.push({ ...p, id: `plugin:${plugin.id}:${p.id}` }),
+        ContextMenu,
+        addProcess: (p: PluginProcess) => {
+          const id = `plugin:${plugin.id}:${p.id}`;
+          if (p.icon) pluginIcons.set(id, p.icon);
+          processes.push({ ...p, id });
+        },
         addBottomTab: (t: PluginBottomTab) => bottomTabs.push({ ...t, id: `plugin:${plugin.id}:${t.id}` }),
+        addViewerControl: (c: PluginViewerControl) => viewerControls.push({ ...c, id: `plugin:${plugin.id}:${c.id}` }),
         addCommand: (c: PluginCommand) => commands.push({ ...c, id: `plugin:${plugin.id}:${c.id}` }),
         addProjectPanel: (p: PluginProjectPanel) => projectPanels.push({ ...p, plugin: plugin.id }),
         addItemView: (v: PluginItemView) => itemViews.push({ ...v, plugin: plugin.id }),
+        addObjectLabel: (label: string) => objectLabels.add(label),
         pickPath,
         showFile,
+        showDatasets,
+        useSelection: () => useDatasets((s) => s.selection),
         updateFile: (file) => useDatasets.getState().replaceFile(file),
         request,
         runJob,
-        followJob,
+        followJob: followPluginJob,
         cancelJob: api.cancelJob,
         useLines,
         getLines: (view) => {
@@ -206,6 +256,13 @@ export async function loadPlugins() {
         selectLine: (view, id) => useProfiles.getState().patch(view, { selected: id }),
         useColormap,
         colormapLut,
+        addViewRect: (r: PluginViewRect) => viewRects.push({
+          ...r, id: `plugin:${plugin.id}:${r.id}`, process: r.process && `plugin:${plugin.id}:${r.process}`,
+        }),
+        useViewRect: (key) => useViewRects((s) => s.rects[key] ?? null),
+        getViewRect: (key) => useViewRects.getState().rects[key] ?? null,
+        setViewRect: (key, rect) => useViewRects.getState().set(key, rect),
+        setImagePreview: (id, preview) => useImagePreviews.getState().set(id, preview),
       } satisfies PluginHost);
     } catch (e) {
       console.error(`Plugin ${plugin.id} failed to load`, e);
@@ -214,9 +271,11 @@ export async function loadPlugins() {
     usePlugins.setState((s) => ({
       processes: [...s.processes, ...processes],
       bottomTabs: [...s.bottomTabs, ...bottomTabs],
+      viewerControls: [...s.viewerControls, ...viewerControls],
       commands: [...s.commands, ...commands],
       projectPanels: [...s.projectPanels, ...projectPanels],
       itemViews: [...s.itemViews, ...itemViews],
+      viewRects: [...s.viewRects, ...viewRects],
     }));
   }
 }
@@ -236,6 +295,13 @@ export function usePluginProcesses(d: DatasetSummary) {
   return processes
     .filter((p) => p.applies(d))
     .map(({ id, title, tip, section, summary, render }) => ({ id, title, tip, section, summary, body: render(d) }));
+}
+
+/** The plugins' viewer controls for ``d`` (the dataset focused in a viewer). */
+export function usePluginViewerControls(d: DatasetSummary | undefined): ReactNode[] {
+  const controls = usePlugins((s) => s.viewerControls);
+  if (!d) return [];
+  return controls.filter((c) => c.applies(d)).map((c) => React.createElement(React.Fragment, { key: c.id }, c.render(d)));
 }
 
 /** The plugins' bottom tabs for the focused dataset. */

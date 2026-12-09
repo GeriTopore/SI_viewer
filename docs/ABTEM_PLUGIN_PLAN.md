@@ -166,7 +166,6 @@ STO simulation/
           HAADF                  image
           ▾ Columns              existing kemstem items
               Sublattice A
-      ▸ HRTEM defocus series     run
 ```
 
 Click, shift-click, rename, delete and undo behave as for other datasets.
@@ -363,16 +362,28 @@ Each phase ends with something usable.
   spread stays an envelope. Checked on Si [110] at Scherzer with the aperture
   at the crossover: dark dumbbells; mean intensity 0.977 (envelope) and 0.998
   (focal series). Still to do: probes, and source size for STEM.
-- 4d (built): *Thickness series* on a Potential (job): a plane wave kept every
-  *n* slices (`exit_planes`; plane 0 the incident wave), `runs/<id>/exit_waves.npy`,
-  and a **Thickness series** item with stacks through thickness (axis t, Å):
-  Image (with a CTF), exit-wave Amplitude and Phase. *Defocus series* on an
-  HRTEM run (long-running worker, no multislice): one CTF at a range of
-  defocus values, a **Defocus series** stack (axis Δf, Å), up to 100 images.
-  Both handle frozen-phonon configurations (intensities averaged). Code in
-  `series.py`, `worker/series.py`, `frontend/src/series.js`. Checked: last
-  plane = plain HRTEM exit wave (diff 0); the defocus-series image at the CTF's
-  own defocus = Apply CTF (≤ 2.4e-7).
+- 4d (built, then folded into sweeps): the separate *Thickness series* and
+  *Defocus series* objects are gone. A Δf range is a CTF sweep (4e). Thickness
+  is a **Range** of the HRTEM run (`thickness_step`: the exit wave kept every
+  *n* slices, `exit_planes`, the incident wave not kept): `runs/<id>/exit_waves.npy`
+  ([plane, x, y] or [config, plane, x, y]), the run's `sweep` = [{param
+  "thickness", name t, units Å, values}], and Exit wave Amplitude and Phase as
+  stacks along t (opening on the last plane). Apply CTF on such a run makes
+  one stack whose axes are the run's (t) then the CTF's, C order. Projects
+  saved with the old series still open: the items are plain, without
+  processes. Checked: last plane = plain HRTEM exit wave; code in `runs.py`,
+  `plugin.py`, worker `hrtem`/`images`, `tests/test_thickness.py`.
+- 4e (built, sweeps milestone 1): a CTF can sweep Δf, Cs, C5, C12, φ12,
+  aperture, focal and angular spread (*Range*: from, to, step; every
+  combination, ≤ 100). The CTF becomes a stack of its 2D CTFs; Apply CTF on an
+  HRTEM run gives an image stack with the same combinations (worker `images`),
+  redone when the CTF changes. Stacks are flat (C order, last parameter
+  fastest) with `plugin.stack.sweep` = [{param, name, units, values}]; the
+  viewer shows a slider per parameter. Not yet: STEM refuses a swept CTF;
+  profile/probe tabs use the base values.
+  Next: a grid view and extract (milestone 2), STEM sweeps (3), value vs
+  parameter plots and potential parameters (4). Code: `ctfs.py`, `plugin.py`,
+  `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
 - Validation against a published or abTEM tutorial result.
 - Wavefunction (built): a *Wavefunction* process on Potentials sends a plane wave
   or probe (convergence, defocus, Cs, position) through the potential, tiled
@@ -426,17 +437,133 @@ Each phase ends with something usable.
 - Built (following the STEM quickstart and the scan and detect walkthrough):
   *STEM* on a Potential (job): probe (energy, convergence, defocus, Cs),
   lateral tiling (cell ≥ 20 Å by default, scan stays over the model's cell),
-  scan region as fractions of the cell, scan sampling (Nyquist by default),
-  radial bin, detectors (BF 0–α, ABF α/2–α, MAADF 50–120, HAADF 90–200 mrad,
-  clipped to the simulated maximum and refused before running if beyond it).
-  A `FlexibleAnnularDetector` keeps the polar data (`runs/<id>/polar.npy`);
-  the **STEM** run holds one image per detector. *Add detector* integrates
-  another annulus from the saved data (`integrate_radial`), *Source size and
-  noise* on an image interpolates, blurs (Gaussian σ, Å) and adds Poisson
-  noise (dose e⁻/Å²) as a new image. Frozen phonons averaged. Code in
+  scan region as fractions of the cell, scan sampling (Nyquist by default;
+  a *Nyquist* button writes the probe's Nyquist sampling into the field, as
+  the scan and detect walkthrough's `probe.aperture.nyquist_sampling`),
+  radial bin, detectors: a list the user builds (as the 4D-STEM aperture
+  groups), starting empty; *+ Detector ▾* adds BF 0–α, ABF α/2–α, ADF
+  α–max, MAADF 50–120, HAADF 90–200 mrad or a Custom one named by the user;
+  double-click renames, × removes; angles not typed follow the convergence;
+  outer angles clipped to the simulated maximum and refused before running
+  if beyond it. The list is kept per potential while the page is open. The
+  host passes plugins the app's `ContextMenu`. *Add detector* on a run uses
+  the same list and menu: the run's detectors first, as they are (`GET
+  /stems/{id}/detectors`: those its images are of now, so one deleted is
+  gone; the menu marks the presets it has), then the ones to add, integrated
+  together with *Add detector(s)*; the run stays selected. The run's Info
+  lists the same.
+  A `FlexibleAnnularDetector` keeps the polar data (`runs/<id>/polar.npy`)
+  out to the sampling's limit (the antialias angle), so the STEM process sets
+  no detectors (since 2026-12-09; the form shows the range kept,
+  *Scattering kept 0–N mrad*): a run is the **STEM** object alone, and its
+  *Generate image* process (the detector list with presets, as *Add detector*
+  was) integrates any annuli within it from the saved data
+  (`integrate_radial`), an image each under the run. The run route still
+  takes `detectors` (made with the run) for scripts.
+  **Detector** (2026-12-09): *Annular* (the flexible one above), *Segmented*,
+  or *Pixelated* (4D-STEM, below). Segmented
+  (`SegmentedDetector`): the annulus *Inner*–*Outer* (mrad; outer empty =
+  the probe's convergence) cut into *Rings* (1–8) and *Segments* per ring
+  (1–32), segment A from *Rotation* (°) counter-clockwise from +kx (abTEM
+  bins φ = atan2(ky, kx) − rotation; ky up, as the images show y). Starts as
+  one ring of four quadrants over the bright-field disc (as for DPC). A
+  schematic under the settings draws the segments (A, B, … or 1A, 1B, … with
+  more rings; alternate tints), the bright-field disc (dashed) and the
+  sampling's limit (dotted, when close; else in its caption), redrawn as the
+  settings change. A segmented run keeps `segments.npy` ([x, y, ring,
+  segment]; no polar data, so no *Generate image*) and makes an image per
+  segment under the run, ring by ring ("Segment 1A 15–27.5 mrad, 30–90°",
+  badge *Segment*), blurred by the CTF's source size like annular images;
+  *Source size and noise* (and *Apply to all*) work on them. Checked: the
+  worker's segmented scan on Si [110] (1 × 4, 5–40 mrad at 20 mrad: 94 % of
+  the beam in the four segments; each image = its segment). With 4 segments
+  per ring, each segment image carries the standard detector record
+  (`Detector.segments` = ring × 4 + k, `rotation` θ = −(rotation + 45°) mod
+  360, `mirror` true), so the core *DPC / iDPC* process takes them as it
+  takes Velox quadrants (`PLAN.md` 4.26d). Checked on Si STEM (1 × 4,
+  0–44.5 mrad): least curl gave 315.6° mirrored against the recorded 315°.
+  **Pixelated** (2026-12-09, `PixelatedDetector(max_angle)`; *Largest angle*,
+  empty = the sampling's limit): the worker saves the patterns
+  ([x, y, kx, ky]); when the cell isn't square abTEM's
+  `interpolate("uniform")` makes the pattern pixels square (the 4D-STEM
+  tools take one scale). The plugin writes them as `patterns.hspy` in the
+  run folder: [y, x | ky, kx], rows from the top as the run's images (ky up
+  on screen, so pattern and image directions agree), k in 1/Å with 0 at the
+  undeflected beam, beam energy and convergence recorded. A "4D-STEM 0–X
+  mrad" object (badge *4D-STEM*) under the run loads it lazily and has the
+  core 4D-STEM view and processes. Saved analyses link to the file
+  (core `Dataset.backing`; stored instead once the data is changed in the
+  app). The run summary shows the pattern size and mrad per pixel; the size
+  limit (2 GB) counts the patterns. Checked on the MoS2 walkthrough
+  (`examples/abtem/MoS2 scan and detect`): patterns identical to abTEM's
+  `PixelatedDetector(max_angle=200)` after `interpolate("uniform")`
+  (7 × 11 × 156 × 155, 5 s).
+  *Source size and noise* on an image tiles it (x × y repeats of the periodic scan,
+  `Images.tile`), interpolates, blurs (Gaussian σ, Å) and adds Poisson
+  noise (dose e⁻/Å², typed e.g. `1e6`) as a new image. Each setting has a
+  slider beside its box (dose on a log scale); as they change, a preview
+  (`POST /stem-images/{id}/preview`: the same steps, not kept) replaces the
+  image in the viewer, or sits beside it with *Compare*
+  (`host.setImagePreview`). With no seed typed, one random seed drawn when
+  the form opens is used for the preview and for Apply, so the image made
+  has the noise previewed. *Apply to all (N)* (on a detector image of a
+  run, not a post-processed one) makes the same for every detector image of
+  the run (`POST /stem-images/{id}/post-all`, saved once; `GET …/siblings`
+  lists them); with a dose each gets its own seed (seed + 0, 1, 2, …; this
+  image's the one previewed), so the detectors' noise is independent.
+  Frozen phonons averaged. Code in
   `stem.py`, `worker/stem.py`, `frontend/src/stem.js`. Checked: integration
   from the polar data = `AnnularDetector` (≤ 2.4e-7); Si [110] HAADF peaks
   within 0.11 Å of the projected columns.
+- Scan area on the potential (built 2026-12-07): while *STEM* is open, the
+  scan region is a red translucent rectangle on the potential's view, moved
+  (drag inside) and resized (edges, corners) there, kept within the cell; it
+  and the *Scan from/to* fields follow each other (fractions, 3 decimals; y
+  counted from the bottom, as the view shows y up). Core: the plugin host's
+  `addViewRect`, `useViewRect`, `getViewRect`, `setViewRect`
+  (`frontend/src/plugins/viewRects.tsx`), drawn and dragged in
+  `LayeredViewer` (single view and the base panel of the grid). Kept in the
+  browser only: a page reload starts again from the whole cell.
+  *Periodic unit* sets the scan to the smallest area that tiles the cell,
+  0 to 1/kx × 1/ky, as the scan and detect walkthrough scans one MoS₂ cell
+  of a 5 × 3 model (`end=[1/5, 1/3]`, `endpoint=False`). kx, ky are the
+  largest k for which a shift of the model by its length / k along x (or
+  y) takes every atom onto one of the same element (`models.periods`, `GET
+  /potentials/{id}/periods`); this finds centrings the orthogonal cell
+  misses (Si [110]: 4 × 2 for a 2 × 2 model, 3.84 × 5.43 Å). Randomly
+  filled sites give 1 × 1.
+- Probe from a CTF (built 2026-12-07): STEM's probe is a CTF of the project
+  with an aperture (*Probe*, as HRTEM's CTF), its energy, aperture as the
+  convergence, defocus, Cs, C5 and twofold astigmatism (`StemSettings.ctf`;
+  the run keeps `ctf_settings`); scan settings stay in STEM. The scan uses
+  the coherent probe; the CTF's source size then blurs every detector image
+  (abTEM's `Images.gaussian_filter`, as the quickstart; the run's
+  `source_size`, applied to detectors added later too), while the polar data
+  stays coherent. The focal spread is not applied to the scan. A CTF's probe in vacuum (the worker's `probe`) is a
+  **PSF** image under the CTF (`POST /ctfs/{id}/psf`: made on first use,
+  redrawn in place, by the Probe tab live and by the CTF when it saves), in
+  the main viewer: |ψ|² (coherent) or the effective point spread function
+  (averaged over the focal spread as the HRTEM focal series, 7 defoci
+  within ±1.5σ, then blurred by the CTF's new *Source size*, σ Å). With a
+  CTF or its PSF focused, a bar under the viewer (where a stack's slider
+  is) has *CTF / PSF / Both* (what it shows; Both is the grid, side by
+  side: host `showDatasets`, `useSelection`, `addViewerControl`); it draws
+  the PSF. The **Probe** tab (on the CTF and on its PSF) has *Coherent /
+  Effective* (the PSF image's form), the radial profiles of both, FWHM and
+  d50 (coherent → effective). The PSF's contrast is redone each time it is
+  redrawn (`plugin.recontrast`: the core's contrast version then includes
+  `data_rev`). New CTFs
+  open in the `phase` colormap. Grid: ~10
+  pixels across 0.51 λ/α, 4 × its radius wide (10–400 Å, ≤ 1024²); the
+  image is the middle 3 × d50, binned to ≤ 256². Checked: 300 kV, 33 mrad,
+  Δf 54.3 Å, Cs 10 µm gives FWHM 0.30 Å, d50 0.64 Å, the same on 20–80 Å
+  grids. Images made with a CTF are out of date only when settings that
+  form them change (not its range, profile angle, Cc, ΔE or source size).
+- Still to do (not now): a tiled run without frozen phonons repeats the
+  stored Potential's slices (as the wavefunction run's `CrystalPotential`)
+  instead of rebuilding the larger potential from the model's atoms
+  (`worker/main.py` `_potential`); with phonons it keeps rebuilding, so each
+  repeat has its own displacements.
 - Still to do: run kemstem on simulated STEM images and check against the
   model's atom positions in the app.
 

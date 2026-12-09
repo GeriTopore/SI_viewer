@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { api, dataVersion, type DatasetSummary, type JobSummary, type MatchResult, type RankedMatch, type TemplateOptions } from "../api/client";
+import { api, dataVersion, followJob, type DatasetSummary, type JobSummary, type MatchResult, type RankedMatch, type TemplateOptions } from "../api/client";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 import { jobRunning } from "./centring";
@@ -165,17 +165,7 @@ export const useOrientation = create<OrientationState>()(persist((set, get) => {
     const setJob = (job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
     set((s) => ({ errors: { ...s.errors, [id]: null } }));
     try {
-      let job = await start();
-      setJob(job);
-      while (jobRunning(job)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      const job = await followJob(await start(), setJob);
       if (job.status === "done" && job.result) done(job);
     } catch (e) {
       set((s) => ({ errors: { ...s.errors, [id]: (e as Error).message } }));
@@ -310,17 +300,7 @@ export const useOrientation = create<OrientationState>()(persist((set, get) => {
     const setJob = (job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
     set((s) => ({ errors: { ...s.errors, [id]: null } }));
     try {
-      let job = await api.makeTemplates(id, options);
-      setJob(job);
-      while (jobRunning(job)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      const job = await followJob(await api.makeTemplates(id, options), setJob);
       if (job.status === "done" && job.result) {
         useDatasets.getState().replaceFile(job.result.file);
         useLayers.getState().notify(`${job.result.templates ?? 0} templates made.`);

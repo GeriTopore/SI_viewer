@@ -108,7 +108,7 @@ def post_eels_fit_maps(dataset_id: str, body: FitMapsBody, request: Request) -> 
         si.pixel_fits, si.pixel_fits_version = fits, version
         return {"file": session.file_of(si).summary(session), "skipped": skipped}
 
-    return request.app.state.jobs.submit("eels-fit-maps", f"Fit every pixel of {si.title}", run).summary()
+    return request.app.state.jobs.submit("eels-fit-maps", f"Fit every pixel of {si.title}", run, watch=[si, ll]).summary()
 
 
 @router.get("/api/datasets/{dataset_id}/eels-pixel-fit")

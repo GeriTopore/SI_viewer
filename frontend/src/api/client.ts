@@ -12,6 +12,9 @@ export interface DatasetPlugin {
   settings: Record<string, unknown>;
   /** The colormap it is first shown in. */
   colormap?: string;
+  /** Contrast redone whenever its data is redrawn in place (a new
+   * ``data_rev``), not only on a new revision. */
+  recontrast?: boolean;
   /** What a stack's frames and projections are called. */
   stack?: {
     frame: string;
@@ -24,6 +27,8 @@ export interface DatasetPlugin {
     projections?: boolean;
     /** Frames are planes at a depth, not ranges of it. */
     planes?: boolean;
+    /** Frames are a parameter sweep: its axes (C order, last fastest) and their values. */
+    sweep?: { param: string; name: string; units: string; values: number[] }[];
   };
   /** The processes of its data kind that don't apply to it. */
   hidden_processes?: string[];
@@ -1136,9 +1141,10 @@ export type FitQuantity = "counts" | "at%";
  * it changes. An in-situ sum is on another scale than a frame or a mean, and
  * grows with the frames summed, so switching to or from it, or changing its
  * range, changes it too. */
-export const contrastVersion = (d: Versioned) => {
+export const contrastVersion = (d: Versioned & { plugin?: DatasetPlugin | null }) => {
   const v = d.insitu?.view;
-  return `${d.revision}.${d.filter_rev}${v?.mode === "sum" ? `.sum${v.start}-${v.end}` : ""}`;
+  const redrawn = d.plugin?.recontrast ? `.d${d.data_rev ?? 0}` : "";
+  return `${d.revision}.${d.filter_rev}${v?.mode === "sum" ? `.sum${v.start}-${v.end}` : ""}${redrawn}`;
 };
 
 /** Options of a spectrum fit (exSpy EDS model). */
@@ -1411,6 +1417,39 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, detail);
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+/** Whether a job is still queued or running. */
+export const jobActive = (job: JobSummary) => job.status === "queued" || job.status === "running";
+
+/** ``job`` as it is now. One the server no longer knows (it restarted)
+ * comes back failed, so nothing waits for it forever; other errors (server
+ * busy, network) are thrown. */
+export async function pollJob(job: JobSummary): Promise<JobSummary> {
+  try {
+    return await api.getJob(job.id);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { ...job, status: "failed", error: "The server restarted: the job was lost" };
+    throw e;
+  }
+}
+
+/** Poll ``job`` until it ends, with ``onUpdate`` at each state (the first
+ * too); returns how it ended. A poll that fails is tried again. */
+export async function followJob(
+  job: JobSummary, onUpdate?: (job: JobSummary) => void, everyMs = 300,
+): Promise<JobSummary> {
+  onUpdate?.(job);
+  while (jobActive(job)) {
+    await new Promise((r) => setTimeout(r, everyMs));
+    try {
+      job = await pollJob(job);
+    } catch {
+      continue;
+    }
+    onUpdate?.(job);
+  }
+  return job;
 }
 
 /** A curve of an exported plot (matplotlib); null values are gaps. */
@@ -1866,8 +1905,9 @@ export const api = {
       candidates: DpcCandidate[];
       choice: Record<string, string>;
       settings: DpcSettings | null;
-      /** The detector rotation recorded in the file (degrees), if any. */
-      recorded: number | null;
+      /** The detector orientation recorded with the images, if any: from the
+       * detector record (e.g. a simulation's) or a Velox file's rotation. */
+      recorded: { theta: number; mirror: boolean } | null;
     }>(
       `/api/datasets/${id}/dpc`,
     ),

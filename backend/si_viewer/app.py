@@ -40,7 +40,7 @@ def create_app(session: Session | None = None, token: str | None = None, plugins
     if token:
         app.add_middleware(TokenAuth, token=token)
     app.state.session = session or Session()
-    app.state.jobs = JobManager()
+    app.state.jobs = JobManager(app.state.session.datasets)
     # Drift-correction sessions in progress, by stack id.
     app.state.registrations = {}
     app.include_router(files.router)

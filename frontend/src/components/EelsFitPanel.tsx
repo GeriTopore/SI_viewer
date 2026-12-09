@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type DatasetSummary, type EelsGos, type FitSource } from "../api/client";
+import { api, pollJob, type DatasetSummary, type EelsGos, type FitSource } from "../api/client";
 import { downloadCsv, safeFileName } from "../download";
 import { formatValue, isLineScan } from "../format";
 import { useDatasets } from "../state/datasets";
@@ -456,7 +456,7 @@ function EelsFitMaps({ ds }: { ds: DatasetSummary }) {
     if (!job || !ACTIVE.has(job.status)) return;
     const timer = setInterval(async () => {
       try {
-        const next = await api.getJob(job.id);
+        const next = await pollJob(job);
         useEelsFit.getState().setJob(key, next);
         if (next.status === "done" && next.result) useDatasets.getState().replaceFile(next.result.file);
       } catch {

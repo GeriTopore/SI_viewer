@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type DatasetSummary, type FileSummary, type JobSummary, type PldFamily, type RefinedPeak } from "../api/client";
+import { api, followJob, type DatasetSummary, type FileSummary, type JobSummary, type PldFamily, type RefinedPeak } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 
 /** Periodic lattice displacements of an image (kemstem, M22f): its FFT
@@ -182,20 +182,14 @@ export async function makeReference(d: DatasetSummary) {
   }
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** Each column's displacement from its place in the reference (a job): "Displacements" under the Columns. */
 export async function measureDisplacements(d: DatasetSummary, columns: DatasetSummary) {
   const { patch } = usePld.getState();
   patch(d.id, { error: null });
   try {
-    let job = await api.pldDisplacements(columns.id, stateOf(d.id).settings.threshold);
-    patch(d.id, { job });
-    while (job.status === "queued" || job.status === "running") {
-      await sleep(400);
-      job = await api.getJob(job.id);
-      patch(d.id, { job });
-    }
+    const job = await followJob(
+      await api.pldDisplacements(columns.id, stateOf(d.id).settings.threshold), (job) => patch(d.id, { job }), 400,
+    );
     if (job.status === "done" && job.result) useDatasets.getState().replaceFile((job.result as { file: FileSummary }).file);
     patch(d.id, { job: null, error: job.status === "failed" ? (job.error ?? "Failed") : null });
   } catch (e) {

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, dataVersion, type DatasetSummary, type JobSummary, type StrainAxes, type StrainReference } from "../api/client";
+import { api, dataVersion, followJob, jobActive, type DatasetSummary, type JobSummary, type StrainAxes, type StrainReference } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 
@@ -42,8 +42,7 @@ export interface FitSettings {
 }
 export const DEFAULT_FIT: FitSettings = { min_disks: 4, weighted: true };
 
-const ACTIVE = new Set(["queued", "running"]);
-export const strainJobRunning = (job: JobSummary | undefined) => !!job && ACTIVE.has(job.status);
+export const strainJobRunning = (job: JobSummary | undefined) => !!job && jobActive(job);
 
 export const DEFAULT_AXES: StrainAxes = { along: "scan", angle: 0 };
 
@@ -60,17 +59,7 @@ export async function runJob(url: string, body: unknown, setJob: (job: JobSummar
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   let job = (await res.json()) as JobSummary;
   if (!res.ok) throw new Error((job as unknown as { detail?: string }).detail ?? res.statusText);
-  setJob(job);
-  while (ACTIVE.has(job.status)) {
-    await new Promise((r) => setTimeout(r, 300));
-    try {
-      job = await api.getJob(job.id);
-      setJob(job);
-    } catch {
-      /* backend busy or restarted: try again */
-    }
-  }
-  return job;
+  return followJob(job, setJob);
 }
 
 interface StrainState {

@@ -306,6 +306,59 @@ function SlabOverlay({ t, bounds }: { t: Transform; bounds: SlabBounds }) {
   );
 }
 
+type Sweep = NonNullable<NonNullable<DatasetSummary["plugin"]>["stack"]>["sweep"];
+
+// A parameter sweep's flattened frame index (C order, last axis fastest) as one index per axis.
+const unravel = (sweep: NonNullable<Sweep>, index: number) => {
+  let rest = index;
+  const at = sweep.map(() => 0);
+  for (let k = sweep.length - 1; k >= 0; k--) {
+    const m = sweep[k].values.length;
+    at[k] = rest % m;
+    rest = Math.floor(rest / m);
+  }
+  return at;
+};
+
+/** One slider per swept parameter; the frame index stays the single flattened one. */
+function SweepSliders({ sweep, index, disabled, onIndex, onScrub }: {
+  sweep: NonNullable<Sweep>;
+  index: number;
+  disabled: boolean;
+  onIndex: (i: number) => void;
+  onScrub: (scrubbing: boolean) => void;
+}) {
+  const at = unravel(sweep, index);
+  const set = (k: number, v: number) => {
+    const next = at.slice();
+    next[k] = v;
+    onIndex(next.reduce((acc, a, j) => acc * sweep[j].values.length + a, 0));
+  };
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
+      {sweep.map((s, k) => (
+        <div key={s.param} style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <input
+            type="range"
+            className="stack-slider"
+            min={0}
+            max={s.values.length - 1}
+            step={1}
+            value={at[k]}
+            disabled={disabled}
+            onChange={(e) => set(k, Number(e.target.value))}
+            onPointerDown={() => onScrub(true)}
+            onPointerUp={() => onScrub(false)}
+            onBlur={() => onScrub(false)}
+            aria-label={s.name}
+          />
+          <span className="stack-index">{s.name} {formatValue(s.values[at[k]])} {s.units}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function StackView({ ds, images, others = [] }: {
   ds: DatasetSummary;
   images: DatasetSummary[];
@@ -489,7 +542,11 @@ export function StackView({ ds, images, others = [] }: {
       ? `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)} ${stackAxis.units}`
       : `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)}–${formatValue(stackAxis.offset + (index + 1) * stackAxis.scale)} ${stackAxis.units}`
     : null;
-  const frameLabel = isPca && projection === "frame"
+  const sweep = names?.sweep?.length ? names.sweep : undefined;
+  const sweepAt = sweep ? unravel(sweep, index) : [];
+  const frameLabel = sweep && projection === "frame"
+    ? sweep.map((s, k) => `${s.name} ${formatValue(s.values[sweepAt[k]])} ${s.units}`).join(" · ")
+    : isPca && projection === "frame"
     ? `Component ${index + 1} / ${n}${pctOf(index)}`
     : fitParts && projection === "frame"
     ? `${fitParts[index] ?? `${frameName} ${index + 1}`} (${index + 1} / ${n})`
@@ -502,7 +559,15 @@ export function StackView({ ds, images, others = [] }: {
 
   const stackBar = (
     <div className="stack-bar">
-      {crop ? (
+      {sweep ? (
+        <SweepSliders
+          sweep={sweep}
+          index={index}
+          disabled={projection !== "frame"}
+          onIndex={setIndex}
+          onScrub={setScrubbing}
+        />
+      ) : crop ? (
         <CropSlider
           n={n}
           crop={crop}
@@ -528,10 +593,10 @@ export function StackView({ ds, images, others = [] }: {
           aria-label={frameName}
         />
       )}
-      <span className="stack-index" title={crop ? "Frame / frames; the frames kept" : undefined}>
+      {!sweep && <span className="stack-index" title={crop ? "Frame / frames; the frames kept" : undefined}>
         {index + 1} / {n}
         {crop && <span className="stack-crop-range"> · {crop[0] + 1}–{crop[1] + 1}</span>}
-      </span>
+      </span>}
       {/* A lattice fit's frames are different quantities: no mean or sum. */}
       {!fitParts && <div className="segmented" role="group" aria-label="Projection">
         {(names?.projections === false ? ["frame"] : ["frame", "mean", "sum"] as Projection[]).map((p) => (
@@ -545,7 +610,7 @@ export function StackView({ ds, images, others = [] }: {
           </button>
         ))}
       </div>}
-      {n > 1 && (
+      {n > 1 && !sweep && (
         <button
           className={crop ? "active" : undefined}
           aria-pressed={!!crop}
@@ -604,8 +669,8 @@ export function StackView({ ds, images, others = [] }: {
                 key: `${ds.id}:${projection}`,
                 label: ds.title,
                 frame,
-                // A PCA's maps (and a lattice fit's components) differ in range: each is auto-contrasted as it is shown.
-                version: (isPca || fitParts) && projection === "frame" ? `${ds.filter_rev}:${shown?.index ?? index}` : String(ds.filter_rev),
+                // A PCA's maps (and a lattice fit's components, a sweep's frames) differ in range: each is auto-contrasted as it is shown.
+                version: (isPca || fitParts || names?.sweep?.length) && projection === "frame" ? `${ds.filter_rev}:${shown?.index ?? index}` : String(ds.filter_rev),
                 colormap: () => initialColormap(ds),
                 source: ds,
               }

@@ -107,7 +107,7 @@ def fourier(dataset_id: str, body: FourierBody, request: Request) -> dict:
         out = session.add_atomic_maps(ds, made, settings)
         return {"file": session.file_of(ds).summary(session), "ids": [d.id for d in out]}
 
-    return request.app.state.jobs.submit("atomic-fourier", f"Fourier filtering of {ds.title}", run).summary()
+    return request.app.state.jobs.submit("atomic-fourier", f"Fourier filtering of {ds.title}", run, watch=[ds]).summary()
 
 
 # ---------- M22d: atomic columns ----------
@@ -175,7 +175,7 @@ def refine_columns(dataset_id: str, body: RefineBody, request: Request) -> dict:
         made = session.set_columns(ds, table, settings)
         return {"file": session.file_of(ds).summary(session), "id": made.id}
 
-    return request.app.state.jobs.submit("atomic-columns", f"Fit the columns of {ds.title}", run).summary()
+    return request.app.state.jobs.submit("atomic-columns", f"Fit the columns of {ds.title}", run, watch=[ds]).summary()
 
 
 @router.post("/api/datasets/{dataset_id}/atomic/columns/append")
@@ -199,7 +199,8 @@ def append_columns(dataset_id: str, body: RefineBody, request: Request) -> dict:
         sub = session.append_columns(cols, table, {"window": opts.window, "blur": opts.blur})
         return {"file": session.file_of(cols).summary(session), "id": cols.id, "sublattice": sub.id}
 
-    return request.app.state.jobs.submit("atomic-columns", f"Fit {len(columns)} new columns of {cols.title}", run).summary()
+    return request.app.state.jobs.submit("atomic-columns", f"Fit {len(columns)} new columns of {cols.title}", run,
+                                         watch=[cols, session.datasets.get(cols.parent_id)]).summary()
 
 
 @router.get("/api/datasets/{dataset_id}/atomic/columns")
@@ -659,7 +660,8 @@ def pld_displacements(dataset_id: str, body: DisplacementsBody, request: Request
         made = session.set_displacements(columns, out, {"threshold": body.threshold, "reference": reference.id})
         return {"file": session.file_of(columns).summary(session), "id": made.id}
 
-    return request.app.state.jobs.submit("atomic-pld", f"PLD displacements of {image_ds.title}", run).summary()
+    return request.app.state.jobs.submit("atomic-pld", f"PLD displacements of {image_ds.title}", run,
+                                         watch=[columns, image_ds, reference]).summary()
 
 
 @router.get("/api/datasets/{dataset_id}/atomic/displacements")

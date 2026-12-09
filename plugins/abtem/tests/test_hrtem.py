@@ -63,7 +63,7 @@ if configs:
     # Configuration i has |ψ|² = 1.25 (i + 1).
     wave = np.stack([wave * np.sqrt(i + 1) for i in range(configs)]).astype(np.complex64)
 np.save(folder / "exit_wave.npy", wave)
-print(json.dumps({{"result": {{"shape": list(wave.shape), "configs": configs, "sampling": [0.1, 0.2], "slices": 8, "exit_intensity": float((np.abs(wave) ** 2).mean()), "abtem": "1.0.11"}}}}))
+print(json.dumps({{"result": {{"shape": list(wave.shape), "configs": configs, "sampling": [0.1, 0.2], "slices": 8, "thicknesses": [], "exit_intensity": float((np.abs(wave) ** 2).mean()), "abtem": "1.0.11"}}}}))
 """
 
 

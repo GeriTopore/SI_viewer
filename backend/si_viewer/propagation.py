@@ -66,6 +66,10 @@ class Process:
     # Remade by its source's own redo (a map that comes with it): not a step
     # of its own; ``redo`` is only for when it is out of date alone.
     follows: bool = False
+    # Also out of date when this says the source changed in a way its
+    # revision doesn't show (Dataset, source → bool), e.g. settings of a
+    # source redrawn in place.
+    changed: Callable[[Any, Any], bool] | None = None
 
 
 _REGISTRY: dict[str, list[Process]] = {}

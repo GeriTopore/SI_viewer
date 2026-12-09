@@ -5440,6 +5440,67 @@ kbd {
   bottom: -5px;
 }
 
+/* Dropped onto the panel: put together with it (a swipe). */
+.panel-drop.onto {
+  inset: 3px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 2px solid var(--accent);
+  border-radius: 5px;
+}
+
+/* A swipe: its images stacked, each clipped to its band; dividers between. */
+.swipe-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+.swipe-label {
+  position: absolute;
+  z-index: 3;
+  top: 14px;
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.swipe-divider {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.6);
+  cursor: ew-resize;
+  touch-action: none;
+}
+/* A wider grip than the line, and a handle at its middle. */
+.swipe-divider::before {
+  content: "";
+  position: absolute;
+  inset: 0 -6px;
+}
+/* The knob: a two-headed arrow drawn as SVG, centred in the circle. */
+.swipe-divider::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Cpath d='M5 11h12M8.5 7.5 5 11l3.5 3.5M13.5 7.5 17 11l-3.5 3.5' fill='none' stroke='%23111' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 22px 22px no-repeat;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.5);
+}
+.viewer-grid.moving .swipe-divider {
+  pointer-events: none;
+}
+
 /* While a panel moves, the images don't take the drag events. */
 .viewer-grid.moving .image-canvas-wrap {
   pointer-events: none;

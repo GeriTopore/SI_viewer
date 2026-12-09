@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import {
-  api, type JobSummary, type MaskEdits, type MaskSettings, type OutlierSettings, type PeakSettings, type RegistrationSummary,
+  api, followJob, jobActive, type JobSummary, type MaskEdits, type MaskSettings, type OutlierSettings, type PeakSettings, type RegistrationSummary,
 } from "../api/client";
 
 /** Steps of the guided registration (docs/PLAN.md 4.10). */
@@ -101,9 +101,6 @@ export function editsOf(a: Pick<Alignment, "maskEdits">): MaskEdits {
   return edits;
 }
 
-const ACTIVE = new Set(["queued", "running"]);
-const POLL_MS = 300;
-
 export const useAlignment = create<AlignmentStore>((set, get) => {
   const patch = (stack: string, p: Partial<Alignment>) =>
     set((s) => (s.byStack[stack] ? { byStack: { ...s.byStack, [stack]: { ...s.byStack[stack], ...p } } } : s));
@@ -153,13 +150,9 @@ export const useAlignment = create<AlignmentStore>((set, get) => {
     computeShifts: async (stack) => {
       await get().save(stack); // the job uses the session's settings
       try {
-        let job = await api.startShifts(stack);
-        patch(stack, { job, error: null });
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, POLL_MS));
-          job = await api.getJob(job.id);
-          patch(stack, { job });
-        }
+        const started = await api.startShifts(stack);
+        patch(stack, { error: null });
+        const job = await followJob(started, (j) => patch(stack, { job: j }));
         if (job.status === "done" && job.result) {
           const a = get().byStack[stack];
           patch(stack, { session: job.result as unknown as RegistrationSummary, matricesStamp: (a?.matricesStamp ?? 0) + 1 });
@@ -170,7 +163,7 @@ export const useAlignment = create<AlignmentStore>((set, get) => {
     },
     cancelShifts: async (stack) => {
       const job = get().byStack[stack]?.job;
-      if (job && ACTIVE.has(job.status)) await api.cancelJob(job.id).catch(() => {});
+      if (job && jobActive(job)) await api.cancelJob(job.id).catch(() => {});
     },
   };
 });

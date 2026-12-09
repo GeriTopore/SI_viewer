@@ -1,5 +1,5 @@
 import type { StoreApi, UseBoundStore } from "zustand";
-import { api, type JobSummary, type SaveLevel } from "../api/client";
+import { api, followJob, type JobSummary, type SaveLevel } from "../api/client";
 import { useBackground } from "./background";
 import { cleanCurveFits, useCurveFit } from "./curveFit";
 import { cleanAtomic, useAtomic } from "./atomic";
@@ -37,7 +37,7 @@ const PARTS: Record<string, [Store, string[]]> = {
   curveFit: [useCurveFit, ["byId"]],
   atomic: [useAtomic, ["byId"]],
   norm: [useNorm, ["byId"]],
-  ui: [useUi, ["foldedNodes", "gridLayouts", "rightTab", "bottomTab", "bottomSplit", "splitDir"]],
+  ui: [useUi, ["foldedNodes", "gridLayouts", "gridSwipes", "rightTab", "bottomTab", "bottomSplit", "splitDir"]],
   // Each dataset's 3D view: settings and camera.
   volume3d: [useVolume3d, ["byId"]],
 };
@@ -48,7 +48,7 @@ const BY_ID = new Set([
   "datasets.workspaces", "si.bySi", "display.display", "display.views", "display.windowColours",
   "display.imageLog", "layers.props", "profiles.byView", "fftBoxes.byView", "background.byId",
   "deconvolution.byId", "thickness.byId", "eelsFit.options", "eelsFit.fits", "eelsFit.sources",
-  "curveFit.byId", "atomic.byId", "norm.byId", "quant.fits", "quant.source", "quant.lineChoice", "quant.excluded", "ui.foldedNodes", "ui.gridLayouts",
+  "curveFit.byId", "atomic.byId", "norm.byId", "quant.fits", "quant.source", "quant.lineChoice", "quant.excluded", "ui.foldedNodes", "ui.gridLayouts", "ui.gridSwipes",
   "volume3d.byId",
 ]);
 
@@ -139,16 +139,8 @@ export async function openAnalysis(path: string, locations: Record<string, strin
  * a progress bar, and show the aligned stacks when it is done. */
 async function finishOpening(job: JobSummary, label: string): Promise<void> {
   const { setProgress, notify } = useLayers.getState();
-  setProgress({ label, fraction: job.progress });
-  while (job.status === "queued" || job.status === "running") {
-    await new Promise((r) => setTimeout(r, 300));
-    try {
-      job = await api.getJob(job.id);
-      setProgress({ label: job.message ? `${label} · ${job.message}` : label, fraction: job.progress });
-    } catch {
-      /* backend busy or restarted: try again */
-    }
-  }
+  job = await followJob(job, (j) =>
+    setProgress({ label: j.message ? `${label} · ${j.message}` : label, fraction: j.progress }));
   setProgress(null);
   if (job.status === "done") (job.result?.files ?? []).forEach((f) => useDatasets.getState().replaceFile(f));
   else if (job.status === "failed") notify(`Could not redo the drift corrections: ${job.error}`);

@@ -19,7 +19,7 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [recorded, setRecorded] = useState<number | null>(null);
+  const [recorded, setRecorded] = useState<{ theta: number; mirror: boolean } | null>(null);
   const replaceFile = useDatasets((st) => st.replaceFile);
 
   useEffect(() => {
@@ -31,8 +31,11 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
         setCandidates(info.candidates);
         setMade(!!info.settings);
         setRecorded(info.recorded);
-        // As Velox makes its iDPC: the recorded rotation, the plain differences.
-        setS(info.settings ?? { inputs: info.choice, normalise: false, theta: info.recorded ?? 0, mirror: false });
+        // As Velox makes its iDPC: the recorded orientation (a file's or a
+        // simulation's), the plain differences.
+        setS(info.settings ?? {
+          inputs: info.choice, normalise: false, theta: info.recorded?.theta ?? 0, mirror: info.recorded?.mirror ?? false,
+        });
       })
       .catch((e) => live && setError((e as Error).message));
     return () => {
@@ -124,11 +127,11 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
         {recorded !== null && (
           <button
             onClick={() => {
-              set({ theta: recorded, mirror: false });
+              set({ theta: recorded.theta, mirror: recorded.mirror });
               setNote(null);
             }}
             disabled={busy}
-            title="The detector rotation recorded in the file"
+            title={`The detector orientation recorded with the images: ${recorded.theta}°${recorded.mirror ? ", mirrored" : ""}`}
           >
             Recorded
           </button>

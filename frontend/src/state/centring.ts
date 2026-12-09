@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type JobSummary } from "../api/client";
+import { api, followJob, jobActive, type JobSummary } from "../api/client";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 
@@ -27,8 +27,7 @@ export interface PlaneOptions {
 export const DEFAULT_BEAM: BeamOptions = { method: "center_of_mass", threshold: 1, sigma: 2, half_width: null, from: null, seed: null };
 export const DEFAULT_PLANE: PlaneOptions = { mode: "plane", corners: 0.1 };
 
-const ACTIVE = new Set(["queued", "running"]);
-export const jobRunning = (job: JobSummary | undefined) => !!job && ACTIVE.has(job.status);
+export const jobRunning = (job: JobSummary | undefined) => !!job && jobActive(job);
 
 interface CentringState {
   beam: Record<string, BeamOptions>;
@@ -54,18 +53,8 @@ export const useCentring = create<CentringState>((set, get) => {
     const setJob = (job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
     set((s) => ({ errors: { ...s.errors, [id]: null } }));
     try {
-      let job = await start();
-      setJob(job);
-      // Polled here, not in the Process tab, so it finishes if the tab is closed.
-      while (ACTIVE.has(job.status)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      // Followed here, not in the Process tab, so it finishes if the tab is closed.
+      const job = await followJob(await start(), setJob);
       if (job.status === "done" && job.result) done(job);
     } catch (e) {
       set((s) => ({ errors: { ...s.errors, [id]: (e as Error).message } }));

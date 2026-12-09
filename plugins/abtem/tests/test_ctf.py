@@ -85,7 +85,7 @@ def test_made_changed_and_kept(setup):
     r = client.post(f"/api/plugins/abtem/projects/{file_id}/ctfs", json={"defocus": 20}).json()
     ds = next(d for d in r["file"]["datasets"] if d["id"] == r["dataset_id"])
     assert ds["kind"] == "image" and ds["plugin"]["label"] == "CTF" and ds["parent_id"] is None
-    assert ds["title"] == "CTF 300 kV" and ds["plugin"]["colormap"] == "rdbu"
+    assert ds["title"] == "CTF 300 kV" and ds["plugin"]["colormap"] == "phase"
     assert {"filters", "mask", "columns"} <= set(ds["plugin"]["hidden_processes"])
     session = client.app.state.session
     np.testing.assert_allclose(session.datasets[ds["id"]].signal.data, 20)

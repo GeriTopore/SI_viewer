@@ -2,8 +2,8 @@
 
 import { MAX_ATOMS, MAX_REPEAT, countAtoms, distinctColors, expandAtoms, findBonds } from "./structure.js";
 import { ON_AXIS, formatZone, isHexagonal, parseZone, toFourIndex, zoneFinder, zoneVector } from "./zone.js";
-import { registerSeries } from "./series.js";
 import { STEM_BADGES, activateStem } from "./stem.js";
+import { processIcons } from "./icons.js";
 
 const API = "/api/plugins/abtem";
 const ZONES = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
@@ -40,8 +40,10 @@ const BADGES = {
   amplitude: "#9c8f1c",
   phase: "#910808",
   ctf: "#b14352",
+  psf: "#c7792a",
   image: "#e90cae",
   ...STEM_BADGES,
+  // Projects saved with the removed Thickness and Defocus series.
   "thickness-series": "#067418",
   "defocus-series": "#1c3a9c",
 };
@@ -55,13 +57,34 @@ const CTF_DEFAULTS = {
   semiangle: null, focal_spread: 0, angular_spread: 0, max_angle: 40, profile_angle: 0,
   // The CTF walkthrough's chromatic aberration and energy spread (σ).
   cc_mm: 1.2, energy_spread: 0.35,
+  // The probe's source (Gaussian σ, Å).
+  source_size: 0,
+  // Parameters swept over a range ({param: {start, stop, step}}): the CTF is then a stack.
+  sweep: {},
 };
+// The CTF parameters that can be swept, with the step a range starts with.
+const CTF_SWEEPS = [
+  { param: "defocus", name: "Δf", units: "Å", step: 20 },
+  { param: "cs_um", name: "Cs", units: "µm", step: 5 },
+  { param: "c5_mm", name: "C5", units: "mm", step: 0.5 },
+  { param: "astigmatism", name: "C12", units: "Å", step: 1 },
+  { param: "astigmatism_angle", name: "φ12", units: "°", step: 15 },
+  { param: "semiangle", name: "Aperture", units: "mrad", step: 2 },
+  { param: "focal_spread", name: "Focal spread", units: "Å", step: 10 },
+  { param: "angular_spread", name: "Angular spread", units: "mrad", step: 0.5 },
+];
+const MAX_SWEEP = 100;
 // The CTF's curves, as abTEM names them.
 const CTF_CURVES = [
   { key: "ctf", label: "CTF", color: "var(--accent)", dash: null },
   { key: "temporal envelope", label: "Temporal", color: "#e9a23b", dash: "5 3" },
   { key: "spatial envelope", label: "Spatial", color: "#3bb273", dash: "5 3" },
   { key: "aperture", label: "Aperture", color: "var(--muted)", dash: "2 3" },
+];
+// A probe's two forms (the Probe tab of a CTF).
+const PROBE_CURVES = [
+  { key: "coherent", label: "Coherent", color: "var(--accent)", dash: null, title: "|ψ|² of the probe" },
+  { key: "effective", label: "Effective", color: "#e9a23b", dash: "5 3", title: "The point spread function: averaged over the focal spread, blurred by the source" },
 ];
 const ZOOM = { max: 64, speed: 0.003 };
 const NO_ZOOM = { k: 1, x: 0, y: 0 };
@@ -78,6 +101,13 @@ const PROJECTION_NAMES = { infinite: "Infinite", finite: "Finite" };
 
 /** The relativistic electron wavelength (Å). */
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
+
+/** The values from ``from`` to ``to`` in ``step`` (null: fewer than two). */
+const rangeCount = (from, to, step) => {
+  if (![from, to, step].every(Number.isFinite) || step <= 0) return null;
+  const n = Math.floor((to - from) / step + 1e-9) + 1;
+  return n >= 2 ? n : null;
+};
 
 const potentialLabel = (p) =>
   `${p.sampling} Å · ${p.slice_thickness} Å slices · ${PARAMETRIZATION_NAMES[p.parametrization]} · ${PROJECTION_NAMES[p.projection]}`
@@ -175,6 +205,19 @@ const STYLE = `
 .cross-section-readout { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cross-section-plot { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 .cross-section-canvas { position: absolute; transform-origin: 0 0; image-rendering: pixelated; touch-action: none; }
+.stem-schematic { margin: 4px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.stem-schematic svg { width: 200px; height: 200px; }
+.stem-schematic .seg-region { fill: color-mix(in srgb, var(--accent) 55%, transparent); stroke: var(--panel); stroke-width: 1.2; }
+.stem-schematic .seg-region.alt { fill: color-mix(in srgb, var(--accent) 32%, transparent); }
+.stem-schematic .seg-bf { fill: none; stroke: var(--text); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.8; }
+.stem-schematic .seg-limit { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
+.stem-schematic .seg-name { fill: var(--text); font-size: 10px; font-weight: 600; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.stem-schematic .seg-axes path { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.stem-schematic .seg-axes text { fill: var(--muted); font-size: 9px; }
+.stem-schematic figcaption { font-variant-numeric: tabular-nums; }
+.layer-row.stem-detector { grid-template-columns: 16px 1fr 52px 52px 18px; }
+.layer-row.stem-detector .layer-swatch { cursor: default; }
+.layer-row.stem-detector .stem-angle { padding: 0 4px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .cross-section-zoom { color: var(--muted); font-variant-numeric: tabular-nums; }
 .cross-section .model-warning { color: var(--danger, #e5484d); }
 `;
@@ -192,9 +235,12 @@ const LABEL_AT = 27;
 const num = (x, digits = 4) => String(+Number(x).toFixed(digits));
 const cssColor = ([r, g, b]) => `rgb(${Math.round(r * 255)} ${Math.round(g * 255)} ${Math.round(b * 255)})`;
 
-export function activate(host) {
-  const { React } = host;
+export function activate(appHost) {
+  const { React } = appHost;
   const h = React.createElement;
+  // Every process gets its tile's picture (icons.js).
+  const icons = processIcons(React);
+  const host = { ...appHost, addProcess: (p) => appHost.addProcess({ icon: icons[p.id], ...p }) };
   if (!document.getElementById("si-viewer-abtem-style")) {
     const style = document.createElement("style");
     style.id = "si-viewer-abtem-style";
@@ -882,7 +928,10 @@ export function activate(host) {
     return ctfs;
   }
 
-  const ctfLabel = (c) => `${c.title} · Δf ${num(c.settings.defocus, 1)} Å`;
+  const ctfLabel = (c) => {
+    const df = c.settings.sweep?.defocus;
+    return `${c.title} · Δf ${df ? `${num(df.start, 1)}–${num(df.stop, 1)}` : num(c.settings.defocus, 1)} Å`;
+  };
 
   /** A CTF and how its focal spread is treated: the choice shared by HRTEM
    * runs and Apply CTF. ``energy``: only CTFs at it can be chosen. */
@@ -957,12 +1006,20 @@ export function activate(host) {
     const energyOk = kv >= HRTEM.minEnergy && kv <= HRTEM.maxEnergy;
     const limit = energyOk ? (wavelength(kv) / (2 * potential.sampling)) * ANTIALIAS * 1000 : null;
     const apertureOk = !chosen || chosen.settings.semiangle === null || (limit !== null && chosen.settings.semiangle <= limit);
-    const valid = energyOk && apertureOk && ctfId !== undefined;
+    // Thickness as a range: the exit wave kept every ``every`` slices (null: the exit wave only).
+    const { slices, gpts: [nx, ny] } = d.plugin.settings;
+    const [every, setEvery] = React.useState(null);
+    const everyN = Number(every);
+    const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
+    const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
+    // Complex values: two floats per pixel of every plane (and configuration).
+    const tooMuchMemory = planes !== null && 8 * nx * ny * planes * (Number(potential.phonon_configs) || 1) > POTENTIAL.maxBytes;
+    const valid = energyOk && apertureOk && ctfId !== undefined && everyOk && !tooMuchMemory;
     const run = async () => {
       setError(null);
       try {
         finish(await host.runJob(`${API}/potentials/${d.id}/hrtem`, {
-          energy_kv: kv, ctf: ctfId ?? null, coherence,
+          energy_kv: kv, ctf: ctfId ?? null, coherence, thickness_step: every === null ? null : everyN,
         }, (j) => { if (mounted.current) setJob(j); }));
       } catch (e) {
         if (mounted.current) setError(e.message);
@@ -981,8 +1038,21 @@ export function activate(host) {
             className: "cell-input", type: "number", value: energy, disabled: active, "aria-label": "HRTEM energy",
             min: HRTEM.minEnergy, max: HRTEM.maxEnergy, onChange: (e) => setEnergy(e.target.value),
           })),
+        row("Thickness", h("span", { className: "model-zone" },
+          every === null && h("span", { className: "muted small" }, "Exit wave"),
+          h("button", {
+            className: "secondary", "aria-pressed": every !== null, disabled: active || slices < 2, title: "Keep the exit wave every n slices",
+            onClick: () => setEvery(every === null ? String(Math.max(1, Math.floor(slices / 10))) : null),
+          }, "Range")), "The exit wave only, or its planes through the thickness"),
+        every !== null && row("Every (slices)", h("input", {
+          className: "cell-input", type: "number", value: every, disabled: active, "aria-label": "Slices between planes",
+          min: 1, max: Math.floor(slices / 2), step: 1, onChange: (e) => setEvery(e.target.value),
+        })),
+        planes !== null && row("Planes", planes),
         row("Potential", potentialLabel(potential), "The potential this run is made from"),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
+      !everyOk && h("p", { className: "model-warning small" }, `Every: 1 to ${Math.floor(slices / 2)} slices`),
+      tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of exit waves"),
       !energyOk && h("p", { className: "model-warning small" }, `Energy: ${HRTEM.minEnergy}–${HRTEM.maxEnergy} kV`),
       energyOk && !apertureOk && h("p", { className: "model-warning small" }, `The CTF's aperture: up to ${limit.toFixed(0)} mrad at this sampling`),
       ctfs && !ctfs.length && h("p", { className: "small", style: { color: "var(--muted)" } }, "No CTF in the project: the run keeps the exit wave only"),
@@ -1426,7 +1496,10 @@ export function activate(host) {
       error && h("p", { className: "error small" }, error));
   }
 
-  const isCtf = (d) => d.plugin?.id === "abtem" && d.plugin.label === "CTF" && d.kind === "image";
+  // (A CTF with a sweep is a stack.)
+  const isCtf = (d) => d.plugin?.id === "abtem" && d.plugin.label === "CTF" && (d.kind === "image" || d.kind === "stack");
+  // A CTF's probe as an image under it.
+  const isPsf = (d) => d.plugin?.id === "abtem" && d.plugin.label === "PSF" && d.kind === "image";
 
   /** A CTF's saved settings (its dataset's settings also hold what it is). */
   const savedCtf = (d) => Object.fromEntries(
@@ -1444,7 +1517,11 @@ export function activate(host) {
   function CtfForm({ d }) {
     const saved = savedCtf(d);
     const [fields, setFields] = React.useState(() => Object.fromEntries(
-      Object.entries(saved).map(([k, v]) => [k, v === null ? "" : String(v)]),
+      Object.entries(saved).filter(([k]) => k !== "sweep").map(([k, v]) => [k, v === null ? "" : String(v)]),
+    ));
+    // The ranges being edited, as typed: {param: {from, to, step}}.
+    const [ranges, setRanges] = React.useState(() => Object.fromEntries(
+      Object.entries(saved.sweep).map(([k, r]) => [k, { from: String(r.start), to: String(r.stop), step: String(r.step) }]),
     ));
     const [error, setError] = React.useState(null);
     const drawTimer = React.useRef(null);
@@ -1461,8 +1538,21 @@ export function activate(host) {
       if (v.trim() === "" || !Number.isFinite(x)) valid = false;
       parsed[k] = x;
     }
+    // Each range's values (null: not a range); together at most MAX_SWEEP.
+    parsed.sweep = {};
+    let combinations = 1;
+    for (const [k, r] of Object.entries(ranges)) {
+      const [start, stop, step] = [r.from, r.to, r.step].map((x) => (x.trim() === "" ? NaN : Number(x)));
+      const count = rangeCount(start, stop, step);
+      if (count === null) valid = false;
+      combinations *= count ?? 1;
+      parsed.sweep[k] = { start, stop, step };
+    }
+    const sweeping = Object.keys(ranges).length > 0;
+    if (combinations > MAX_SWEEP) valid = false;
     const inRange = valid && parsed.energy_kv >= 20 && parsed.energy_kv <= 1000 && parsed.max_angle > 0 &&
       parsed.max_angle <= 500 && parsed.focal_spread >= 0 && parsed.angular_spread >= 0 && parsed.astigmatism >= 0 &&
+      parsed.source_size >= 0 && parsed.source_size <= 100 &&
       (parsed.semiangle === null || parsed.semiangle > 0);
     const key = JSON.stringify(parsed);
 
@@ -1495,6 +1585,31 @@ export function activate(host) {
       h("dt", { key: `${label}-t`, title }, label),
       h("dd", { key: `${label}-d` }, value),
     ];
+    // A swept parameter's cell: from, to and step instead of its value (``plain``), and the toggle between them.
+    const sweepable = (param, plain) => {
+      const { name, step } = CTF_SWEEPS.find((s) => s.param === param);
+      const r = ranges[param];
+      const setRange = (field) => (e) => setRanges((rs) => ({ ...rs, [param]: { ...rs[param], [field]: e.target.value } }));
+      const toggle = () => setRanges(({ [param]: on, ...rest }) => {
+        if (on) return rest;
+        const v = Number.isFinite(parsed[param]) ? parsed[param] : 0;
+        // An aperture must stay open (> 0).
+        const lowest = param === "defocus" || param === "cs_um" || param === "c5_mm" ? -Infinity : param === "semiangle" ? step : 0;
+        return { ...rest, [param]: {
+          from: String(+Math.max(lowest, v - 2 * step).toFixed(4)), to: String(+(v + 2 * step).toFixed(4)), step: String(step),
+        } };
+      });
+      const count = r && rangeCount(...Object.values(parsed.sweep[param]));
+      return h("span", { className: "model-zone", style: r ? { flexWrap: "wrap" } : undefined },
+        r ? [["from", "from"], ["to", "to"], ["step", "step"]].map(([field, word]) => h("input", {
+          key: field, className: "cell-input", type: "number", value: r[field], "aria-label": `${name} ${word}`,
+          title: word, style: { width: 52 }, onChange: setRange(field),
+        })) : plain,
+        r && h("span", { className: "muted small" }, count ?? "—"),
+        h("button", {
+          className: "secondary", "aria-pressed": !!r, title: `Sweep ${name}`, onClick: toggle,
+        }, "Range"));
+    };
     const kv = parsed.energy_kv;
     const canScherzer = inRange && parsed.cs_um > 0;
     const scherzer = () => setFields((f) => ({
@@ -1518,41 +1633,42 @@ export function activate(host) {
     return h("div", { className: "engine-form model-form" },
       h("dl", { className: "props" },
         row("Energy (kV)", number("energy_kv", "CTF energy", { min: 20, max: 1000 })),
-        row("Defocus (Å)", h("span", { className: "model-zone" },
+        row("Defocus (Å)", sweepable("defocus", h("span", { className: "model-zone" },
           number("defocus", "CTF defocus", { step: 1 }),
           h("button", {
             className: "secondary",
             disabled: !canScherzer,
             title: canScherzer ? "Set the Scherzer defocus for this Cs" : "Needs a positive Cs",
             onClick: scherzer,
-          }, "Scherzer")), "Positive is underfocus"),
-        row("Cs (µm)", number("cs_um", "CTF Cs")),
-        row("C5 (mm)", number("c5_mm", "CTF C5", { step: 0.1 })),
-        row("Astigmatism (Å)", h("span", { className: "model-zone" },
-          number("astigmatism", "CTF astigmatism", { min: 0 }),
-          number("astigmatism_angle", "CTF astigmatism angle", { step: 5, title: "Angle (°)" })), "Twofold (C12), and its angle in degrees"),
-        row("Aperture (mrad)", h("span", { className: "model-zone" },
+          }, "Scherzer"))), "Positive is underfocus"),
+        row("Cs (µm)", sweepable("cs_um", number("cs_um", "CTF Cs"))),
+        row("C5 (mm)", sweepable("c5_mm", number("c5_mm", "CTF C5", { step: 0.1 }))),
+        row("Astigmatism (Å)", sweepable("astigmatism", number("astigmatism", "CTF astigmatism", { min: 0 })), "Twofold (C12)"),
+        row("Angle (°)", sweepable("astigmatism_angle", number("astigmatism_angle", "CTF astigmatism angle", { step: 5 })), "Angle of the twofold astigmatism"),
+        row("Aperture (mrad)", sweepable("semiangle", h("span", { className: "model-zone" },
           number("semiangle", "CTF aperture", { min: 0, placeholder: "None" }),
           h("button", {
             className: "secondary",
             disabled: !canScherzer,
             title: canScherzer ? "Set the aperture at the CTF's first zero (crossover)" : "Needs a positive Cs",
             onClick: crossover,
-          }, "Crossover")), "Objective aperture"),
-        row("Focal spread (Å)", h("span", { className: "model-zone" },
+          }, "Crossover"))), "Objective aperture"),
+        row("Focal spread (Å)", sweepable("focal_spread", h("span", { className: "model-zone" },
           number("focal_spread", "CTF focal spread", { min: 0 }),
           h("button", {
             className: "secondary",
             disabled: !canSpread,
             title: "√2 · Cc · ΔE / E",
             onClick: fromCc,
-          }, "From Cc, ΔE")), "Temporal coherence: 1/e width of the defocus spread"),
+          }, "From Cc, ΔE"))), "Temporal coherence: 1/e width of the defocus spread"),
         row("Cc (mm)", number("cc_mm", "CTF Cc", { min: 0, step: 0.1 }), "Chromatic aberration"),
         row("ΔE (eV)", number("energy_spread", "CTF energy spread", { min: 0, step: 0.05 }), "Energy spread (standard deviation)"),
-        row("Angular spread (mrad)", number("angular_spread", "CTF angular spread", { min: 0, step: 0.05 }), "Spatial coherence: 1/e width of the illumination angles"),
+        row("Angular spread (mrad)", sweepable("angular_spread", number("angular_spread", "CTF angular spread", { min: 0, step: 0.05 })), "Spatial coherence: 1/e width of the illumination angles"),
+        row("Source size (Å)", number("source_size", "Probe source size", { min: 0, step: 0.05 }), "The probe's: Gaussian σ of the demagnified source"),
         row("Range (mrad)", number("max_angle", "CTF range", { min: 1, max: 500 }), "Largest angle shown"),
         parsed.astigmatism > 0 && row("Profile at (°)", number("profile_angle", "CTF profile angle", { step: 5 }), "Direction of the profiles")),
       !inRange && h("p", { className: "model-warning small" }, "Check the values"),
+      inRange && sweeping && h("p", { className: "small" }, `${combinations} combinations`),
       error && h("p", { className: "model-warning small" }, error),
       h(NewCtf, { fileId: d.file_id, settings: inRange ? parsed : null }));
   }
@@ -1671,6 +1787,164 @@ export function activate(host) {
         h("div", { className: "ctf-plot", ref: plot }, chart)));
   }
 
+  /** The probe a CTF's lens forms, in vacuum (on the CTF, or on its PSF
+   * image): its radial profiles and sizes, coherent |ψ|² and the effective
+   * point spread function (averaged over the focal spread and blurred by the
+   * source). The PSF image (under the CTF) shows the form chosen here, and the
+   * viewer shows the CTF, the PSF or both side by side. */
+  // Each CTF's probe, shared by the viewer's controls (which draw its PSF
+  // image) and the Probe tab: {form, psfId, data, error}.
+  const probes = new Map();
+  const probeListeners = new Set();
+  const setProbe = (ctfId, patch) => {
+    probes.set(ctfId, { ...probes.get(ctfId), ...patch });
+    probeListeners.forEach((l) => l());
+  };
+  const subscribeProbe = (l) => {
+    probeListeners.add(l);
+    return () => probeListeners.delete(l);
+  };
+  const useProbe = (ctfId) => React.useSyncExternalStore(subscribeProbe, () => probes.get(ctfId));
+
+  /** The CTF a CTF or its PSF image belongs to, and its settings (being
+   * edited or saved; a PSF keeps those it was drawn from). */
+  function useProbeCtf(d) {
+    const psfImage = isPsf(d);
+    const ctfId = psfImage ? d.plugin.settings.ctf : d.id;
+    const settings = useCtfSettings(psfImage ? { id: ctfId, plugin: { settings: d.plugin.settings.ctf_settings } } : d);
+    return { ctfId, settings, psfImage };
+  }
+
+  /** Under the viewer, on a CTF or its PSF: what it shows (the CTF, the PSF
+   * or both side by side). Draws the PSF image as the CTF is edited and the
+   * form is chosen in the Probe tab (made if it isn't;
+   * saved with the project when the form changes, the CTF saving it as it is
+   * edited). */
+  function PsfControls({ d }) {
+    const { ctfId, settings, psfImage } = useProbeCtf(d);
+    const state = useProbe(ctfId);
+    const form = state?.form ?? (psfImage ? d.plugin.settings.form : "effective");
+    const psfId = state?.psfId ?? (psfImage ? d.id : null);
+    const key = JSON.stringify(settings);
+    const open = settings.semiangle === null;
+    const selection = host.useSelection();
+    const lastForm = React.useRef(form);
+
+    React.useEffect(() => {
+      if (open) return undefined;
+      let stale = false;
+      const save = lastForm.current !== form;
+      lastForm.current = form;
+      const timer = setTimeout(() => {
+        host.request(`${API}/ctfs/${ctfId}/psf`, { method: "POST", body: JSON.stringify({ form, settings, save }) })
+          .then((r) => {
+            if (stale) return;
+            host.updateFile(r.file);
+            setProbe(ctfId, { psfId: r.dataset_id, data: r, error: null });
+          })
+          .catch((e) => { if (!stale) setProbe(ctfId, { error: e.message }); });
+      }, CTF_DRAW_MS);
+      return () => {
+        stale = true;
+        clearTimeout(timer);
+      };
+    }, [ctfId, key, open, form]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const showsCtf = selection.includes(ctfId);
+    const showsPsf = !!psfId && selection.includes(psfId);
+    const view = showsCtf && showsPsf ? "both" : showsPsf ? "psf" : "ctf";
+    return segmented("Viewer", [
+      { key: "ctf", label: "CTF" },
+      { key: "psf", label: "PSF", disabled: open || !psfId },
+      { key: "both", label: "Both", title: "Side by side", disabled: open || !psfId },
+    ], view, (v) => host.showDatasets(v === "ctf" ? [ctfId] : v === "psf" ? [psfId] : [ctfId, psfId]));
+  }
+
+  const segmented = (label, options, value, set) => h("div", { className: "segmented", role: "group", "aria-label": label },
+    options.map((o) => h("button", {
+      key: o.key, className: value === o.key ? "active" : undefined, "aria-pressed": value === o.key, title: o.title,
+      disabled: o.disabled, onClick: () => set(o.key),
+    }, o.label)));
+
+  function ProbeTab({ d }) {
+    const { ctfId, settings, psfImage } = useProbeCtf(d);
+    const state = useProbe(ctfId);
+    const form = state?.form ?? (psfImage ? d.plugin.settings.form : "effective");
+    const data = state?.data ?? null;
+    const error = state?.error ?? null;
+    const [hover, setHover] = React.useState(null);
+    const [size, setSize] = React.useState({ w: 0, h: 0 });
+    const body = React.useRef(null);
+    const open = settings.semiangle === null;
+
+    React.useEffect(() => {
+      const el = body.current;
+      if (!el) return undefined;
+      const observer = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }));
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, []);
+
+    const sizes = data?.sizes;
+    const fmt = (x) => (x === null || x === undefined ? "–" : `${num(x, 3)} Å`);
+    let chart = null;
+    if (data && size.w > 0) {
+      const pad = { l: 36, r: 10, t: 8, b: 26 };
+      const w = Math.max(10, size.w - pad.l - pad.r);
+      const hgt = Math.max(10, size.h - pad.t - pad.b);
+      const { coherent, effective } = data.radial;
+      const peak = coherent[0] || 1;
+      // Out to 1.5 × the larger d50 (or the grid's edge).
+      const reach = 1.5 * Math.max(sizes.coherent.d50, sizes.effective.d50);
+      const count = Math.max(2, Math.min(coherent.length, Math.ceil(reach / data.sampling) + 1));
+      const xMax = (count - 1) * data.sampling;
+      const sx = (r) => pad.l + (r / xMax) * w;
+      const sy = (v) => pad.t + (1 - v / peak) * hgt;
+      const path = (values) => values.slice(0, count).map((v, i) => `${i ? "L" : "M"}${sx(i * data.sampling).toFixed(1)},${sy(v).toFixed(1)}`).join("");
+      const step = niceStep(xMax / 5);
+      const ticks = [];
+      for (let x = 0; x <= xMax + 1e-9; x += step) ticks.push(x);
+      const onMove = (e) => {
+        const box = e.currentTarget.getBoundingClientRect();
+        const r = ((e.clientX - box.left - pad.l) / w) * xMax;
+        setHover(r < 0 || r > xMax ? null : Math.round(r / data.sampling));
+      };
+      chart = h("svg", { className: "ctf-plot-svg", width: w + pad.l + pad.r, height: size.h, onMouseMove: onMove, onMouseLeave: () => setHover(null) },
+        h("line", { x1: pad.l, x2: pad.l + w, y1: sy(0), y2: sy(0), className: "ctf-axis" }),
+        [0.5, 1].map((y) => h("line", { key: y, x1: pad.l, x2: pad.l + w, y1: sy(y * peak), y2: sy(y * peak), className: "ctf-grid" })),
+        [0, 0.5, 1].map((y) => h("text", { key: y, x: pad.l - 6, y: sy(y * peak) + 3, className: "ctf-tick", textAnchor: "end" }, y)),
+        ticks.map((x) => h("g", { key: x },
+          h("line", { x1: sx(x), x2: sx(x), y1: pad.t + hgt, y2: pad.t + hgt + 4, className: "ctf-axis" }),
+          h("text", { x: sx(x), y: pad.t + hgt + 15, className: "ctf-tick", textAnchor: "middle" }, num(x, 3)))),
+        h("text", { x: pad.l + w, y: pad.t + hgt + 24, className: "ctf-tick", textAnchor: "end" }, "r (Å)"),
+        PROBE_CURVES.map((c) => h("path", {
+          key: c.key, d: path(data.radial[c.key]), fill: "none", stroke: c.color, strokeWidth: 1.6, strokeDasharray: c.dash ?? undefined,
+        })),
+        hover !== null && h("line", { x1: sx(hover * data.sampling), x2: sx(hover * data.sampling), y1: pad.t, y2: pad.t + hgt, className: "ctf-marker" }));
+      if (hover !== null) {
+        chart = h(React.Fragment, null, chart, h("div", { className: "ctf-readout small" },
+          `r ${num(hover * data.sampling, 3)} Å · ` + PROBE_CURVES.map((c) => `${c.label} ${num(data.radial[c.key][hover] / peak, 3)}`).join(" · ")));
+      }
+    }
+
+    return h("div", { className: "ctf-view" },
+      h("div", { className: "ctf-bar" },
+        !open && segmented("PSF", PROBE_CURVES, form, (f) => setProbe(ctfId, { form: f })),
+        data && h("span", { className: "ctf-legend small" },
+          PROBE_CURVES.map((c) => h("span", { key: c.key },
+            h("svg", { width: 18, height: 8 }, h("line", { x1: 0, x2: 18, y1: 4, y2: 4, stroke: c.color, strokeWidth: 2, strokeDasharray: c.dash ?? undefined })),
+            c.label))),
+        sizes && h("span", { className: "ctf-facts small" },
+          h("span", { title: "Full width at half maximum of the radial profile" }, `FWHM ${fmt(sizes.coherent.fwhm)} → ${fmt(sizes.effective.fwhm)}`),
+          h("span", { title: "Diameter holding half of the probe" }, `d50 ${fmt(sizes.coherent.d50)} → ${fmt(sizes.effective.d50)}`),
+          h("span", null, `${num(data.image_sampling * data.shape[0], 3)} Å across`))),
+      open && h("p", { className: "small ctf-error ctf-loading" }, "No aperture: no probe"),
+      error && h("p", { className: "model-warning small ctf-error" }, error),
+      !open && !data && !error && h("p", { className: "small ctf-error ctf-loading" }, "Starting abTEM…"),
+      h("div", { className: "ctf-body", ref: body },
+        h("div", { className: "ctf-plot" }, !open && chart)));
+  }
+
   /** What a wavefunction was made with. */
   function WaveInfo({ d }) {
     const s = d.plugin.settings;
@@ -1708,6 +1982,7 @@ export function activate(host) {
         row("Potential", potentialLabel(s.potential)),
         row("Grid", s.gpts.join(" × ")),
         row("Slices", s.slices),
+        s.thickness_step && row("Thickness", `every ${s.thickness_step} slices · ${s.sweep[0].values.length} planes`),
         s.configs > 0 && row("Configs", s.configs),
         row("Exit intensity", num(s.exit_intensity, 4)),
         row("abTEM", s.abtem),
@@ -1758,6 +2033,19 @@ export function activate(host) {
     render: (d) => h(CtfProfile, { key: d.id, d }),
   });
 
+  host.addBottomTab({
+    id: "ctf-probe",
+    label: "Probe",
+    applies: (d) => isCtf(d) || isPsf(d),
+    render: (d) => h(ProbeTab, { key: d.id, d }),
+  });
+
+  host.addViewerControl({
+    id: "psf",
+    applies: (d) => isCtf(d) || isPsf(d),
+    render: (d) => h(PsfControls, { d }),
+  });
+
   host.addProcess({
     id: "structure", title: "Structures", tip: "Load another structure into this project", section: "Simulation",
     applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "structure",
@@ -1794,14 +2082,16 @@ export function activate(host) {
     render: (d) => h(WaveSection, { key: d.id, d }),
   });
 
-  registerSeries(host, { API, CtfChoice, useProjectCtfs, wavelength, ANTIALIAS, HRTEM, num, potentialLabel });
-
-  activateStem(host);
+  activateStem(host, { useProjectCtfs, ctfLabel });
+  // Each Potential is an object of its own, as runs are (not a "Potential 2" group).
+  host.addObjectLabel?.("Potential");
 
   host.addBottomTab({
     id: "cross-section",
     label: "Cross-section",
-    applies: (d) => d.plugin?.id === "abtem" && d.kind === "stack",
+    // Through depth: a stack without a sweep, or one swept through thickness alone.
+    applies: (d) => d.plugin?.id === "abtem" && d.kind === "stack" &&
+      (!d.plugin.stack?.sweep || (d.plugin.stack.sweep.length === 1 && d.plugin.stack.sweep[0].param === "thickness")),
     render: (d) => h(CrossSection, { key: d.id, d }),
   });
 
@@ -1814,6 +2104,13 @@ export function activate(host) {
   host.addItemView({
     item: "run",
     label: "Run",
+    render: (d) => h(RunInfo, { key: d.id, d }),
+  });
+
+  // Thickness series of projects saved before thickness became a range of the run.
+  host.addItemView({
+    item: "series",
+    label: "Thickness series",
     render: (d) => h(RunInfo, { key: d.id, d }),
   });
 

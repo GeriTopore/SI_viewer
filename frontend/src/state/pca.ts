@@ -1,11 +1,9 @@
 import { create } from "zustand";
-import { api, type DatasetSummary, type DecompositionAlgorithm, type JobSummary, type PcaOptions } from "../api/client";
+import { api, followJob, type DatasetSummary, type DecompositionAlgorithm, type JobSummary, type PcaOptions } from "../api/client";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 import { energyRange, snapEnergy } from "./background";
 import { defaultNorm, useNorm } from "./normalise";
-
-const ACTIVE = new Set(["queued", "running"]);
 
 /** Id of the PCA window's band on the spectrum plot. */
 export const PCA_BAND = "pca:window";
@@ -79,18 +77,8 @@ export const usePca = create<PcaStore>((set, get) => ({
       // Normalised spectra: as the dataset's normalisation (Process tab).
       const n = useNorm.getState().byId[d.id] ?? defaultNorm(d);
       const normalise = n.on ? { mode: n.mode, lo: n.lo, hi: n.hi } : null;
-      let job = await api.startPca(d.id, options, normalise);
-      setJob(job);
-      // Polled here, not in the Process tab, so it finishes if the tab is closed.
-      while (ACTIVE.has(job.status)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      // Followed here, not in the Process tab, so it finishes if the tab is closed.
+      const job = await followJob(await api.startPca(d.id, options, normalise), setJob);
       if (job.status === "done" && job.result?.file) {
         useDatasets.getState().replaceFile(job.result.file);
         const id = job.result.pca_id;

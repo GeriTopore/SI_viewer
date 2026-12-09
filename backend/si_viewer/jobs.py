@@ -42,13 +42,28 @@ class Job:
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
     # A job run as a separate process: killed when cancelled.
     _process: subprocess.Popen | None = field(default=None, repr=False)
+    # The datasets it reads, each with its (revision, data_rev) when the job
+    # was asked for, and the session's datasets (see ``check``).
+    _watched: list = field(default_factory=list, repr=False)
+    _live: dict | None = field(default=None, repr=False)
 
     def report(self, progress: float, message: str | None = None) -> None:
         if self._cancel.is_set():
             raise Cancelled()
+        self.check()
         self.progress = max(0.0, min(1.0, progress))
         if message is not None:
             self.message = message
+
+    def check(self) -> None:
+        """ValueError if a dataset the job reads was removed or given new
+        data since the job was asked for: its result would be of the old
+        data (e.g. maps of the old size under a spectrum image rebinned in
+        place). ``report`` checks too, so call this only where a job writes
+        its result without reporting just before."""
+        for ds, version in self._watched:
+            if (self._live is not None and self._live.get(ds.id) is not ds) or (ds.revision, ds.data_rev) != version:
+                raise ValueError(f"{ds.title} changed while this ran: run it again")
 
     @property
     def active(self) -> bool:
@@ -79,8 +94,10 @@ def _kill(process: subprocess.Popen) -> None:
 
 
 class JobManager:
-    def __init__(self) -> None:
+    def __init__(self, datasets: dict | None = None) -> None:
         self.jobs: dict[str, Job] = {}
+        # The session's datasets, for jobs to check theirs are still there.
+        self._datasets = datasets
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="job")
         # Separate processes queue among themselves, beside the jobs above.
         self._process_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="process-job")
@@ -151,8 +168,11 @@ class JobManager:
         self._process_executor.submit(run)
         return job
 
-    def submit(self, kind: str, title: str, fn: Callable[[Job], dict]) -> Job:
-        job = Job(id=uuid.uuid4().hex[:10], kind=kind, title=title)
+    def submit(self, kind: str, title: str, fn: Callable[[Job], dict], watch: Sequence = ()) -> Job:
+        """Run ``fn`` on the worker thread. ``watch``: the datasets it reads;
+        the job fails (``Job.check``) if one changes before it is done."""
+        job = Job(id=uuid.uuid4().hex[:10], kind=kind, title=title,
+                  _watched=[(ds, (ds.revision, ds.data_rev)) for ds in watch if ds is not None], _live=self._datasets)
         self.jobs[job.id] = job
 
         def run() -> None:

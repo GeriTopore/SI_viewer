@@ -88,7 +88,7 @@ def _potential_kwargs(settings: dict) -> dict:
     }
 
 
-def _potential(settings: dict, tile: tuple[int, int] = (1, 1), exit_planes: int | None = None):
+def _potential(settings: dict, tile: tuple[int, int] = (1, 1), exit_planes: int | tuple[int, ...] | None = None):
     """The model's abTEM potential, with frozen phonons if ``settings`` ask
     (then multislice through it gives waves with a leading configuration
     axis). ``tile``: the model repeated along x and y (the phonons of every
@@ -113,28 +113,34 @@ def hrtem(request: dict) -> dict:
     """A plane wave through the model (the incident beam being 1). Saves its
     exit wave in ``folder`` as ``exit_wave.npy`` (complex): [x, y], or with
     frozen phonons [config, x, y], one wave per configuration (never
-    averaged: average intensities, as ``image`` does). Images are formed from
+    averaged: average intensities, as ``image`` does). With ``exit_planes``
+    (slice indices) the wave is kept after each of them instead, as
+    ``exit_waves.npy``: [plane, x, y] or [config, plane, x, y], and the
+    ``thicknesses`` (Å) of the planes are returned. Images are formed from
     it with a CTF (``image``). ``configs`` is 0 without frozen phonons."""
     from pathlib import Path
 
     import abtem
     import numpy as np
 
-    potential = _potential(request)
+    planes = request.get("exit_planes")
+    potential = _potential(request, exit_planes=tuple(planes) if planes else None)
     folder = Path(request["folder"])
     waves = abtem.PlaneWave(energy=request["energy"]).multislice(potential)
     waves = _compute(waves, request["workers"], 0.1, 0.85, "Running multislice")
     exit_wave = np.asarray(waves.array, np.complex64)
     configs = _configs(request)
-    assert exit_wave.ndim == (3 if configs else 2), exit_wave.shape
-    np.save(folder / "exit_wave.npy", exit_wave)
+    assert exit_wave.ndim == (3 if configs else 2) + bool(planes), exit_wave.shape
+    np.save(folder / ("exit_waves.npy" if planes else "exit_wave.npy"), exit_wave)
+    last = exit_wave[..., -1, :, :] if planes else exit_wave
     return {
         "shape": list(exit_wave.shape),
         "configs": configs,
         "sampling": [float(x) for x in waves.sampling],
         "slices": len(potential),
-        # The mean over configurations (and pixels) of |ψ|².
-        "exit_intensity": float((np.abs(exit_wave) ** 2).mean()),
+        "thicknesses": [float(x) for x in potential.exit_thicknesses] if planes else [],
+        # The mean over configurations (and pixels) of |ψ|² of the exit wave.
+        "exit_intensity": float((np.abs(last) ** 2).mean()),
         "abtem": abtem.__version__,
     }
 
@@ -274,6 +280,32 @@ def _image_of(array, request: dict):
     return np.asarray(result.array, np.float32)
 
 
+def _wave(request: dict):
+    """The exit wave of ``request`` (``wave``: .npy, [x, y] or [config, x, y];
+    with ``planes``, a plane axis before x: [plane, x, y] or [config, plane, x, y])."""
+    import numpy as np
+
+    array = np.load(request["wave"], mmap_mode="r")
+    if array.ndim - bool(request.get("planes")) not in (2, 3):
+        raise ValueError(f"A wave is [x, y] or [config, x, y], with planes [plane, x, y] or [config, plane, x, y], not {list(array.shape)}")
+    return array
+
+
+def _mean_image(array, request: dict):
+    """The image (float32, [x, y]) of ``array`` ([x, y] or [config, x, y])
+    through ``request``'s CTF, and the ``configs`` averaged (0 for [x, y])."""
+    import numpy as np
+
+    configs = array.shape[0] if array.ndim == 3 else 0
+    if configs:
+        total = None
+        for i in range(configs):
+            part = _image_of(np.array(array[i]), request).astype(np.float64)
+            total = part if total is None else total + part
+        return (total / configs).astype(np.float32), configs
+    return _image_of(np.array(array), request), 0
+
+
 def image(request: dict) -> dict:
     """An exit wave (``wave``: .npy, complex, [x, y]) through a CTF, as the
     HRTEM walkthroughs form an image: ``apply_ctf`` then the intensity.
@@ -287,26 +319,30 @@ def image(request: dict) -> dict:
     (0 for a plain [x, y] wave)."""
     import base64
 
-    import numpy as np
-
-    array = np.load(request["wave"], mmap_mode="r")
-    if array.ndim not in (2, 3):
-        raise ValueError(f"A wave is [x, y] or [config, x, y], not {list(array.shape)}")
-    configs = array.shape[0] if array.ndim == 3 else 0
-    if configs:
-        total = None
-        for i in range(configs):
-            part = _image_of(np.array(array[i]), request).astype(np.float64)
-            total = part if total is None else total + part
-        intensity = (total / configs).astype(np.float32)
-    else:
-        intensity = _image_of(np.array(array), request)
+    intensity, configs = _mean_image(_wave(request), request)
     return {
         "image": base64.b64encode(intensity.tobytes()).decode("ascii"),
         "shape": list(intensity.shape),
         "configs": configs,
         "mean": float(intensity.mean()),
     }
+
+
+def images(request: dict) -> dict:
+    """``image`` through each of the ``ctfs`` (full CTF requests, each as
+    ``request``'s own: the energy, Å, rad and mrad of ``worker_request``),
+    for the same ``wave``, ``sampling`` and ``coherence``. Saves the images as
+    ``output`` (.npy, float32, [ctf, x, y]; with a wave of ``planes``,
+    [plane, ctf, x, y] flattened to [plane × ctf, x, y]). Served (``serve``),
+    so it reports no progress."""
+    import numpy as np
+
+    array = _wave(request)
+    waves = [array[..., p, :, :] for p in range(array.shape[-3])] if request.get("planes") else [array]
+    results = [_mean_image(wave, {**request, **c}) for wave in waves for c in request["ctfs"]]
+    stack = np.stack([image for image, _ in results])
+    np.save(request["output"], stack)
+    return {"path": request["output"], "shape": list(stack.shape), "configs": results[0][1], "mean": float(stack.mean())}
 
 
 def ctf(request: dict) -> dict:
@@ -359,29 +395,130 @@ def ctf(request: dict) -> dict:
     }
 
 
-def _series():
-    """``series.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
-    import importlib.util
-    from pathlib import Path
-
-    spec = importlib.util.spec_from_file_location("abtem_worker_series", Path(__file__).with_name("series.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+PROBE_MAX_GPTS = 1024
+PROBE_MIN_EXTENT = 10.0  # Å
+PROBE_MAX_EXTENT = 400.0  # Å
+PROBE_IMAGE_POINTS = 256
 
 
-def thickness_series(request: dict) -> dict:
-    """The exit wave through the model at several thicknesses (see ``series.py``)."""
-    return _series().thickness_series(request, sys.modules[__name__])
+def _radial(image, sampling: float):
+    """The azimuthal mean of ``image`` (square, centred at n/2) at radii
+    0, ``sampling``, 2 ``sampling``…, out to half the side."""
+    import numpy as np
+
+    n = image.shape[0]
+    y, x = np.indices(image.shape)
+    r = np.hypot(x - n // 2, y - n // 2)
+    bins = np.round(r).astype(int)
+    total = np.bincount(bins.ravel(), image.ravel())
+    count = np.bincount(bins.ravel())
+    keep = n // 2
+    return (total[:keep] / np.maximum(count[:keep], 1)).tolist()
 
 
-def defocus_series(request: dict) -> dict:
-    """An exit wave's images through one CTF at several defocus values (see ``series.py``)."""
-    return _series().defocus_series(request, sys.modules[__name__])
+def _sizes(image, sampling: float) -> dict:
+    """A probe's FWHM (Å; from its radial mean) and d50, the diameter (Å)
+    holding half of it."""
+    import numpy as np
+
+    profile = np.asarray(_radial(image, sampling))
+    half = profile[0] / 2
+    below = np.nonzero(profile < half)[0]
+    fwhm = None
+    if below.size and below[0] > 0:
+        i = below[0]
+        r = (i - 1) + (profile[i - 1] - half) / (profile[i - 1] - profile[i])
+        fwhm = float(2 * r * sampling)
+    n = image.shape[0]
+    y, x = np.indices(image.shape)
+    r = np.hypot(x - n // 2, y - n // 2).ravel()
+    order = np.argsort(r)
+    inside = np.cumsum(image.ravel()[order])
+    d50 = float(2 * r[order][np.searchsorted(inside, 0.5 * inside[-1])] * sampling)
+    return {"fwhm": fwhm, "d50": d50}
+
+
+def probe(request: dict) -> dict:
+    """A CTF's probe in vacuum (its aperture ``semiangle`` and aberrations, as
+    ``_transfer``), centred on a square grid that holds it: the coherent probe
+    |ψ|², and the effective point spread function, |ψ|² averaged over the
+    focal spread (the incoherent focal series of ``_image_of``: Gaussian
+    weights on defocus within ±1.5 σ, σ = spread / √2) and blurred by the
+    source (Gaussian σ ``source_size`` Å). Each sums to 1. Returns both
+    (float32, [x, y], base64, binned to at most ``PROBE_IMAGE_POINTS`` a side:
+    ``image_sampling``), their radial means and sizes (of the full grid,
+    ``sampling``), and the wavelength."""
+    import base64
+
+    import abtem
+    import numpy as np
+    from scipy.ndimage import gaussian_filter
+
+    alpha = request["semiangle"]
+    if not alpha:
+        raise ValueError("A probe needs an aperture: set the CTF's aperture")
+    wavelength = float(abtem.Probe(energy=request["energy"], semiangle_cutoff=alpha, extent=1, gpts=2).wavelength)
+    a = alpha / 1000
+    spread = request["focal_spread"]
+    # Its radius: the defocus spread's and the aberrations' blur plus the diffraction limit, to hold its tails.
+    blur = (abs(request["defocus"]) + 3 * spread) * a + abs(request["cs"]) * a**3 + abs(request["c12"]) * a
+    radius = blur + 2 * wavelength / a + 3 * request.get("source_size", 0.0)
+    # Pixels: about 10 across the diffraction limit (0.51 λ/α), coarser for a large
+    # probe, never coarser than the aperture allows (abTEM's antialiasing: α ≤ ⅔ λ / 2 Δx).
+    coarsest = wavelength / (3 * a)
+    extent = min(max(4 * radius, PROBE_MIN_EXTENT), PROBE_MAX_EXTENT, PROBE_MAX_GPTS * coarsest)
+    fine = min(max(0.05 * wavelength / a, extent / PROBE_MAX_GPTS), coarsest)
+    gpts = min(PROBE_MAX_GPTS, max(64, int(np.ceil(extent / fine))))
+    gpts += gpts % 2
+    sampling = extent / gpts
+
+    def intensity(defocus: float):
+        coefficients = {"C10": -defocus, "C12": request["c12"], "phi12": request["phi12"], "C30": request["cs"], "C50": request["c5"]}
+        waves = abtem.Probe(energy=request["energy"], semiangle_cutoff=alpha, extent=extent, gpts=gpts, aberrations=coefficients).build()
+        waves = waves.compute() if hasattr(waves, "compute") else waves
+        image = np.abs(np.asarray(waves.array)) ** 2
+        return image / image.sum()
+
+    coherent = intensity(request["defocus"])
+    effective = coherent
+    if spread > 0:
+        focal = abtem.distributions.gaussian(
+            center=request["defocus"], standard_deviation=spread / np.sqrt(2),
+            num_samples=FOCAL_SAMPLES, sampling_limit=FOCAL_LIMIT,
+        )
+        effective = sum(w * intensity(f) for f, w in zip(np.asarray(focal.values), np.asarray(focal.weights)))
+    if request.get("source_size", 0.0) > 0:
+        effective = gaussian_filter(effective, request["source_size"] / sampling, mode="wrap")
+    effective = effective / effective.sum()
+
+    sizes = {"coherent": _sizes(coherent, sampling), "effective": _sizes(effective, sampling)}
+    # Shown: the middle, 3 × the larger d50 across, binned to at most ``probe_points`` a side
+    # (the sizes and profiles are of the full grid).
+    across = min(gpts, max(32, int(np.ceil(3 * max(s["d50"] for s in sizes.values()) / sampling))))
+    factor = max(1, int(np.ceil(across / request.get("probe_points", PROBE_IMAGE_POINTS))))
+    shown = max(1, across // factor)
+    lo = gpts // 2 - (shown * factor) // 2
+
+    def encode(image):
+        middle = image[lo : lo + shown * factor, lo : lo + shown * factor]
+        binned = middle.reshape(shown, factor, shown, factor).sum(axis=(1, 3))
+        return base64.b64encode(np.ascontiguousarray(binned, np.float32).tobytes()).decode("ascii")
+
+    return {
+        "shape": [shown, shown],
+        "image_sampling": sampling * factor,
+        "sampling": sampling,
+        "wavelength": wavelength,
+        "coherent": encode(coherent),
+        "effective": encode(effective),
+        "radial": {"coherent": _radial(coherent, sampling), "effective": _radial(effective, sampling)},
+        "sizes": sizes,
+        "extent": extent,
+    }
 
 
 # Commands a long-running worker answers (``serve``): quick, one at a time.
-SERVED = {"ctf": ctf, "image": image, "defocus_series": defocus_series}
+SERVED = {"ctf": ctf, "image": image, "images": images, "probe": probe}
 
 
 def serve() -> None:
@@ -404,12 +541,11 @@ def serve() -> None:
 # Each command, and whether it takes a request file.
 COMMANDS = {
     "ping": (ping, False), "potential": (potential, True), "hrtem": (hrtem, True), "wavefunction": (wavefunction, True),
-    "thickness_series": (thickness_series, True),
 }
 
 
 def _stem():
-    """``stem.py``, beside this file, loaded by path (as ``series.py`` is)."""
+    """``stem.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
     import importlib.util
     from pathlib import Path
 

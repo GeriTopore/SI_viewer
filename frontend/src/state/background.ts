@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { create } from "zustand";
-import { api, type BackgroundOptions, type DatasetSummary, type JobSummary } from "../api/client";
+import { api, followJob, type BackgroundOptions, type DatasetSummary, type JobSummary } from "../api/client";
 import { spectralAxis } from "../views/geometry";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
@@ -24,8 +24,6 @@ export interface BgInfo {
 export const BG_BAND = "bg:background";
 export const SIGNAL_BAND = "bg:signal";
 export const isBgBand = (id: string) => id === BG_BAND || id === SIGNAL_BAND;
-
-const ACTIVE = new Set(["queued", "running"]);
 
 /** EELS spectra and spectrum images (incl. line scans) can have their background removed. */
 export const canRemoveBackground = (d: DatasetSummary) =>
@@ -121,18 +119,11 @@ export const useBackground = create<BgStore>((set, get) => {
       const options = current(d).options;
       setStartError(d.id, null);
       try {
-        let job = await (rerun ? api.rerunBackground(d.id, options) : api.removeBackground(d.id, options));
-        setJob(d.id, job);
-        // Polled here, not in the Process tab, so it finishes if the tab is closed.
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            setJob(d.id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        // Followed here, not in the Process tab, so it finishes if the tab is closed.
+        const job = await followJob(
+          await (rerun ? api.rerunBackground(d.id, options) : api.removeBackground(d.id, options)),
+          (j) => setJob(d.id, j),
+        );
         if (job.status === "done" && job.result) {
           const { replaceFile, select } = useDatasets.getState();
           replaceFile(job.result.file);

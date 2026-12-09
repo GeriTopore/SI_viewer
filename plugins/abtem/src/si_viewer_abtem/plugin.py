@@ -17,14 +17,18 @@ import json
 import os
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from si_viewer import propagation
 from si_viewer.plugins import PluginContext, PluginManifest
+from si_viewer.session import classify
 
 from . import __version__, engine
 from .models import build_model, model_atoms, model_summary, preview, write_model
@@ -33,11 +37,14 @@ from .potentials import (
     stack_bytes, title_of, to_signal, to_stack,
 )
 from .runs import (
-    ANGSTROM_PER_UM, HrtemSettings, ImageSettings, WaveSettings, clear_unfinished, finish_run, max_semiangle, new_run,
+    ANGSTROM_PER_UM, HrtemSettings, ImageSettings, WaveSettings, clear_unfinished, exit_planes_of, finish_run, max_semiangle,
+    new_run, thickness_axis,
 )
-from .ctfs import CtfSettings, title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request
+from .ctfs import (
+    PSF_POINTS, CtfSettings, combinations, psf_signal, set_sweep_axis, stack_of, sweep_axes, sweep_stack,
+    title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request,
+)
 from .sections import SectionLine, section
-from .series import THICKNESS_KIND, register_series
 from .structures import StructureError, read_structure, structure_atoms
 
 manifest = PluginManifest(
@@ -54,11 +61,17 @@ HRTEM_KIND = "hrtem"
 ITEM_CTF = "ctf"
 LABEL_CTF = "CTF"
 LABEL_IMAGE = "Image"
-CTF_COLORMAP = "rdbu"
+IMAGE_QUANTITY = "Intensity (incident beam = 1)"
+# Images of every combination of a sweep are one request to the long-running worker.
+IMAGES_TIMEOUT = 600
+CTF_COLORMAP = "phase"
 # Image processes that mean nothing for a transfer function.
 CTF_HIDDEN_PROCESSES = [
-    "rebin", "filters", "mask", "fourier", "columns", "sublattices", "neighbourhoods", "pld", "pca", "curvefit",
+    "rebin", "filters", "mask", "fourier", "columns", "sublattices", "neighbourhoods", "pld", "pca", "curvefit", "align",
 ]
+# A CTF's probe in vacuum as an image under it (coherent or effective).
+LABEL_PSF = "PSF"
+PSF_COLORMAP = "inferno"
 ITEM_WAVE = "wavefunction"
 WAVE_KIND = "wavefunction"
 MAX_TILE = 64
@@ -69,6 +82,16 @@ WAVE_PHASE_STACK = {**WAVE_INTENSITY_STACK, "projections": False}
 
 class PathBody(BaseModel):
     path: str
+
+
+class PsfBody(BaseModel):
+    """Which form of a CTF's probe its PSF image shows, and (while the CTF is
+    being edited) the settings to form it from."""
+
+    form: Literal["coherent", "effective"] = "effective"
+    settings: CtfSettings | None = None
+    # Saved with the project (always when it is made).
+    save: bool = True
 
 
 class ModelBody(BaseModel):
@@ -360,10 +383,21 @@ def register(ctx: PluginContext) -> None:
         ``image``) 2D form."""
         if not engine.status()["installed"]:
             raise HTTPException(409, "Install abTEM first")
+        # shortcut: a swept CTF's profiles, PSF and probe (draw_psf, /ctfs/probe) are of its base settings, the
+        # sweep ignored; sweep them per combination when a sweep of the Probe tab is wanted.
         try:
             return service.call("ctf", {**ctf_request(body), **({} if image else {"image_points": 0})})
         except engine.ServiceError as e:
             raise HTTPException(502, str(e))
+
+    def ctf_image(body: CtfSettings, title: str) -> tuple:
+        """The image of ``body``'s CTF and its plugin ``stack`` (none unless
+        swept): with a sweep, a stack of the CTF's image of every combination."""
+        axes = sweep_axes(body)
+        if not axes:
+            return ctf_signal(evaluate_ctf(body), title), None
+        # shortcut: one worker call per combination (100 at most, each quick); one worker command for all of them if that is slow.
+        return stack_of([ctf_signal(evaluate_ctf(c), title) for c in combinations(body)], axes), sweep_stack(axes)
 
     def ctf_object(dataset_id: str):
         """A CTF (an image of the 2D CTF)."""
@@ -377,11 +411,11 @@ def register(ctx: PluginContext) -> None:
         """A new CTF in the project, with ``body``'s settings: an image of the
         2D CTF. Returns its file and the new dataset."""
         entry = project(file_id)
-        result = evaluate_ctf(body)
         title = ctf_title(body)
+        signal, stack = ctf_image(body, title)
         ds = ctx.add_dataset(
-            None, ctf_signal(result, title), title, {"result": ITEM_CTF, **body.model_dump()},
-            label=LABEL_CTF, hidden_processes=CTF_HIDDEN_PROCESSES, entry=entry, colormap=CTF_COLORMAP,
+            None, signal, title, {"result": ITEM_CTF, **body.model_dump()},
+            label=LABEL_CTF, stack=stack, hidden_processes=CTF_HIDDEN_PROCESSES, entry=entry, colormap=CTF_COLORMAP,
         )
         try:
             ctx.save_project(entry)
@@ -395,18 +429,96 @@ def register(ctx: PluginContext) -> None:
         """Change a CTF's settings and redraw its image (saved with the
         project unless ``save`` is false). Returns its file."""
         ds = ctf_object(dataset_id)
-        result = evaluate_ctf(body)
-        ds.refresh_data(ctf_signal(result, ds.title))
-        ds.plugin = {**ds.plugin, "settings": {"result": ITEM_CTF, **body.model_dump()}}
+        signal, stack = ctf_image(body, ds.title)
+        if signal.data.shape != ds.signal.data.shape:  # an image becomes a stack or back, or has other combinations
+            ds.replace_signal(signal)
+            ds.kind = classify(signal)
+        else:
+            ds.refresh_data(signal)
+        plugin = {k: v for k, v in ds.plugin.items() if k != "stack"}
+        ds.plugin = {
+            **plugin, "settings": {"result": ITEM_CTF, **body.model_dump()}, "hidden_processes": CTF_HIDDEN_PROCESSES,
+            **({"stack": stack} if stack else {}),
+        }
+        # Its PSF follows when saved (the Probe tab redraws it live; left as it was without an aperture).
+        psf = psf_of(ds)
+        if save and psf is not None and body.semiangle is not None:
+            try:
+                draw_psf(ds, body, psf.plugin["settings"]["form"])
+            except HTTPException:
+                pass
         entry = ctx.session.file_of(ds)
         if save:
             ctx.save_project(entry)
         return {"file": entry.summary(ctx.session)}
 
+    def psf_of(ctf):
+        """The CTF's PSF image (under it), if made."""
+        return next((
+            d for d in ctx.session.siblings_in_file(ctf.file_id)
+            if d.parent_id == ctf.id and d.plugin and d.plugin.get("label") == LABEL_PSF
+        ), None)
+
+    def draw_psf(ctf, s: CtfSettings, form: str) -> tuple:
+        """The probe ``s``'s lens forms, as ``ctf``'s PSF image in ``form``
+        (coherent |ψ|², or the effective PSF): made under the CTF or redrawn
+        in place. Returns the image and the worker's result (profiles, sizes)."""
+        if s.semiangle is None:
+            raise HTTPException(422, "A probe needs an aperture")
+        if not engine.status()["installed"]:
+            raise HTTPException(409, "Install abTEM first")
+        try:
+            result = service.call("probe", {**ctf_request(s), "probe_points": PSF_POINTS})
+        except engine.ServiceError as e:
+            raise HTTPException(502, str(e))
+        title = f"PSF ({form})"
+        settings = {"result": LABEL_PSF.lower(), "ctf": ctf.id, "form": form, "ctf_settings": s.model_dump(), "sizes": result["sizes"]}
+        psf = psf_of(ctf)
+        if psf is None:
+            psf = ctx.add_dataset(
+                ctf, psf_signal(result, form, title), title, settings,
+                label=LABEL_PSF, hidden_processes=CTF_HIDDEN_PROCESSES, colormap=PSF_COLORMAP,
+            )
+        else:
+            # Redrawn in place: its view is kept (a renamed title too).
+            psf.refresh_data(psf_signal(result, form, title))
+        # Its contrast is redone each time it is redrawn.
+        psf.plugin = {**psf.plugin, "settings": settings, "recontrast": True}
+        return psf, result
+
+    @router.post("/ctfs/{dataset_id}/psf")
+    def post_psf(dataset_id: str, body: PsfBody) -> dict:
+        """The CTF's PSF image in ``form`` (made if it isn't), from ``settings``
+        (those being edited) or the CTF's own; saved. Returns its file, the
+        image, and the probe's radial profiles and sizes."""
+        ctf = ctf_object(dataset_id)
+        s = body.settings or ctf_settings_of(ctf)
+        made = psf_of(ctf) is None
+        psf, result = draw_psf(ctf, s, body.form)
+        entry = ctx.session.file_of(ctf)
+        if made or body.save:
+            ctx.save_project(entry)
+        keep = ("radial", "sizes", "sampling", "image_sampling", "shape", "extent", "wavelength")
+        return {"file": entry.summary(ctx.session), "dataset_id": psf.id, **{k: result[k] for k in keep}}
+
     @router.post("/ctfs/evaluate")
     def post_ctf_evaluate(body: CtfSettings, image: bool = True) -> dict:
         """``body``'s CTF from abTEM: its profiles, landmarks and (if ``image``) 2D form."""
         return evaluate_ctf(body, image)
+
+    @router.post("/ctfs/probe")
+    def post_ctf_probe(body: CtfSettings) -> dict:
+        """The probe ``body``'s lens forms (its aperture needed): the coherent
+        |ψ|² and the effective point spread function (focal spread and source
+        size), their radial profiles and sizes (see the worker's ``probe``)."""
+        if body.semiangle is None:
+            raise HTTPException(422, "A probe needs an aperture")
+        if not engine.status()["installed"]:
+            raise HTTPException(409, "Install abTEM first")
+        try:
+            return service.call("probe", ctf_request(body))
+        except engine.ServiceError as e:
+            raise HTTPException(502, str(e))
 
     @router.post("/stacks/{dataset_id}/section")
     def post_section(dataset_id: str, body: SectionLine) -> dict:
@@ -441,7 +553,7 @@ def register(ctx: PluginContext) -> None:
 
     def run_under_way() -> bool:
         """Whether any run is writing to a temporary run folder."""
-        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem", THICKNESS_KIND))
+        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem"))
         return any(j.active and j.kind.startswith(kinds) for j in ctx.app.state.jobs.jobs.values())
 
     def wave_job(potential):
@@ -591,41 +703,154 @@ def register(ctx: PluginContext) -> None:
         if abs(s.energy_kv - energy_kv) > 1e-6:
             raise HTTPException(422, f"{ctf.title} is for {s.energy_kv:g} kV; the run is {energy_kv:g} kV")
         limit = max_semiangle(energy_kv, sampling)
-        if s.semiangle is not None and s.semiangle > limit:
-            raise HTTPException(422, f"{ctf.title}'s aperture is {s.semiangle:g} mrad; the sampling allows up to {limit:.0f} mrad")
+        for c in combinations(s):
+            if c.semiangle is not None and c.semiangle > limit:
+                raise HTTPException(422, f"{ctf.title}'s aperture is {c.semiangle:g} mrad; the sampling allows up to {limit:.0f} mrad")
         return s
 
-    def add_image(run, ctf, coherence: str):
-        """The image ``ctf`` forms of ``run``'s exit wave, added under the run
-        (as the HRTEM walkthrough: apply_ctf, then the intensity)."""
+    def swept_images(s: CtfSettings, request: dict, gpts, planes: int) -> tuple:
+        """The image of every combination of ``s``'s sweep, of each of the
+        ``planes`` (the run's thickness range; 1 without), as [plane ×
+        combination, x, y] (the worker saves them as a file), and the worker's result."""
+        combos = combinations(s)
+        nx, ny = gpts
+        n = planes * len(combos)
+        if stack_bytes(nx, ny, n) > MAX_STACK_BYTES:
+            raise HTTPException(
+                422, f"{nx} × {ny} × {n} images is {stack_bytes(nx, ny, n) / 1024**3:.1f} GB: "
+                f"the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
+            )
+        folder = Path(tempfile.gettempdir()) / "si-viewer-abtem"
+        folder.mkdir(parents=True, exist_ok=True)
+        output = folder / f"images-{uuid.uuid4().hex[:10]}.npy"
+        try:
+            result = service.call(
+                "images", {**request, "ctfs": [ctf_request(c) for c in combos], "output": str(output)}, timeout=IMAGES_TIMEOUT,
+            )
+            return np.load(result["path"]), result
+        finally:
+            output.unlink(missing_ok=True)
+
+    def form_image(run, ctf, coherence: str) -> tuple:
+        """The image ``ctf`` forms of ``run``'s exit wave (as the HRTEM
+        walkthrough: apply_ctf, then the intensity): its signal, title and
+        settings. A stack if the run keeps its thickness range or the CTF
+        sweeps: the run's axes first, then the CTF's."""
         settings = run.plugin["settings"]
         entry = ctx.session.file_of(run)
         s = check_ctf_for(ctf, settings["energy_kv"], settings["potential"]["sampling"])
         if coherence == "focal-series" and s.focal_spread == 0:
             coherence = "envelope"  # nothing to average over
-        wave = entry.path / settings["run"] / "exit_wave.npy"
+        run_axes = settings.get("sweep") or []  # runs made before thickness ranges have none
+        name = "exit_waves.npy" if run_axes else "exit_wave.npy"
+        wave = entry.path / settings["run"] / name
         if not wave.is_file():
-            raise HTTPException(404, f"{settings['run']}/exit_wave.npy is missing from the project")
+            raise HTTPException(404, f"{settings['run']}/{name} is missing from the project")
+        axes = run_axes + sweep_axes(s)
+        request = {
+            **ctf_request(s), "wave": str(wave), "sampling": settings["sampling_xy"], "coherence": coherence, "planes": bool(run_axes),
+        }
         try:
-            result = service.call("image", {
-                **ctf_request(s), "wave": str(wave), "sampling": settings["sampling_xy"], "coherence": coherence,
-            })
+            if axes:
+                array, result = swept_images(s, request, settings["gpts"][-2:], len(run_axes[0]["values"]) if run_axes else 1)
+            else:
+                result = service.call("image", request)
+                array = np.frombuffer(base64.b64decode(result["image"]), np.float32).reshape(result["shape"])
         except engine.ServiceError as e:
             raise HTTPException(502, str(e))
-        array = np.frombuffer(base64.b64decode(result["image"]), np.float32).reshape(result["shape"])
         # With frozen phonons the exit wave has a wave per configuration; the image is their mean.
         configs = result.get("configs", 0)
+        swept = " × ".join(f"{a['name']} {a['values'][0]:.4g} to {a['values'][-1]:.4g} {a['units']}" for a in axes)
         title = (
-            f"Image · {ctf.title}, Δf {s.defocus:g} Å" + (", focal series" if coherence == "focal-series" else "")
+            f"Image · {ctf.title}, " + ", ".join(x for x in (None if s.sweep else f"Δf {s.defocus:g} Å", swept) if x)
+            + (", focal series" if coherence == "focal-series" else "")
             + (f", {configs} phonon configs" if configs else "")
         )
-        made = ctx.add_dataset(
-            run, to_signal(array, settings["sampling_xy"], title, "Intensity (incident beam = 1)"), title,
-            {"result": f"{HRTEM_KIND}-image", "run": run.id, "ctf": ctf.id, "ctf_settings": s.model_dump(),
-             "coherence": coherence, "mean": result["mean"], "configs": configs},
-            label=LABEL_IMAGE,
+        made = {"result": f"{HRTEM_KIND}-image", "run": run.id, "ctf": ctf.id, "ctf_settings": s.model_dump(),
+                "coherence": coherence, "mean": result["mean"], "configs": configs, "sweep": axes}
+        sampling = settings["sampling_xy"]
+        signal = set_sweep_axis(to_stack(array, sampling, 1.0, title, IMAGE_QUANTITY), axes) if axes else to_signal(array, sampling, title, IMAGE_QUANTITY)
+        return signal, title, made
+
+    def add_image(run, ctf, coherence: str):
+        """The image ``ctf`` forms of ``run``'s exit wave, added under the run
+        (a stack of images if the CTF is swept)."""
+        signal, title, settings = form_image(run, ctf, coherence)
+        stack = sweep_stack(settings["sweep"]) if settings["sweep"] else None
+        return ctx.add_dataset(
+            run, signal, title, settings, label=LABEL_IMAGE, stack=stack, hidden_processes=HIDDEN_PROCESSES if stack else None,
         )
-        return made
+
+    def made_with_ctf(result: str):
+        """Whether a dataset is a ``result`` of the plugin made with a CTF."""
+        return lambda d: bool(
+            d.plugin and d.plugin.get("id") == manifest.id and (d.plugin.get("settings") or {}).get("result") == result
+            and (d.plugin.get("settings") or {}).get("ctf")
+        )
+
+    def run_of(session, d):
+        run = session.datasets.get(d.plugin["settings"]["run"])
+        if run is None:
+            raise ValueError("Its run is gone")
+        return run
+
+    def ctf_cannot(session, d, ctf) -> str | None:
+        """Why ``ctf`` as it is now can't form ``d`` again from its run."""
+        try:
+            settings = run_of(session, d).plugin["settings"]
+            check_ctf_for(ctf, settings["energy_kv"], settings["potential"]["sampling"])
+        except ValueError as e:
+            return str(e)
+        except HTTPException as e:
+            return e.detail
+        return None
+
+    def redo_with_ctf(make):
+        """A redo of a dataset made with a CTF: ``make(run, ctf, settings)``
+        gives its new signal and settings; saved with the project."""
+        def redo(session, d, values):
+            try:
+                signal, settings = make(run_of(session, d), session.datasets[d.made_from["id"]], d.plugin["settings"])
+            except HTTPException as e:
+                raise ValueError(e.detail)
+            plugin = {**d.plugin, "settings": settings}
+            if "sweep" in settings:  # an image: a stack when its CTF sweeps, else one image
+                plugin = {k: v for k, v in plugin.items() if k not in ("stack", "hidden_processes")}
+                if settings["sweep"]:
+                    plugin = {**plugin, "stack": sweep_stack(settings["sweep"]), "hidden_processes": HIDDEN_PROCESSES}
+            d.plugin = plugin
+            d.replace_signal(signal)
+            d.kind = classify(signal)
+            ctx.save_project(session.file_of(d))
+        return redo
+
+    def remake_image(run, ctf, settings):
+        signal, _, made = form_image(run, ctf, settings["coherence"])
+        return signal, made
+
+    # Settings that don't change an image: how the CTF is drawn, the helpers
+    # that fill in the focal spread, and the probe's source.
+    not_imaging = {"max_angle", "profile_angle", "cc_mm", "energy_spread", "source_size"}
+
+    def ctf_changed(d, ctf) -> bool:
+        """The CTF's settings that form an image are no longer those ``d`` was
+        made with (a CTF is redrawn in place, keeping its revision and so its view)."""
+        made = d.plugin["settings"]["ctf_settings"]
+        try:
+            made = CtfSettings(**{k: v for k, v in made.items() if k in CtfSettings.model_fields})
+        except ValueError:  # pydantic's ValidationError: settings it can't read
+            return False
+        return ctf_settings_of(ctf).model_dump(exclude=not_imaging) != made.model_dump(exclude=not_imaging)
+
+    # Images made with a CTF are out of date when the CTF changes, and redone from it.
+    propagate_with_ctf = dict(
+        origin=f"plugin:{manifest.id}", source=lambda d: d.plugin["settings"]["ctf"], cannot=ctf_cannot,
+        changed=ctf_changed, rate=1.0,
+    )
+    propagation.register(propagation.Process(
+        label="HRTEM image", redo=redo_with_ctf(remake_image), applies=made_with_ctf(f"{HRTEM_KIND}-image"),
+        **propagate_with_ctf,
+    ))
 
     @router.get("/projects/{file_id}/ctfs")
     def get_ctfs(file_id: str) -> list[dict]:
@@ -664,8 +889,9 @@ def register(ctx: PluginContext) -> None:
     @router.post("/potentials/{dataset_id}/hrtem")
     def post_hrtem(dataset_id: str, body: HrtemSettings) -> dict:
         """Run a plane wave through the potential, as a job. Its result is a
-        run under the potential holding the exit wave and, with a CTF, the
-        image it forms."""
+        run under the potential holding the exit wave (with ``thickness_step``,
+        the exit wave after every that many slices, as stacks through
+        thickness) and, with a CTF, the image it forms."""
         source = potential_object(dataset_id)
         model = item(source.plugin["settings"]["model"], ITEM_MODEL)
         entry = ctx.session.file_of(source)
@@ -679,22 +905,30 @@ def register(ctx: PluginContext) -> None:
         energy_kv = ctf_settings_of(ctf).energy_kv if ctf else body.energy_kv
         if ctf:
             check_ctf_for(ctf, energy_kv, potential_settings["sampling"])
-        # The exit wave of every frozen phonon configuration is kept (complex).
+        slices = source.plugin["settings"]["slices"]
+        exit_planes = []
+        if body.thickness_step:
+            exit_planes = exit_planes_of(slices, body.thickness_step)
+            if len(exit_planes) < 2:
+                raise HTTPException(422, f"Every: 1 to {slices // 2} slices")
+        # The exit wave of every frozen phonon configuration (and plane) is kept (complex).
         nx, ny = source.plugin["settings"]["gpts"]
-        wave_bytes = 2 * stack_bytes(nx, ny, 1) * (configs or 1)
+        planes = max(len(exit_planes), 1)
+        wave_bytes = 2 * stack_bytes(nx, ny, planes) * (configs or 1)
         if wave_bytes > MAX_STACK_BYTES:
-            shape = f"{nx} × {ny}" + (f" × {configs} configs" if configs else "")
+            shape = f"{nx} × {ny}" + (f" × {planes} planes" if exit_planes else "") + (f" × {configs} configs" if configs else "")
             raise HTTPException(422, f"{shape} is {wave_bytes / 1024**3:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB")
 
         if not run_under_way():
             clear_unfinished(entry.path)
         run_id, folder = new_run(entry.path)
-        wanted = {"energy_kv": energy_kv, "potential": potential_settings}
+        wanted = {"energy_kv": energy_kv, "potential": potential_settings, "thickness_step": body.thickness_step}
         request = {
             **potential_settings,
             "model": str(item_file(model)),
             "folder": str(folder),
             "energy": energy_kv * 1e3,
+            "exit_planes": exit_planes,
             "workers": max(1, (os.cpu_count() or 2) - 2),
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
@@ -705,28 +939,36 @@ def register(ctx: PluginContext) -> None:
             if current is None:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise ValueError("The potential was deleted during the run")
+            # The thickness range (none without), the planes the run's images and stacks run along.
+            axes = thickness_axis(result["thicknesses"])
             settings = {
                 **wanted,
                 "result": HRTEM_KIND,
                 "model": model.id,
                 "potential_id": source.id,
                 "run": f"runs/{run_id}",
-                # exit_wave.npy is [x, y], or [config, x, y] with frozen phonons.
+                # exit_wave.npy is [x, y], or [config, x, y] with frozen phonons; exit_waves.npy has a plane axis before x.
                 "gpts": result["shape"][-2:],
                 "configs": result.get("configs", 0),
                 "sampling_xy": result["sampling"],
                 "slices": result["slices"],
+                "sweep": axes,
                 "exit_intensity": result["exit_intensity"],
                 "abtem": result["abtem"],
             }
+            wave_name = "exit_waves.npy" if axes else "exit_wave.npy"
             final = finish_run(folder, run_id, wanted, {
                 "mode": HRTEM_KIND,
                 "model": model.plugin["settings"]["file"],
-                "outputs": {"exit_wave": "exit_wave.npy"},
-                "axes": {"order": (["config"] if settings["configs"] else []) + ["x", "y"], "sampling": result["sampling"], "units": "Å"},
+                "outputs": {"exit_waves" if axes else "exit_wave": wave_name},
+                "axes": {
+                    "order": (["config"] if settings["configs"] else []) + (["plane"] if axes else []) + ["x", "y"],
+                    "sampling": result["sampling"], "units": "Å",
+                    **({"thicknesses": axes[0]["values"]} if axes else {}),
+                },
                 **{k: settings[k] for k in ("gpts", "configs", "slices", "exit_intensity", "abtem")},
             })
-            wave = np.load(final / "exit_wave.npy", mmap_mode="r")
+            wave = np.load(final / wave_name, mmap_mode="r")
             run = ctx.add_item(entry, ITEM_RUN, "HRTEM", title, settings, f"{energy_kv:g} kV", parent=current)
             sampling = result["sampling"]
             # With frozen phonons, the amplitude and phase shown are of one wave, the first configuration's.
@@ -740,9 +982,10 @@ def register(ctx: PluginContext) -> None:
             try:
                 # Each is added directly under the run, so the last added is listed first.
                 for name, data, quantity, output, label in outputs:
+                    signal = set_sweep_axis(to_stack(data, sampling, 1.0, name, quantity), axes) if axes else to_signal(data, sampling, name, quantity)
                     made = ctx.add_dataset(
-                        run, to_signal(data, sampling, name, quantity), name,
-                        {"result": f"{HRTEM_KIND}-{output}", "run": run.id}, label=label,
+                        run, signal, name, {"result": f"{HRTEM_KIND}-{output}", "run": run.id}, label=label,
+                        stack=sweep_stack(axes) if axes else None, hidden_processes=HIDDEN_PROCESSES if axes else None,
                     )
                 current_ctf = ctx.session.datasets.get(ctf.id) if ctf else None
                 if current_ctf is not None:
@@ -784,6 +1027,6 @@ def register(ctx: PluginContext) -> None:
             raise HTTPException(422, str(e))
         return {"file": entry.summary(ctx.session), "dataset_id": made.id}
 
-    from .stem import register as register_stem; register_stem(ctx, router, service, potential_object, item, item_file, run_under_way)  # noqa: E702
-    register_series(ctx, router, locals())  # thickness and defocus series (series.py)
+    from .stem import register as register_stem  # noqa: E402
+    register_stem(ctx, router, service, potential_object, item, item_file, run_under_way, ctf_object, ctf_settings_of)
     ctx.add_router(router)

@@ -126,20 +126,57 @@ export type DatasetItem =
 // Images Velox makes from the segments (in this order).
 const VELOX_DPC = ["A-C", "B-D", "DPC", "iDPC"];
 
+/** How a segment image was made, as the backend's ``made_alike``: origin
+ * and a plugin's post-processing (without its noise seed). One level's
+ * segment images with the same key are one set. */
+function madeAlike(d: DatasetSummary): string {
+  return JSON.stringify([d.origin, postOf(d)]);
+}
+
+/** A plugin's post-processing of an image (without its noise seed), null if none. */
+function postOf(d: DatasetSummary): unknown[] | null {
+  const post = (d.plugin?.settings as { post?: Record<string, unknown> } | undefined)?.post;
+  return post ? Object.keys(post).filter((k) => k !== "seed").sort().map((k) => [k, post[k]]) : null;
+}
+
+/** The type group a dataset is listed in: its badge, and for a segment image
+ * post-processed, a group of its own per processing (each new set listed
+ * apart from the run's own segment images). */
+/** Plugin dataset labels (badges) listed as objects of their own, like tree
+ * items (``host.addObjectLabel``: e.g. an abTEM Potential). */
+export const objectLabels = new Set<string>();
+
+function typeKey(d: DatasetSummary): string {
+  // A plugin's tree item (a structure, model, simulation run) is an object of
+  // its own: listed with its badge, never folded into a type group.
+  if (d.plugin?.item || (d.plugin?.label && objectLabels.has(d.plugin.label))) return `item\n${d.id}`;
+  const label = kindLabel(d);
+  const post = d.detector?.segments.length ? postOf(d) : null;
+  return post ? `${label}\n${JSON.stringify(post)}` : label;
+}
+
 /** The datasets of one level acquired with a segmented detector, per kind
- * (images, stacks), none unless two segment images: the HAADF (shown first,
- * on its own) and the linked set, the segment images by name then the images
- * Velox made from them. */
+ * (images, stacks) and per way they were made (``madeAlike``: the
+ * simulation's, each post-processing), none unless two segment images: the
+ * HAADF (shown first, on its own; files only) and the linked set, the
+ * segment images by name then the images Velox made from them. */
 function dpcSets(ds: DatasetSummary[]): { haadf: DatasetSummary[]; set: DatasetSummary[] }[] {
   const out: { haadf: DatasetSummary[]; set: DatasetSummary[] }[] = [];
+  const byName = (a: DatasetSummary, b: DatasetSummary) => a.title.localeCompare(b.title);
   for (const kind of ["image", "stack"]) {
-    const raw = ds.filter((d) => d.kind === kind && d.origin === "file");
-    const segments = raw.filter((d) => d.detector?.segments.length);
-    if (segments.length < 2) continue;
-    const byName = (a: DatasetSummary, b: DatasetSummary) => a.title.localeCompare(b.title);
-    const haadf = raw.filter((d) => !d.detector?.segments.length && /HAADF/i.test(d.title)).sort(byName);
-    const velox = VELOX_DPC.flatMap((t) => raw.filter((d) => d.title === t && !d.detector?.segments.length));
-    out.push({ haadf, set: [...segments.sort(byName), ...velox] });
+    const sets = new Map<string, DatasetSummary[]>();
+    for (const d of ds) {
+      if (d.kind !== kind || !d.detector?.segments.length) continue;
+      const key = madeAlike(d);
+      sets.set(key, [...(sets.get(key) ?? []), d]);
+    }
+    for (const segments of sets.values()) {
+      if (segments.length < 2) continue;
+      const raw = segments[0].origin === "file" ? ds.filter((d) => d.kind === kind && d.origin === "file") : [];
+      const haadf = raw.filter((d) => !d.detector?.segments.length && /HAADF/i.test(d.title)).sort(byName);
+      const velox = VELOX_DPC.flatMap((t) => raw.filter((d) => d.title === t && !d.detector?.segments.length));
+      out.push({ haadf, set: [...segments.sort(byName), ...velox] });
+    }
   }
   return out;
 }
@@ -333,11 +370,11 @@ export function layoutTree(f: FileSummary, colourOf: Map<string, number>): FileT
       ...first.map((d): DatasetItem => ({ type: "dataset", d })),
       ...layoutFile(ds.filter((d) => !inSet.has(d.id)), colourOf),
     ];
-    const byLabel = new Map<string, DatasetSummary[]>();
+    const byType = new Map<string, DatasetSummary[]>();
     for (const it of items) {
       if (it.type !== "dataset") continue;
-      const label = kindLabel(it.d);
-      byLabel.set(label, [...(byLabel.get(label) ?? []), it.d]);
+      const t = typeKey(it.d);
+      byType.set(t, [...(byType.get(t) ?? []), it.d]);
     }
     const out: RowItem[] = [];
     const placed = new Set<string>();
@@ -346,14 +383,14 @@ export function layoutTree(f: FileSummary, colourOf: Map<string, number>): FileT
         out.push(it);
         continue;
       }
-      const label = kindLabel(it.d);
-      const same = byLabel.get(label)!;
+      const t = typeKey(it.d);
+      const same = byType.get(t)!;
       if (same.length < 2) out.push(it);
-      else if (!placed.has(label)) {
-        placed.add(label);
+      else if (!placed.has(t)) {
+        placed.add(t);
         // The top level keeps the key its folding was saved under.
-        const key = typeGroupKey(f.path, parent === null ? label : `${parent}\n${label}`);
-        out.push({ type: "types", key, label, ds: same });
+        const key = typeGroupKey(f.path, parent === null ? t : `${parent}\n${t}`);
+        out.push({ type: "types", key, label: kindLabel(it.d), ds: same });
       }
     }
     return out;

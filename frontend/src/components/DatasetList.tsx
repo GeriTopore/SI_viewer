@@ -255,6 +255,7 @@ export function DatasetList() {
             {propagateButton(d)}
             {isColourMap(d) && <ColourDot d={d} />}
             <LinkGlyph d={d} files={files} colour={colourOf.get(d.id)} dpc={tree.dpcLinked.get(d.id)} />
+            <StackGlyph d={d} />
             {titleOf(d)}
           </span>
           <span className="dataset-shape">{shapeLabel(d)}</span>
@@ -273,6 +274,7 @@ export function DatasetList() {
           <span className="dataset-title">
             {isColourMap(d) && <ColourDot d={d} />}
             <LinkGlyph d={d} files={files} colour={colourOf.get(d.id)} dpc={tree.dpcLinked.get(d.id)} />
+            <StackGlyph d={d} />
             {titleOf(d)}
           </span>
           <span className="dataset-shape">{shapeLabel(d)}</span>
@@ -497,6 +499,20 @@ function eelsItems(d: DatasetSummary, partners: EelsPartner[] | null, files: Fil
 
 /** Chain mark on a spectrum image that is linked with others, or on one of
  * a segmented detector's images (``dpc``: the images it is linked with). */
+/** A small pile of frames next to a stack's title. */
+function StackGlyph({ d }: { d: DatasetSummary }) {
+  if (d.kind !== "stack") return null;
+  const text = `Stack of ${d.navigation_shape[0] ?? 1} frames`;
+  return (
+    <span className="link-glyph" title={text} aria-label={text}>
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round">
+        <rect x="1" y="5" width="6" height="6" />
+        <path d="M3 5V3h6v6H7M5 3V1h6v6H9" />
+      </svg>
+    </span>
+  );
+}
+
 function LinkGlyph({
   d, files, colour, dpc,
 }: { d: DatasetSummary; files: FileSummary[]; colour?: number; dpc?: string[] }) {

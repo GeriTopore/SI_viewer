@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -112,6 +113,27 @@ def _write_signal(f, signal, name: str) -> str:
     d["package_info"] = get_object_package_info(signal)
     HyperspyWriter(f, d, group, compression="gzip", shuffle=True, show_progressbar=False).write()
     return name
+
+
+def _backed(session, ds) -> bool:
+    """Whether ``ds`` is still the data of its backing file (a plugin's
+    result in its project's folder; ``Dataset.backing``), so a saved analysis
+    links to that file instead of storing the data."""
+    b = ds.backing
+    if not b or b.get("revision") != ds.revision or b.get("data_rev") != ds.data_rev:
+        return False
+    entry = session.files.get(ds.file_id)
+    return entry is not None and (Path(entry.path) / b["file"]).is_file()
+
+
+def _read_backing(folder: Path, file: str):
+    """The signal of a backing file (relative to ``folder``), loaded lazily."""
+    import hyperspy.api as hs
+
+    path = Path(folder) / file
+    if not path.is_file():
+        raise ProjectError(f"{file} is missing from {folder}")
+    return hs.load(path, lazy=True)
 
 
 def _read_signal(path: Path, name: str):
@@ -286,7 +308,10 @@ def save_project(
                 crop_series = ds.insitu is not None and ds.insitu.crop is not None
                 if crop_series:
                     rec["insitu_crop"] = [list(c) for c in ds.insitu.crop]
-                if (ds.origin != "file" and not crop_series) or ds_id in store_raw:
+                backed = _backed(session, ds)
+                if backed:
+                    rec["backing"] = ds.backing["file"]
+                if ((ds.origin != "file" and not crop_series) or ds_id in store_raw) and not backed:
                     ds.materialise()
                     label = f"{ds.title} [{ds.id}]"
                     if ds.quantities:  # fitted maps: each quantity
@@ -343,9 +368,15 @@ def _extract(path: Path, fe: dict) -> Path:
 
     import h5py
 
-    fp = fe.get("fingerprint") or {}
-    folder = Path(tempfile.gettempdir()) / "si-viewer-embedded" / (fp.get("sha1") or fe["id"])
-    target = folder / Path(fe["path"]).name
+    # The project may come from anyone: only a hash or a plain id names the
+    # folder, and only a plain file name the file, so nothing lands outside it.
+    sha1 = (fe.get("fingerprint") or {}).get("sha1")
+    key = sha1 if isinstance(sha1, str) and re.fullmatch(r"[0-9a-f]{40}", sha1) else re.sub(r"[^\w-]", "", str(fe["id"]))
+    name = Path(str(fe["path"])).name
+    if not key or name in ("", ".", ".."):
+        raise ProjectError(f"The embedded copy of {name or 'a file'} can't be extracted")
+    folder = Path(tempfile.gettempdir()) / "si-viewer-embedded" / key
+    target = folder / name
     with h5py.File(path, "r") as f:
         src = f[GROUP]["raw"][fe["id"]]
         size = src.shape[0]
@@ -633,7 +664,13 @@ def open_project(
             stored = rec["stored"]
             quantities = {}
             aligned = None
-            if "data" in stored:
+            if rec.get("backing") and not stored:
+                try:
+                    signal = _read_backing(session.files[fe["id"]].path, rec["backing"])
+                except (ProjectError, OSError, KeyError) as e:
+                    warnings.append(f"{rec['title']}: {e}")
+                    continue
+            elif "data" in stored:
                 signal = _read_signal(path, stored["data"])
                 if "aligned" in stored:
                     aligned = _read_signal(path, stored["aligned"])
@@ -645,6 +682,9 @@ def open_project(
                 if k not in ("id", "file_id") and k in rec:  # fields added since keep their defaults
                     setattr(ds, k, rec[k])
             ds.quantities = quantities
+            if rec.get("backing") and not stored:
+                _restore_axes(ds, rec.get("axes"))
+                ds.backing = {"file": rec["backing"], "revision": ds.revision, "data_rev": ds.data_rev}
             if aligned is not None:
                 ds.original_signal, ds.aligned_signal = signal, aligned
                 if rec.get("showing_aligned"):

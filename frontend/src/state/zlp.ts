@@ -1,13 +1,11 @@
 import { create } from "zustand";
-import { api, type DatasetSummary, type JobSummary, type ZlpOptions } from "../api/client";
+import { api, followJob, type DatasetSummary, type JobSummary, type ZlpOptions } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 import { energyRange, snapEnergy, useBackground, validateWindows } from "./background";
 import { snapThreshold, useThickness } from "./thickness";
 
 export { canEstimateThickness as canAlignZlp, lowLossOf } from "./thickness";
-
-const ACTIVE = new Set(["queued", "running"]);
 
 export const DEFAULTS: ZlpOptions = { subpixel: true, crop: true };
 
@@ -96,18 +94,8 @@ export const useZlp = create<ZlpStore>((set, get) => {
       const options = get().byId[ll.id] ?? DEFAULTS;
       setStartError(ll.id, null);
       try {
-        let job = await api.alignZeroLoss(ll.id, options, inPlace);
-        setJob(ll.id, job);
-        // Polled here, not in the Process tab, so it finishes if the tab is closed.
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            setJob(ll.id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        // Followed here, not in the Process tab, so it finishes if the tab is closed.
+        const job = await followJob(await api.alignZeroLoss(ll.id, options, inPlace), (j) => setJob(ll.id, j));
         if (job.status === "done" && job.result) {
           // The low loss's file and the files of its core losses, with what was made from them.
           const { replaceFile } = useDatasets.getState();

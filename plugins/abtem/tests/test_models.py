@@ -9,7 +9,7 @@ import si_viewer_abtem.plugin as abtem
 from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import Session
-from si_viewer_abtem.models import build_model, orient, preview, read_model
+from si_viewer_abtem.models import build_model, orient, periods, preview, read_model
 from si_viewer_abtem.structures import StructureError
 
 from test_projects import MIXED, STO
@@ -147,6 +147,24 @@ def test_mixed_sites_are_filled_exactly_and_reproducibly(tmp_path):
     symbols = one.get_chemical_symbols()
     assert symbols.count("Sr") == symbols.count("Ba") == 32 and symbols.count("Ti") == 64
     assert symbols == two.get_chemical_symbols() and symbols != other.get_chemical_symbols()
+
+
+def test_periods_are_the_smallest_repeats(tmp_path, sto):
+    import ase.build
+    import ase.io
+
+    # Primitive cubic SrTiO3: the orthogonal cell is the smallest repeat.
+    assert periods(build_model(sto, [0, 0, 1], [3, 2, 2])[0]) == [3, 2]
+    assert periods(build_model(sto, [1, 1, 0], [2, 1, 2])[0]) == [2, 1]
+    # Diamond Si along [110]: the face centring halves the cell along [-110].
+    si = tmp_path / "Si.cif"
+    ase.io.write(si, ase.build.bulk("Si", "diamond", a=5.431, cubic=True))
+    model, _ = build_model(si, [1, 1, 0], [2, 2, 1])
+    assert periods(model) == [4, 2]
+    # Randomly filled sites don't repeat.
+    mixed = tmp_path / "mixed.cif"
+    mixed.write_text(MIXED)
+    assert periods(build_model(mixed, [0, 0, 1], [4, 4, 1], seed=3)[0]) == [1, 1]
 
 
 def test_vacancies_are_removed(tmp_path):

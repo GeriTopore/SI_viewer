@@ -23,6 +23,14 @@ const isBottomTab = (t: string | undefined): t is BottomTab =>
   t === "templates" || t === "symmetry" || t === "sites" || t === "structure" || t === "match" || t === "ipf-key" || t === "phase-key" ||
   (!!t && t.startsWith("eels:") && t.length > 5) || (!!t && t.startsWith("plugin:") && t.length > 7);
 export const eelsTab = (datasetId: string): BottomTab => `eels:${datasetId}`;
+/** Panels of a grid put together in one cell (a swipe, or before/after
+ * slider): ``keys`` left to right, each shown between the dividers around it;
+ * ``cuts`` are the dividers' positions, fractions of the cell's width. */
+export interface Swipe {
+  keys: string[];
+  cuts: number[];
+}
+
 /** Two tabs of the bottom pane shown side by side (left, right) or stacked (top, bottom). */
 export type BottomSplit = [BottomTab, BottomTab];
 /** A process split off in the Process tab (see ``processSplit``). */
@@ -136,6 +144,10 @@ interface UiState {
    * only). Without one, a view's grid is automatic. */
   gridLayouts: Record<string, string[][]>;
   setGridLayout: (view: string, rows: string[][] | null) => void;
+  /** Swipes of grid views, per view: panels put together in one cell, side
+   * by side across it with draggable dividers (see ViewerGrid). */
+  gridSwipes: Record<string, Swipe[]>;
+  setGridSwipes: (view: string, swipes: Swipe[] | null) => void;
   toggleNode: (id: string) => void;
   /** Tab shown in the right-hand column. */
   rightTab: RightTab;
@@ -297,6 +309,14 @@ export const useUi = create<UiState>((set, get) => ({
       if (rows) gridLayouts[view] = rows;
       else delete gridLayouts[view];
       return { gridLayouts };
+    }),
+  gridSwipes: {},
+  setGridSwipes: (view, swipes) =>
+    set((s) => {
+      const gridSwipes = { ...s.gridSwipes };
+      if (swipes?.length) gridSwipes[view] = swipes;
+      else delete gridSwipes[view];
+      return { gridSwipes };
     }),
   foldedNodes: {},
   toggleNode: (id) =>

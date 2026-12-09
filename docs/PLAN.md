@@ -1373,6 +1373,24 @@ layout* goes back to the automatic grid, whose short last row keeps the
 column width. *Save PNG* lays the figure out in the same rows (a shorter row
 centred). `components/ViewerGrid.tsx`, `figureLayout` in `viewer/snapshot.ts`.
 
+**Swipe** (a before/after or image comparison slider): a panel dropped onto
+the middle of another (an outline over it shows) joins it in one cell, the
+target on the left. The images are stacked at one pan and zoom, each shown
+between the dividers around it; dragging a divider shows more of one image
+and less of its neighbour. A divider is fixed in the images (at a column of
+them): panning and zooming move it with them, so each band keeps the same
+part of the images; one panned out of the cell isn't drawn. Dropping a third panel (or another swipe) adds
+another divider (evenly spread again). Only images of one pixel size swipe
+(a notice otherwise). Each band is its image: clicking it edits that image,
+its label sits at the band's left; the scale bar is the rightmost image's.
+Right-click the swipe: *Split* (back to a panel each, where the swipe was if
+the grid was arranged by hand, else the automatic grid); its images' own
+right-click menus (regions) aren't offered there. Kept per view
+(`gridSwipes` in the ui store: keys left to right and the dividers as
+fractions of the images' width) and saved with an analysis; *Reset layout* splits
+them too; *Save PNG* puts a swipe's images side by side. `SwipeCell` in
+`components/ViewerGrid.tsx`.
+
 ### 4.18 One workspace per loaded dataset (M16, done)
 
 Each top-level entry of the dataset pane (a file, an experiment, or the files
@@ -2681,7 +2699,18 @@ the new data on request, with its pixel settings following the new grid.
   `register(Process("abtem-run", "HRTEM run", redo, params=…))`;
   `redo(session, dataset, values)` remakes the dataset in place
   (`replace_signal`) from `session.datasets[dataset.made_from["id"]]`, raising
-  `ValueError` (a message) when it can't.
+  `ValueError` (a message) when it can't. `Process.changed(dataset, source)`
+  marks it out of date when the source changed without a new revision
+  (settings of a source redrawn in place).
+- **abTEM (built, `abtem-plugin`):** HRTEM images (single, or stacks over a
+  swept CTF and the run's thickness range) made with a CTF have that CTF as
+  their source. Editing the CTF redraws it in
+  place (its view is kept), and they are out of date while their
+  `ctf_settings` differ from its settings; the redo applies the CTF as it
+  is now to the run's exit wave and saves the project. A CTF for another
+  energy, or an aperture beyond the sampling, is listed with why. Opening an analysis records each dataset's source as it is now known
+  (`settle_opened`), so images saved with their run as the source follow
+  their CTF.
 - **Current vs new** (`Process.params`): the settings in the source's pixels
   as `Param`s (kind `length`, `x`, `y`, `area`, `intensity`, or `check`: no
   rule; `space` signal or navigation; integer, odd, minimum). The rebin
@@ -2725,6 +2754,29 @@ the new data on request, with its pixel settings following the new grid.
 - **Next:** images and stacks (drift correction, masks), the atomic-column
   processes (picks, cells, neighbourhoods), centring results (beam shifts,
   origin map), DPC, digital dark fields; time binning of in-situ series.
+
+### 4.26d DPC / iDPC from any segmented detector (built, `abtem-plugin`)
+
+One DPC / iDPC process for experiment and simulation. It reads only the
+standard detector record on each image:
+
+- `Acquisition_instrument.TEM.Detector.segments` (which segments were summed;
+  quadrant = segment % 4) picks the A–D inputs.
+- `Detector.rotation` (°) and `Detector.mirror` give the recorded
+  orientation. Without them, a Velox file's
+  `CustomProperties.DetectorRotation` is used, not mirrored.
+- `GET /datasets/{id}/dpc` returns `recorded: {theta, mirror}`. The process
+  starts from it, and *Recorded* sets both. *Auto* (least curl) is unchanged.
+- The abTEM plugin writes this record on the images of a 4-segment run (see
+  `ABTEM_PLUGIN_PLAN.md`), so simulated quadrants go through the same code
+  as Velox ones.
+- DPC and iDPC go under the inputs' common parent (a simulation's run);
+  named "DPC · <processing>" when the inputs share a title tail after " · ".
+- Segment sets (`session.made_alike`, `datasets.ts: madeAlike`): one level's
+  segment images made alike (origin, a plugin's post-processing without the
+  seed) are linked in the Datasets pane, and the DPC choice prefers the
+  clicked image's set. Post-processed abTEM images keep the detector record.
+- Test: `test_recorded_orientation_from_the_detector_record`.
 
 ### 4.27 Ideas from ptycho-quant-analysis (not planned yet)
 

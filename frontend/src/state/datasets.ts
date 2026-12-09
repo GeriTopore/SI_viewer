@@ -299,7 +299,9 @@ const parentIn = (d: DatasetSummary, ids: Set<string>) => {
 
 /** A new spectrum image under ``d``, cropped (see ``api.cropDataset``): it is
  * selected, or why not is told. */
-export async function cropDataset(d: DatasetSummary, crop: { region?: object; lo?: number; hi?: number }) {
+export async function cropDataset(
+  d: DatasetSummary, crop: { region?: object; lo?: number; hi?: number; frames?: [number, number] },
+) {
   try {
     const r = await api.cropDataset(d.id, crop);
     useDatasets.getState().replaceFile(r.file);
@@ -827,6 +829,7 @@ export function initialColormap(d: DatasetSummary): string {
   if (d.plugin?.colormap) return d.plugin.colormap;
   if (isWindowMap(d)) return useDisplay.getState().ensureWindowColour(d.id);
   if (d.dpc?.output === "colour") return "hsv"; // a direction: a circular map
+  if (d.ptycho) return "inferno";
   // A phase map: each phase index in its phase's colour.
   if (d.orientation?.output === "phase" && d.orientation.phases?.length) return `stops:${d.orientation.phases.map((p) => p.colour).join(",")}`;
   // Atomic-resolution maps: a phase is circular; strains and rotations diverge from 0.

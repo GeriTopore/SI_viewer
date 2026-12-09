@@ -8,6 +8,7 @@ import { isTyping, useShortcuts } from "../keyboard";
 import { safeFileName } from "../download";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
+import { overlaySnapshot } from "../viewer/overlaySnapshot";
 import { ViewerLoupe, lastPointer, overFft, useLoupeLink } from "./Loupe";
 import { useUi } from "../state/ui";
 import { allDatasets, isFractionMap, useDatasets } from "../state/datasets";
@@ -466,7 +467,8 @@ export function ImageView({
   }, [publishes]);
 
   // The export dialog, opened on the layers shown at that moment.
-  const [exporting, setExporting] = useState<{ panels: SnapshotPanel[]; name: string } | null>(null);
+  const [exporting, setExporting] = useState<{ panels: SnapshotPanel[]; name: string; overlay: string | null } | null>(null);
+  const overlayRef = useRef<SVGSVGElement>(null);
   const saveImage = () => {
     const shown = layers.filter((l) => l.visible && l.frame && l.display);
     if (!shown.length) return;
@@ -488,6 +490,8 @@ export function ImageView({
     };
     setExporting({
       name: `${safeFileName(shown.map((l) => l.label).join("+"))}.png`,
+      // The overlays as they are now, for "Overlays" in the dialog.
+      overlay: overlayRef.current && view ? overlaySnapshot(overlayRef.current, view, size, fullWidth, fullHeight) : null,
       panels: [{
         layers: shown.map((l) => ({ key: l.key, frame: l.frame!, display: l.display!, opacity: l.opacity, fraction: fraction(l.datasetId) })),
         width: fullWidth,
@@ -553,7 +557,7 @@ export function ImageView({
           return <ViewerLoupe layers={layers} x={linked.x} y={linked.y} zoom={view.zoom} cx={cx} cy={cy} overlay={renderOverlay} />;
         })()}
         {renderOverlay && transform && (
-          <svg className="image-overlay-svg" width={size.w} height={size.h}>
+          <svg className="image-overlay-svg" width={size.w} height={size.h} ref={overlayRef}>
             {renderOverlay(transform)}
           </svg>
         )}
@@ -649,6 +653,7 @@ export function ImageView({
           cols={1}
           grid={false}
           name={exporting.name}
+          overlay={exporting.overlay}
           scaleBar={scaleBar}
           onClose={() => setExporting(null)}
         />

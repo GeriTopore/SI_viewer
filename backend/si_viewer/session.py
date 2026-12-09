@@ -66,6 +66,16 @@ def _is_element_map(signal, kind: DatasetKind) -> bool:
     return signal.metadata.General.get_item("title", "") in elements.keys()
 
 
+def is_ptycho(signal, kind: DatasetKind) -> bool:
+    """A stack of slices through the sample thickness (e.g. a multislice
+    ptychography reconstruction): an ImageJ z-stack, whose stack axis the
+    reader names "depth"."""
+    if kind is not DatasetKind.STACK:
+        return False
+    (axis,) = signal.axes_manager.navigation_axes
+    return axis.name == "depth"
+
+
 # Spectrum images up to this size are loaded into RAM when their file opens
 # (raw maps are computed from them straight away); larger ones stay lazy.
 SI_IN_MEMORY_LIMIT = 4 << 30
@@ -255,6 +265,8 @@ class Dataset:
     # The survey image of a spectrum imaging run: {"regions": the rectangles
     # GMS drew on it (see io/dm_experiment.py)}.
     survey: dict | None = None
+    # Slices through the sample thickness (see ``is_ptycho``): shown with a 3D view.
+    ptycho: bool = False
     # DPC images ("dpc"): how they were made: {"inputs": {"A": id, ...},
     # "normalise", "theta" (degrees), "mirror", "output": "x" |
     # "y" | "idpc"}.
@@ -543,6 +555,7 @@ class Dataset:
             },
             "derived_from": self.derived_from,
             "survey": self.survey,
+            "ptycho": self.ptycho,
             "dpc": self.dpc,
             "pca": self.pca,
             "curve_model": self.curve_model,
@@ -904,6 +917,7 @@ class Session:
                     insitu=series,
                     survey={"regions": survey_regions(signal)}
                     if kind is DatasetKind.IMAGE and is_survey(signal) else None,
+                    ptycho=is_ptycho(signal, kind),
                 )
             )
         for d in datasets:
@@ -1542,15 +1556,18 @@ class Session:
         """A new dataset under ``src`` holding a copy of its loaded data (or
         ``signal``), as the starting point of an operation run as a new dataset
         (``origin``). It keeps ``src``'s calibration, technique, EELS role and
-        filters; it is not linked to anything."""
+        filters, and stays a Ptycho object while it is still a stack; it is
+        not linked to anything."""
         import copy
 
         if signal is None:
             src.materialise()
             signal = src.loaded_signal.deepcopy()
         signal.metadata.General.title = title
+        kind = classify(signal)
         ds = Dataset(
-            id=_new_id(), file_id=src.file_id, signal=signal, kind=classify(signal), origin=origin,
+            id=_new_id(), file_id=src.file_id, signal=signal, kind=kind, origin=origin,
+            ptycho=src.ptycho and kind is DatasetKind.STACK,
             parent_id=src.id, technique_source=src.technique_source, eels_role=src.eels_role,
             eels_role_source=src.eels_role_source, filters=copy.deepcopy(src.filters),
             map_options=copy.deepcopy(src.map_options), rebinned=list(src.rebinned),
@@ -3497,18 +3514,27 @@ class Session:
 
     # ---------- cropping ----------
 
-    def crop(self, ds: Dataset, region=None, lo: float | None = None, hi: float | None = None) -> Dataset:
+    def crop(
+        self, ds: Dataset, region=None, lo: float | None = None, hi: float | None = None,
+        frames: tuple[int, int] | None = None,
+    ) -> Dataset:
         """A new spectrum image under ``ds``: its pixels in the rectangle
         ``region`` (a ``processing.regions.Region``; the pixels whose centres
         are inside, as for its spectrum) and/or its channels in the energy
-        window lo–hi (HyperSpy's ``inav`` / ``isig``). Returns it."""
+        window lo–hi (HyperSpy's ``inav`` / ``isig``). A stack: its pixels in
+        ``region`` and/or its ``frames`` (first, last; 0-based, both kept).
+        Returns it."""
         from .processing.background import EnergyAxis
         from .processing.regions import region_mask
 
-        if region is None and lo is None and hi is None:
+        if frames is not None and (ds.kind is not DatasetKind.STACK or ds.insitu is not None):
+            raise ValueError(f"{ds.title} isn't a stack: it has no frames to crop to")
+        if region is None and lo is None and hi is None and frames is None:
             raise ValueError("Give a region or an energy window to crop to")
         if ds.insitu is not None:
             return self._crop_series(ds, region, lo, hi)
+        if ds.kind is DatasetKind.STACK and frames is not None:
+            return self._crop_frames(ds, region, lo, hi, frames)
         if ds.kind in (DatasetKind.IMAGE, DatasetKind.STACK):
             return self._crop_image(ds, region, lo, hi)
         if ds.kind not in (DatasetKind.SPECTRUM_IMAGE, DatasetKind.SPECTRUM):
@@ -3561,6 +3587,26 @@ class Session:
         signal = ds.signal.isig[cols.start:cols.stop, rows.start:rows.stop].deepcopy()
         title = f"{ds.title} (x {cols.start}–{cols.stop - 1}, y {rows.start}–{rows.stop - 1})"
         return self.copy_as(ds, "cropped", title, signal=signal)
+
+    def _crop_frames(self, ds: Dataset, region, lo, hi, frames: tuple[int, int]) -> Dataset:
+        """A stack's frames ``first``–``last`` (0-based, both kept; as shown,
+        i.e. aligned if it is), also cropped to a rectangle ``region`` if
+        given, as a new dataset under it. The stack axis keeps its calibration
+        (its offset moves to the first frame kept)."""
+        if lo is not None or hi is not None:
+            raise ValueError(f"{ds.title} has no energy axis: crop it to a rectangle or frames")
+        n = ds.signal.axes_manager.navigation_size
+        first, last = sorted(int(f) for f in frames)
+        if first < 0 or last >= n:
+            raise ValueError(f"Frames {first + 1}–{last + 1} aren't all in {ds.title} (1–{n})")
+        signal = ds.signal.inav[first:last + 1]
+        parts = [f"frames {first + 1}–{last + 1}"]
+        if region is not None:
+            h, w = ds.signal.data.shape[-2:]
+            rows, cols = self._crop_box(region, h, w)
+            signal = signal.isig[cols.start:cols.stop, rows.start:rows.stop]
+            parts.append(f"x {cols.start}–{cols.stop - 1}, y {rows.start}–{rows.stop - 1}")
+        return self.copy_as(ds, "cropped", f"{ds.title} ({'; '.join(parts)})", signal=signal.deepcopy())
 
     def _crop_series(self, ds: Dataset, region, lo, hi) -> Dataset:
         """An in-situ series cropped to a rectangle and/or an energy window,

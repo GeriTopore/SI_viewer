@@ -8,7 +8,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from ..processing.frames import NotApplicable, get_frame, get_spectrum, navigator_sources
+from ..processing.frames import NotApplicable, bin2d, get_frame, get_spectrum, navigator_sources
 from ..session import NotAvailable
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -65,6 +65,31 @@ def frame(
     except IndexError as e:
         raise HTTPException(416, str(e))
     return array_response(arr, bin=bin, index=index, projection=projection)
+
+
+@router.get("/{dataset_id}/volume")
+def volume(
+    dataset_id: str, request: Request, max_size: int = 256,
+    x0: int | None = None, y0: int | None = None, x1: int | None = None, y1: int | None = None,
+) -> Response:
+    """A stack's frames as shown (filters applied), cut to [y0:y1, x0:x1] (px;
+    default the whole frame) and binned so neither side is over ``max_size``:
+    (frames, height, width), for a 3D view."""
+    ds = _dataset(request, dataset_id)
+    if ds.kind.value != "stack":
+        raise HTTPException(400, "Only a stack has a volume")
+    height, width = ds.signal.axes_manager.signal_shape[::-1]
+    x0, x1 = max(0, x0 or 0), min(width, width if x1 is None else x1)
+    y0, y1 = max(0, y0 or 0), min(height, height if y1 is None else y1)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        raise HTTPException(422, "The region is too small")
+    bin = max(1, -(-max(x1 - x0, y1 - y0) // max(16, min(max_size, 1024))))
+    n = ds.signal.axes_manager.navigation_size
+    # Whole bins from the region's corner: frames are binned from their own
+    # corner, so a region not on the bin grid is cut first, then binned.
+    frames = (get_frame(ds, index=i)[y0:y1, x0:x1] for i in range(n))
+    arr = np.stack([bin2d(f, bin) for f in frames])
+    return array_response(arr, bin=bin, x0=x0, y0=y0)
 
 
 @router.get("/{dataset_id}/spectrum")

@@ -50,7 +50,33 @@ def load_file(path: str | Path, lazy: bool = True) -> list:
         if "multiple file readers" in str(e):
             raise ValueError(f"{path.name}: this kind of HDF5 file can't be read yet") from None
         raise
-    return [name_4d_axes(s) for s in (result if isinstance(result, list) else [result])]
+    signals = [name_4d_axes(s) for s in (result if isinstance(result, list) else [result])]
+    if suffix in (".tif", ".tiff"):
+        for s in signals:
+            imagej_units(s)
+    return signals
+
+
+# ImageJ's spellings of a length unit, as HyperSpy writes them.
+_IMAGEJ_UNITS = {"micron": "µm", "microns": "µm", "um": "µm", "\\u00B5m": "µm", "A": "Å", "angstrom": "Å"}
+
+
+def imagej_units(signal):
+    """An ImageJ TIFF's length unit (``unit=`` of its description, e.g. "nm")
+    given to the axes the reader left without units: the pixel size and the
+    slice spacing are both in it."""
+    description = signal.original_metadata.get_item("ImageDescription")
+    if not isinstance(description, str) or not description.startswith("ImageJ="):
+        return signal
+    fields = dict(line.split("=", 1) for line in description.splitlines() if "=" in line)
+    unit = fields.get("unit", "").strip()
+    if not unit or unit in ("pixel", "pixels", "inch"):
+        return signal
+    unit = _IMAGEJ_UNITS.get(unit, unit)
+    for axis in signal.axes_manager._axes:
+        if axis.name in ("width", "height", "depth") and str(axis.units) in ("", "<undefined>", "None"):
+            axis.units = unit
+    return signal
 
 
 def name_4d_axes(signal):

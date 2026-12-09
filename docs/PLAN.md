@@ -415,6 +415,11 @@ viewer's active layer.
   - **Save PNG** under the image saves the whole image as shown (layers,
     colours, contrast) at full resolution with a scale bar. Small scans are
     enlarged by a whole factor to about 1024 px.
+  - Overlays → Show (single image; remembered, off at first): the marks
+    drawn over the image (regions with their labels, lines, columns, a 3D
+    view's slab, …) saved with it as shown, sized as on screen relative to
+    the image (`viewer/overlaySnapshot.ts`: the on-screen overlay SVG with
+    its styles inlined, mapped to image pixels).
   - A single image can carry axes and, if drawn with a colour map (e.g.
     strain), a colour bar (2026-11-28; `snapshot.ts: decorate`):
     - Colour bar: beside the right, left, top or bottom edge, as long as
@@ -2771,6 +2776,114 @@ MgCr₂O₄ and Pb₂MgWO₆ ptychography phase stacks; `util/peaks.py`,
      intensity);
    - readers for ptychography reconstructions (fold_slice `.mat`, phaser
      `.h5`: complex objects → phase and amplitude stacks).
+
+### 4.27b Ptycho objects and the 3D view (built, `ui-features`)
+
+Multislice ptychography reconstructions come as ImageJ TIFF z-stacks: slices
+through the sample thickness (`examples/ptycho/tSTO_raw_rolled.tif`: 30 ×
+575 × 575, 0.83 nm between slices, 0.0195 nm pixels).
+
+- **Detection** (`session.is_ptycho`): a stack whose stack axis the reader
+  names "depth" (ImageJ's Z) is a Ptycho object: `Dataset.ptycho`, saved with
+  the analysis, badge "Ptycho". ImageJ time series (T) stay plain stacks.
+  Datasets made from one by `copy_as` (crop to a region, rebin as a copy,
+  PCA denoise, aligned frames) are Ptycho too while they are still stacks.
+- **Units** (`io.imagej_units`): the ImageJ description's `unit=` (e.g. nm,
+  "micron" → µm) is given to the width, height and depth axes the reader left
+  without units.
+- **Colormap**: inferno to start (`initialColormap`).
+- **Slices**: the stack view as for any stack (slider, Mean, Sum).
+- **Cropping along the stack** (any stack, Ptycho or not): Crop beside
+  Frame / Mean / Sum turns the frame slider into the in-situ series' range
+  slider: the band of frames kept, a limit at each end dragged on its own
+  (unlike in-situ, not about the knob), and the knob (the frame shown), which
+  stays within them (arrow keys, Home and End too). Right-clicking the image
+  offers "Crop <title> to frames a–b": `POST /api/datasets/{id}/crop` with
+  `frames: [first, last]` (0-based), also with a rectangle `region`; the stack
+  axis keeps its scale, its offset moves to the first frame kept; a Ptycho
+  stays Ptycho.
+- **3D tab** (bottom pane, first tab): the region drawn on the slices (the
+  bounds of the selected region, else the last one shown; followed once still
+  for 350 ms), so a few unit cells show at full resolution; with no region,
+  the whole slices. Zooming the slice view doesn't change it.
+  `GET /api/datasets/{id}/volume?x0&y0&x1&y1` returns the
+  frames as shown (filters applied) cut to that region, binned so no side is
+  over 256 px. `volume3d/scene.ts` ray-marches it in WebGL2 (a float 3D
+  texture, orthographic or perspective camera), in the slice view's contrast, gamma and
+  colormap (live), with the shown slice outlined.
+  - Modes: Volume (default; front-to-back compositing, Opacity), MIP, Mean
+    (the average along the ray: a projection).
+  - Threshold (0–0.95 of the slice view's contrast range; its floor is the
+    slice view's lower limit): below it, transparent. Starts at 0.
+  - Depth: the depth axis scaled ×0.05–1 (multislice depth is far coarser
+    than the pixel). Starts at ×0.05.
+  - The sliders (Threshold, Depth, Slab, at, Angle, Opacity) are in a
+    Settings panel over the view's top right, folded at first and
+    see-through until pointed at (the main viewer's Layers panel's classes);
+    the buttons stay to its left, wrapping when it is open.
+  - Box / Slice: show or hide the box's outline (with the slab's planes) and
+    the blue outline of the slice shown above.
+  - Save PNG: the view as shown, rendered up to 2400 px on its long side
+    ("<title> 3D.png").
+  - Kept per dataset (`state/volume3d.ts`, saved with an analysis as
+    `volume3d.byId`): every setting and the camera where the user left it
+    (kept as a drag or zoom ends; null once Reset or a preset fits the box
+    again) come back when the 3D tab is shown again, after another dataset
+    or tab, or when the analysis is opened.
+  - Ortho / Perspective: parallel rays (default) or rays from the eye
+    (30° field of view; nearer is larger). Switching keeps the view's
+    direction and its size on screen at the target.
+  - Views: xz (along y: x across), yz (along x: y across), xy (down the
+    depth, the image as in the slice view), Slab (along the slab's normal).
+    The depth is vertical, slice 0 at the top. The view opens oblique (no
+    button; Reset returns to it until a view is chosen). Analyses saved with
+    the earlier Side / Beam open as Slab / xy.
+  - Slab: clip between two planes parallel to the depth: a thickness, a
+    position ("at") and an Angle (−90°–90° in 0.1° steps, also with the
+    arrow keys; counter-clockwise from the image's x as the slices show it)
+    about the depth axis, for cross-sections in any direction. The Slab view
+    looks along the slab's normal and turns with it.
+    While set, the slab is drawn on the slices too (its two bounds dashed
+    across the region, a faint band between). `volume3d/slab.ts` holds the
+    geometry shared by the scene and the 2D overlay.
+  - Every slider's value is a box to type in (Enter or leaving it applies;
+    Escape drops it; empty gives the default, or All for the slab). Values
+    are clamped to the slider's range; an angle outside ±90° is the same
+    slab turned by a half turn. Choosing Slab with no slab set sets a
+    0.4 nm slab and Mean: through a whole region ~17 columns
+    overlap on every ray and the view saturates; through ~one row each
+    column is a separate streak along the depth (checked in numpy).
+
+### 4.27c Ideas from tomviz for Ptycho data (not planned yet)
+
+From tomviz (github.com/OpenChemistry/tomviz, docs 3.1: its visualisations,
+volume-rendering options and operators), the parts that fit multislice
+ptychography stacks. Set aside on 2026-12-08; estimates are rough.
+
+1. **Ortho view**: the xy slice with xz and yz cross-sections beside it
+   (as in published multislice figures), through a point clicked (or two
+   lines dragged) on the slice; each cross-section a slab with a thickness
+   and Mean or Max (tomviz: Slice with Direction, Slice Thickness,
+   Aggregation, Link Slices). ~3–4 h.
+2. **Shading in Volume mode**: gradient-based lighting in the ray-marcher, a
+   Flat / Shaded toggle and a strength (tomviz: lighting presets, ambient,
+   diffuse, specular). Columns read as solid rods. ~1–2 h.
+3. **Opacity presets**: Gaussian (a band of values: one kind of column,
+   e.g. Sr vs Ti), Linear, Linear with cutoff (our threshold); centre and
+   width over the histogram (tomviz: transfer-function opacity presets).
+   ~1–2 h.
+4. **Isosurface**: marching cubes in the backend (scikit-image), a lit mesh
+   in the 3D tab: each column a tube, changes in shape along the depth
+   (channelling, dopants) visible (tomviz: Contour). ~2–3 h.
+5. **Depth profile at a column**: right-click a column on the slice, the
+   value along the depth averaged over a small disk, as a plot (tomviz:
+   Ruler, Plot). ~1–2 h.
+
+Smaller: Min and Sum modes beside MIP / Mean (tomviz blending Min, Additive;
+~20 min); exploded view, the stack as slabs with gaps (~1–2 h); rotation or
+slice-sweep movie export (~2 h); box outline with axis ticks and units
+(~1 h); 3D Gaussian or median filter including along the depth (~1 h).
+Not for this data: segmentation and pore analysis, registration, molecules.
 
 
 - The backend holds signals as NumPy arrays in RAM after selection and uses

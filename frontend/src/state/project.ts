@@ -15,6 +15,7 @@ import { useQuant } from "./quant";
 import { useSi } from "./si";
 import { useThickness } from "./thickness";
 import { useUi } from "./ui";
+import { useVolume3d } from "./volume3d";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Store = UseBoundStore<StoreApi<any>>;
@@ -37,6 +38,8 @@ const PARTS: Record<string, [Store, string[]]> = {
   atomic: [useAtomic, ["byId"]],
   norm: [useNorm, ["byId"]],
   ui: [useUi, ["foldedNodes", "gridLayouts", "rightTab", "bottomTab", "bottomSplit", "splitDir"]],
+  // Each dataset's 3D view: settings and camera.
+  volume3d: [useVolume3d, ["byId"]],
 };
 
 /** Keys holding one entry per dataset, view or file (their keys contain its
@@ -46,6 +49,7 @@ const BY_ID = new Set([
   "display.imageLog", "layers.props", "profiles.byView", "fftBoxes.byView", "background.byId",
   "deconvolution.byId", "thickness.byId", "eelsFit.options", "eelsFit.fits", "eelsFit.sources",
   "curveFit.byId", "atomic.byId", "norm.byId", "quant.fits", "quant.source", "quant.lineChoice", "quant.excluded", "ui.foldedNodes", "ui.gridLayouts",
+  "volume3d.byId",
 ]);
 
 const VERSION = 1;

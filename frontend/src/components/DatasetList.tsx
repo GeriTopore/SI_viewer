@@ -33,7 +33,7 @@ function countUnder(id: string, tree: FileTree): number {
 const pairStyle = (colour: number) => ({ "--pair": `var(--pair-${colour})` }) as CSSProperties;
 
 export const badgeClass = (d: DatasetSummary) =>
-  `badge badge-${d.plugin?.label ? `item badge-label-${d.plugin.label.toLowerCase().replace(/\W+/g, "-")}` : d.origin === "curve-model" ? "model" : d.origin === "mask" ? "mask" : d.atomic ? "atomic" : d.origin === "pca" || d.origin === "pca-factors" ? "pca" : d.dpc?.output === "colour" || d.dpc?.output === "idpc" ? "dpc" : isWindowMap(d) ? "window" : isBackgroundRemoved(d) ? "background" : isDeconvolved(d) ? "deconvolved" : isThickness(d) ? "thickness" : isZlpShift(d) ? "shift" : d.survey ? "survey" : d.is_element_map || d.origin === "curve-fit" ? "map" : d.signal_type === "polar_diffraction" ? "polar" : d.kind}`;
+  `badge badge-${d.plugin?.label ? `item badge-label-${d.plugin.label.toLowerCase().replace(/\W+/g, "-")}` : d.origin === "curve-model" ? "model" : d.origin === "mask" ? "mask" : d.atomic ? "atomic" : d.origin === "pca" || d.origin === "pca-factors" ? "pca" : d.dpc?.output === "colour" || d.dpc?.output === "idpc" ? "dpc" : isWindowMap(d) ? "window" : isBackgroundRemoved(d) ? "background" : isDeconvolved(d) ? "deconvolved" : isThickness(d) ? "thickness" : isZlpShift(d) ? "shift" : d.survey ? "survey" : d.ptycho ? "ptycho" : d.is_element_map || d.origin === "curve-fit" ? "map" : d.signal_type === "polar_diffraction" ? "polar" : d.kind}`;
 
 const deleteTitle = (d: DatasetSummary) =>
   d.origin === "mask"

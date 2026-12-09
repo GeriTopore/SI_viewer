@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { downloadBlob } from "../download";
 import { scaleBarLabel, titledText } from "../format";
 import { useLayers } from "../state/layers";
+import { withOverlay } from "../viewer/overlaySnapshot";
 import {
   MAX_FIGURE_AREA, MAX_FIGURE_SIDE, autoBarLength, autoBarSizes, autoColourBar, autoFactor, autoLabelFont, autoSpacing,
   barPixels, canvasBlob, colourBarLayer, composeFigure, decorate, factorChoices, figureLayout, renderBase,
@@ -31,6 +32,8 @@ interface Stored {
   axesShow: boolean;
   marginBackground: MarginStyle["background"];
   marginColour: Ink;
+  /** The overlays shown over the image (regions, lines, …) are saved with it. */
+  overlays: boolean;
   /** Sections of the options folded away. */
   folded: string[];
 }
@@ -52,6 +55,7 @@ const DEFAULTS: Stored = {
   axesShow: false,
   marginBackground: "white",
   marginColour: "black",
+  overlays: false,
   folded: [],
 };
 const GRID_COLOURS: Record<GridBackground, string> = { dark: "#0f1115", black: "#000", white: "#fff" };
@@ -117,12 +121,14 @@ interface Props {
   name: string;
   /** Whether the image can carry a scale bar (false e.g. for an FFT). */
   scaleBar?: boolean;
+  /** A single image's overlays as shown (``overlaySnapshot``), if any. */
+  overlay?: string | null;
   onClose: () => void;
 }
 
 /** Dialog for saving the image or grid as a PNG: a live preview and the
  * options of the scale bar, labels and layout. */
-export function PngExportDialog({ panels, cols, grid, name, scaleBar = true, onClose }: Props) {
+export function PngExportDialog({ panels, cols, grid, name, scaleBar = true, overlay = null, onClose }: Props) {
   const choices = useMemo(() => factorChoices(panels), [panels]);
   const [factor, setFactor] = useState(() => Math.min(...panels.map((p) => autoFactor(p.width, p.height))));
   const [stored, setStored] = useState(loadStored);
@@ -161,7 +167,27 @@ export function PngExportDialog({ panels, cols, grid, name, scaleBar = true, onC
       useLayers.getState().notify(`Could not render the image: ${msg}`);
     }
   }, [panels, factor]);
-  const ready = bases && bases.factor === factor ? bases.canvases : null;
+  const rendered = bases && bases.factor === factor ? bases.canvases : null;
+  // The overlays drawn over the (single) image, when chosen.
+  const overlaysOn = !!overlay && !grid && stored.overlays;
+  const [overlaid, setOverlaid] = useState<{ base: HTMLCanvasElement; canvas: HTMLCanvasElement } | null>(null);
+  useEffect(() => {
+    const base = rendered?.[0];
+    if (!overlaysOn || !base || !overlay) return;
+    let stale = false;
+    withOverlay(base, overlay)
+      .then((canvas) => { if (!stale) setOverlaid({ base, canvas }); })
+      .catch((e: Error) => { if (!stale) useLayers.getState().notify(e.message); });
+    return () => { stale = true; };
+  }, [overlaysOn, rendered, overlay]);
+  const ready = useMemo(
+    () => !rendered
+      ? null
+      : !overlaysOn
+        ? rendered
+        : overlaid && overlaid.base === rendered[0] ? [overlaid.canvas, ...rendered.slice(1)] : null,
+    [rendered, overlaysOn, overlaid],
+  );
 
   const first = panels[0];
   const autoLength = autoBarLength(first.calX, first.width);
@@ -378,6 +404,19 @@ export function PngExportDialog({ panels, cols, grid, name, scaleBar = true, onC
                 ))}
               </select>
             </Row>
+
+            {overlay && !grid && (
+              <Fold title="Overlays" {...fold("overlays")}>
+                <Row label="Show">
+                  <input
+                    type="checkbox"
+                    checked={stored.overlays}
+                    onChange={(e) => patch({ overlays: e.target.checked })}
+                    title="Regions, lines and other marks drawn over the image, as shown"
+                  />
+                </Row>
+              </Fold>
+            )}
 
             {barAvailable && (
               <Fold title="Scale bar" {...fold("bar")}>

@@ -795,6 +795,8 @@ export interface DatasetSummary {
   derived_from: string | null;
   /** The survey image of a spectrum imaging run: the rectangles GMS drew on it. */
   survey: { regions: SurveyRegion[] } | null;
+  /** Slices through the sample thickness (a ptychography reconstruction): a 3D view too. */
+  ptycho?: boolean;
   /** DPC images: how they were made. */
   dpc: (DpcSettings & { output: "colour" | "x" | "y" | "idpc" }) | null;
   /** PCA (origin "pca", "pca-factors", "pca-denoised"): how it was made. */
@@ -1802,7 +1804,8 @@ export const api = {
   listJobs: (recent = 3) => request<JobSummary[]>(`/api/jobs?recent=${recent}`),
   /** A new spectrum image under ``id``, cropped to a rectangle (navigation
    * pixels, as a region's spectrum) and/or an energy window. */
-  cropDataset: (id: string, crop: { region?: object; lo?: number; hi?: number }) =>
+  /** ``frames``: a stack's first and last frames kept (0-based). */
+  cropDataset: (id: string, crop: { region?: object; lo?: number; hi?: number; frames?: [number, number] }) =>
     request<{ id: string; file: FileSummary }>(`/api/datasets/${id}/crop`, { method: "POST", body: JSON.stringify(crop) }),
   /** Job: decompose a spectrum image; its result's ``pca_id`` is the PCA made (or remade). */
   startPca: (id: string, options: PcaOptions, normalise: PcaInfo["normalise"] = null) =>

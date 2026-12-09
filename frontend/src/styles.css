@@ -32,6 +32,7 @@
   --badge-mask: #080891;
   --badge-4dstem: #3a0f57;
   --badge-polar: #86198f;
+  --badge-ptycho: #c2410c;
 
   /* Colours of linked EELS pairs (read on light and dark panels) */
   --pair-0: #0d9488;
@@ -525,6 +526,7 @@ button.primary:disabled {
 .badge-mask { background: var(--badge-mask); }
 .badge-4dstem { background: var(--badge-4dstem); }
 .badge-polar { background: var(--badge-polar); }
+.badge-ptycho { background: var(--badge-ptycho); }
 .ipf-key { max-width: 260px; margin: 6px auto; }
 
 /* 4D-STEM: the scan and the diffraction pattern side by side. */
@@ -1574,6 +1576,11 @@ button.primary:disabled {
   accent-color: var(--accent);
 }
 
+/* The frames kept while cropping a stack (its slider is an in-situ range slider). */
+.stack-crop-range {
+  color: var(--accent);
+}
+
 .stack-index {
   min-width: 64px;
   text-align: right;
@@ -2595,6 +2602,20 @@ button.primary:disabled {
 
 .survey-region.other rect {
   stroke: #e5e7eb;
+}
+
+/* The 3D view's slab on the slices: its bounds and a faint band. */
+.slab-bounds {
+  pointer-events: none;
+}
+.slab-bounds polygon {
+  fill: rgba(255, 255, 255, 0.12);
+  stroke: none;
+}
+.slab-bounds line {
+  stroke: #fff;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
 }
 
 .survey-region .roi-label {
@@ -7163,3 +7184,35 @@ body.propagating .process-tree-body {
 .propagate-check input.cell-input {
   border-color: var(--danger);
 }
+
+/* 3D volume view (multislice reconstructions). */
+.volume-view { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; background: var(--viewport); }
+.volume-view-canvas { position: absolute; inset: 0; overflow: hidden; cursor: grab; }
+.volume-view-canvas:active { cursor: grabbing; }
+.volume-view-canvas canvas { position: absolute; inset: 0; display: block; }
+.volume-view-message { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--muted); }
+.volume-view-controls { position: absolute; top: 6px; left: 8px; right: 8px; z-index: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; font-size: 11px; pointer-events: none; }
+.volume-view-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.volume-view-row > * { pointer-events: auto; }
+.volume-view-controls .segmented { background: var(--panel); }
+.volume-view-controls .segmented button { font-size: 11px; }
+.volume-view-slider { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+.volume-view-slider input[type="range"] { width: 72px; }
+.volume-view-slider span { min-width: 3.2em; color: var(--muted); font-variant-numeric: tabular-nums; }
+.volume-view-slider .volume-view-number { width: 4.6em; color: var(--text); }
+.volume-view-slider .volume-view-unit { min-width: 0; }
+/* The sliders: a Layers-style panel over the top right, folded at first. */
+.volume-view-settings { position: absolute; top: 6px; right: 8px; z-index: 2; width: auto; min-width: 110px; }
+/* The buttons stay clear of the panel: beside it (folded or open), wrapping if need be. */
+.volume-view-controls { right: 130px; }
+.volume-view.settings-open .volume-view-controls { right: 304px; }
+.volume-view-settings .layers-header { gap: 12px; }
+.volume-view-settings-body { width: 280px; padding: 0 6px 6px; display: flex; flex-direction: column; gap: 2px; }
+.volume-view-settings .volume-view-slider {
+  display: grid; grid-template-columns: 58px 1fr 4.6em 1.8em; align-items: center; gap: 6px;
+  padding: 3px 4px; background: none; border: none; color: inherit; font-size: 11px;
+}
+.volume-view-settings .volume-view-slider input[type="range"] { width: 100%; min-width: 0; }
+.volume-view-settings .volume-view-slider .volume-view-unit { color: #8b93a1; }
+.volume-view-reset { padding: 3px 7px; font-size: 11px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+.volume-view-size { position: absolute; left: 8px; bottom: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }

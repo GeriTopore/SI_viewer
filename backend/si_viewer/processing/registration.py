@@ -561,8 +561,8 @@ class RegistrationSession:
         """Every good frame shifted into register and their average, as the
         package's ``get_averaged_image`` makes them (a Fourier shift of each
         frame by its shift; the loaded data, not normalised), with the area
-        every frame covers: the package's ``crop_image`` rectangle and the
-        largest square centred in it. Rectangles are (x, y, width, height)
+        every frame covers: the package's ``crop_image`` rectangle, which is
+        also the crop kept (``square``). Rectangles are (x, y, width, height)
         in pixels of the aligned frames; a frame's own pixel p lands at
         p - drift. Made once per correction."""
         from rigidregistration.utils import generateShiftedImage
@@ -585,14 +585,14 @@ class RegistrationSession:
             c0, c1 = int(np.ceil(max(sy.max(), 0))), int(np.floor(min(s.ny + sy.min(), s.ny)))
             if r1 <= r0 or c1 <= c0:
                 raise ValueError("No area is inside every frame: the drift is larger than the frame")
-            side = min(r1 - r0, c1 - c0)
-            sq_r, sq_c = r0 + (r1 - r0 - side) // 2, c0 + (c1 - c0 - side) // 2
             self._result = {
                 "frames": [int(self.first + k) for k in rows],
                 "aligned": aligned,
                 "average": average,
                 "rect": [c0, r0, c1 - c0, r1 - r0],
-                "square": [sq_c, sq_r, side, side],
+                # The crop kept: the whole rectangle. Still keyed "square" as saved
+                # analyses store it (older ones cropped to the largest square).
+                "square": [c0, r0, c1 - c0, r1 - r0],
             }
             return self._result
 

@@ -61,13 +61,13 @@ export function ResultStep({ ds, a }: { ds: DatasetSummary; a: Alignment }) {
     );
   }
 
-  const [sx, sy, side] = r.square;
+  const [sx, sy, w, h] = r.square;
   // The kept square on frame k as loaded: aligned pixel p is the frame's p + drift.
   const square = (t: Transform) => {
     const d = r.drift.frames.indexOf(frame);
     if (d < 0) return null;
     const [x0, y0] = t.toScreen(sx + r.drift.x[d], sy + r.drift.y[d]);
-    const [x1, y1] = t.toScreen(sx + r.drift.x[d] + side, sy + r.drift.y[d] + side);
+    const [x1, y1] = t.toScreen(sx + r.drift.x[d] + w, sy + r.drift.y[d] + h);
     return <rect x={x0} y={y0} width={x1 - x0} height={y1 - y0} className="align-crop" />;
   };
 
@@ -84,8 +84,8 @@ export function ResultStep({ ds, a }: { ds: DatasetSummary; a: Alignment }) {
           title={aligned ? `Frame ${frame}, aligned` : `Frame ${frame}, as loaded`}
           layers={[{ key: "frame", label: `Frame ${frame}`, frame: shown.value }]}
           version={`${result.key}:${a.resultView}`} // one contrast for all frames, so they compare
-          width={aligned ? side : g.width}
-          height={aligned ? side : g.height}
+          width={aligned ? w : g.width}
+          height={aligned ? h : g.height}
           calX={g.calX}
           calY={g.calY}
           loading={shown.value ? null : "Loading frame…"}
@@ -133,8 +133,8 @@ export function ResultStep({ ds, a }: { ds: DatasetSummary; a: Alignment }) {
         title={`Average of ${frames.length} aligned frames`}
         layers={[{ key: "average", label: "Average", frame: average.value }]}
         version={result.key ?? ""}
-        width={side}
-        height={side}
+        width={w}
+        height={h}
         calX={g.calX}
         calY={g.calY}
         loading={average.value ? null : "Averaging…"}

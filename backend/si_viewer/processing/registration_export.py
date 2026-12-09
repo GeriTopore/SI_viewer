@@ -90,7 +90,7 @@ def settings_lines(info: dict, title: str, pixel: float | None = None) -> list[s
         lines.append(f"Manual edits: {masked} masked, {kept} kept (pairs of frames)")
 
     x, y, w, h = info["square"]
-    lines.append(f"Crop (square): x = {x}, y = {y}, size = {w} px")
+    lines.append(f"Crop: x = {x}, y = {y}, size = {w} × {h} px")
     if pixel is not None:
         lines.append(f"Pixel size: {_g(pixel)} Å")
     lines.append(

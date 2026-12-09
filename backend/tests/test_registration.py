@@ -284,23 +284,23 @@ def test_result(stack):
     # inwards at both ends: the area inside every frame is 87 × 88.
     r = client.get(f"{url}/result").json()
     assert r["frames"] == [0, 1, 2, 4, 5]
-    assert r["rect"][2:] == [87, 88] and r["square"][2:] == [87, 87]
+    assert r["rect"][2:] == [87, 88] and r["square"] == r["rect"]
     assert client.get(f"{url}/aligned", params={"i": 3}).status_code == 422
 
     # Aligned, the frames agree to within their noise (σ 30), and the
     # average is their mean.
     frames = [_array(client.get(f"{url}/aligned", params={"i": f})) for f in r["frames"]]
-    assert frames[0].shape == (87, 87)
+    assert frames[0].shape == (88, 87)
     for f in frames[1:]:
         assert np.abs(f - frames[0]).mean() < 60
     np.testing.assert_allclose(_array(client.get(f"{url}/average")), np.mean(frames, axis=0), rtol=1e-5)
 
     # The square sits at square + drift on each frame as loaded.
-    sx, sy, side, _ = r["square"]
+    sx, sy, w, h = r["square"]
     d = r["drift"]
     for k, f in enumerate(r["frames"]):
         x, y = round(sx + d["x"][k]), round(sy + d["y"][k])
-        raw = _array(client.get(f"{url}/frame", params={"i": f}))[y:y + side, x:x + side]
+        raw = _array(client.get(f"{url}/frame", params={"i": f}))[y:y + h, x:x + w]
         assert np.corrcoef(raw.ravel(), frames[k].ravel())[0, 1] > 0.95
     assert _array(client.get(f"{url}/average", params={"crop": False})).shape == (96, 96)
 
@@ -320,12 +320,12 @@ def test_apply(stack):
     # out, cropped), and the average is a new image next to it.
     r = client.post(f"{url}/apply").json()
     stack_ = r["dataset"]
-    assert stack_["navigation_shape"] == [5] and stack_["signal_shape"] == [87, 87]
+    assert stack_["navigation_shape"] == [5] and stack_["signal_shape"] == [87, 88]
     assert stack_["alignment"]["active"] and stack_["alignment"]["frames"] == [0, 1, 2, 4, 5]
     assert stack_["alignment"]["loaded_frames"] == 6
     names = [d["title"] for d in r["file"]["datasets"]]
     assert names == ["drift", "drift (aligned average)"]
-    assert r["average"]["signal_shape"] == [87, 87] and r["average"]["derived_from"] == ds["id"]
+    assert r["average"]["signal_shape"] == [87, 88] and r["average"]["derived_from"] == ds["id"]
     frame = lambda **q: _array(client.get(f"/api/datasets/{ds['id']}/frame", params=q))  # noqa: E731
     np.testing.assert_allclose(frame(index=3), aligned[3])
     np.testing.assert_allclose(frame(projection="mean"), average, rtol=1e-5)
@@ -388,7 +388,7 @@ def test_export_shifts_and_report(stack):
     assert "shift_x_A" not in rows[0]  # the test stack has no length units
     text = "\n".join(comments)
     assert "Frames left out: 3" in text and "Frames registered: 0 to 5" in text
-    assert "hann" in text and "only pairs up to 2 frames apart" in text and "Crop (square)" in text
+    assert "hann" in text and "only pairs up to 2 frames apart" in text and "Crop: " in text
 
     r = client.get(f"{url}/report.pdf")
     assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
@@ -507,10 +507,9 @@ def test_matches_the_detailed_walkthrough():
     np.testing.assert_allclose(s.average(crop=False) / 2**16, ref.average_image, rtol=1e-4, atol=1e-6)
     x, y, w, h = r["rect"]
     np.testing.assert_allclose(s.average(crop=False)[y:y + h, x:x + w] / 2**16, ref.cropped_image, rtol=1e-4, atol=1e-6)
-    # The square: as large as the rectangle allows, centred in it.
-    sx, sy, side, _ = r["square"]
-    assert side == min(w, h) and x <= sx and sx + side <= x + w and y <= sy and sy + side <= y + h
-    assert s.average().shape == (side, side) and s.aligned_frame(5).shape == (side, side)
+    # The crop kept is the whole rectangle.
+    assert r["square"] == r["rect"]
+    assert s.average().shape == (h, w) and s.aligned_frame(5).shape == (h, w)
 
     # The notebook's hand edits after get_outliers (cell 24): single pairs
     # kept or masked, and blocks of masked pairs.

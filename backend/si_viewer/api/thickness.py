@@ -67,9 +67,7 @@ def post_thickness(dataset_id: str, body: ThicknessBody, request: Request) -> di
         job.report(0.01, "Loading the low loss" if ll.lazy else "Starting")
         data = session.compute_thickness(ll, options, lambda f, m=None: job.report(0.02 + 0.95 * f, m))
         job.report(0.98)  # last chance to cancel before the result is saved
-        if ll.id not in session.datasets:
-            raise ValueError(f"{ll.title} was deleted while its thickness was estimated")
         ds = session.set_thickness(ll, options, data)
         return {"file": session.file_of(ll).summary(session), "dataset_id": ds.id}
 
-    return request.app.state.jobs.submit("thickness", f"Thickness of {ll.title}", run).summary()
+    return request.app.state.jobs.submit("thickness", f"Thickness of {ll.title}", run, watch=[ll]).summary()

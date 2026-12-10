@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { create } from "zustand";
-import { api, type DatasetSummary, type FileSummary, type JobSummary, type ThicknessOptions } from "../api/client";
+import { api, followJob, type DatasetSummary, type FileSummary, type JobSummary, type ThicknessOptions } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 import { energyRange, snapEnergy } from "./background";
@@ -30,8 +30,6 @@ export interface ThresholdEstimate {
 
 /** Id of the threshold line on the plot. */
 export const THRESHOLD_LINE = "thickness:threshold";
-
-const ACTIVE = new Set(["queued", "running"]);
 
 /** EELS spectrum images and line scans: thickness is estimated from the low loss of their group. */
 export const canEstimateThickness = (d: DatasetSummary) =>
@@ -149,18 +147,8 @@ export const useThickness = create<ThicknessStore>((set, get) => {
       const had = !!resultOf(ll, useDatasets.getState().files);
       setStartError(ll.id, null);
       try {
-        let job = await api.estimateThickness(ll.id, options);
-        setJob(ll.id, job);
-        // Polled here, not in the Process tab, so it finishes if the tab is closed.
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            setJob(ll.id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        // Followed here, not in the Process tab, so it finishes if the tab is closed.
+        const job = await followJob(await api.estimateThickness(ll.id, options), (j) => setJob(ll.id, j));
         if (job.status === "done" && job.result) {
           const { replaceFile, clickDataset, select } = useDatasets.getState();
           replaceFile(job.result.file);

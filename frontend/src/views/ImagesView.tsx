@@ -1,8 +1,10 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, type DatasetSummary, type StructurePlots } from "../api/client";
 import { LayeredViewer } from "../components/LayeredViewer";
 import { IpfKey } from "../components/OrixPlots";
-import { allDatasets, useDatasets } from "../state/datasets";
+import { useImagePreviews, type ImagePreview } from "../plugins/imagePreviews";
+import { allDatasets, initialColormap, useDatasets } from "../state/datasets";
+import { useDisplay } from "../state/display";
 import { planeSize } from "../state/datasets";
 import { imageGeometry } from "./geometry";
 
@@ -16,6 +18,9 @@ export function ImagesView({ images, items = [], implied = [], footer }: {
   implied?: string[];
   footer?: ReactNode;
 }) {
+  // A process's preview of the one image shown (a plugin's: host.setImagePreview).
+  const preview = useImagePreviews((s) => (images.length === 1 ? s.byId[images[0].id] : undefined));
+  if (preview) return <PreviewView d={images[0]} preview={preview} footer={footer} />;
   const [w, h] = planeSize(images[0]);
   // An orientation map's IPF images: orix's colour key of its phase under them.
   const ipf = images.find((d) => d.orientation?.output === "ipf");
@@ -36,6 +41,36 @@ export function ImagesView({ images, items = [], implied = [], footer }: {
           ...(ipf ? [{ id: "ipf-key" as const, label: "IPF key", content: <IpfKeyTab d={ipf} /> }] : []),
           ...(phase ? [{ id: "phase-key" as const, label: "Phase key", content: <PhaseKeyTab d={phase} /> }] : []),
         ]}
+      />
+    </div>
+  );
+}
+
+/** An image's preview (what a process would make of it) in its place, or
+ * beside it in a grid (``compare``), with its own size, pixel size and
+ * contrast; it starts in the image's colormap. */
+function PreviewView({ d, preview, footer }: { d: DatasetSummary; preview: ImagePreview; footer?: ReactNode }) {
+  const frame = useMemo(
+    () => ({ data: preview.data, width: preview.width, height: preview.height, bin: 1 }),
+    [preview.data, preview.width, preview.height],
+  );
+  const colormap = useDisplay((s) => s.display[d.id]?.colormap) ?? initialColormap(d);
+  const cal = (scale: number) => ({ scale, offset: 0, units: preview.units });
+  return (
+    <div className="view">
+      <LayeredViewer
+        viewKey={`preview:${d.id}`}
+        base={{
+          key: `${d.id}:preview`,
+          label: preview.label,
+          frame,
+          version: preview.version ?? "",
+          colormap: () => colormap,
+        }}
+        images={preview.compare ? [d] : []}
+        geometry={{ width: preview.width, height: preview.height, calX: cal(preview.sampling[0]), calY: cal(preview.sampling[1]) }}
+        gridOnly={preview.compare}
+        footer={footer}
       />
     </div>
   );

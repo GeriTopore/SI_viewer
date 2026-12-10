@@ -303,6 +303,26 @@ def test_embedded_raw_data_is_used_when_the_file_is_gone(client, tmp_path, eels_
     _same(other, third)
 
 
+def test_embedded_copy_stays_in_the_cache_folder(tmp_path, monkeypatch):
+    """A project from someone else can't make opening it write elsewhere."""
+    import tempfile
+
+    import h5py
+
+    from si_viewer.project import GROUP, ProjectError, _extract
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    path = tmp_path / "evil.hspy"
+    with h5py.File(path, "w") as f:
+        f.require_group(GROUP).require_group("raw").create_dataset("f1", data=np.frombuffer(b"payload", np.uint8))
+    cache = tmp_path / "tmp" / "si-viewer-embedded"
+    out = _extract(path, {"id": "f1", "path": "/x/.zshrc", "fingerprint": {"sha1": "../../home"}})
+    assert out.parent.parent == cache and out.name == ".zshrc" and out.read_bytes() == b"payload"
+    assert not (tmp_path / "home").exists()
+    with pytest.raises(ProjectError):
+        _extract(path, {"id": "f1", "path": "/x/..", "fingerprint": {}})
+
+
 def test_raw_files_are_located(client, tmp_path):
     def eels(name):
         s = hs.signals.Signal1D(np.random.default_rng(0).random((3, 4, 20)).astype(np.float32))

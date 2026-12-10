@@ -6,7 +6,7 @@ import { applyFilters } from "../state/filters";
 import { PANE_SIZES, useUi, type SplitSide } from "../state/ui";
 import { Splitter } from "./Splitter";
 import { followProcess } from "./ProcessLink";
-import { filterLabel, isInsituView, isLineScan } from "../format";
+import { allowsProcess, filterLabel, isInsituView, isLineScan } from "../format";
 import { InsituAlignSection } from "./InsituAlignSection";
 import { RebinDialog, canRebin } from "./RebinDialog";
 import { BadPixelSection } from "./BadPixelSection";
@@ -40,6 +40,7 @@ import { PldSection } from "./PldSection";
 import { CurveFitPanel } from "./CurveFitPanel";
 import { canNormalise } from "../state/normalise";
 import { ProcessIcon } from "./ProcessIcons";
+import { usePluginProcesses, usePluginProjectPanel } from "../plugins/host";
 
 const SPATIAL: { id: SpatialFilter; label: string; title: string }[] = [
   { id: "none", label: "None", title: "No spatial filter" },
@@ -240,10 +241,11 @@ export function ProcessPanel() {
   const d = useProcessTarget();
   const split = useUi((s) => s.processSplit);
   const files = useDatasets((s) => s.files);
+  const projectPanel = usePluginProjectPanel();
   // Other kinds have no processes, except Bragg vectors (their Calibration).
   const processable = (x: DatasetSummary) => x.kind !== "other" || x.origin === "disks" || !!x.structure;
   const main = !d ? (
-    <p className="muted">Select a dataset to filter it.</p>
+    projectPanel ?? <p className="muted">Select a dataset to filter it.</p>
   ) : !processable(d) ? (
     <p className="muted">{d.title} can't be filtered.</p>
   ) : (
@@ -470,6 +472,7 @@ function ProcessTarget({ d, only, pinned }: { d: DatasetSummary; only?: string; 
   const braggCube = d.origin === "disks" ? allDatasets(files).find((x) => x.id === d.parent_id && x.kind === "4dstem") : undefined;
   const unfiltered: Filters = { ...draft, spatial: "none", spectral: "none" };
   const active = filterLabel(draft);
+  const pluginProcesses = usePluginProcesses(d);
   // The processes that apply, in workflow order.
   const rebinBody = (
     <button className="process-rebin" onClick={() => setRebinOpen(true)}>
@@ -805,7 +808,12 @@ function ProcessTarget({ d, only, pinned }: { d: DatasetSummary; only?: string; 
         : "Decompose over an energy window",
       body: <PcaSection d={d} />,
     },
-  ] as (Process | false)[]).filter((x): x is Process => !!x));
+    ...pluginProcesses,
+  ] as (Process | false)[])
+    .filter((x): x is Process => !!x)
+    // A plugin's tree item isn't data: only plugins' processes apply.
+    .filter((p) => d.kind !== "item" || p.id.startsWith("plugin:"))
+    .filter((p) => allowsProcess(d, p.id)));
 
   if (only) {
     const p = processes.find((x) => x.id === only);

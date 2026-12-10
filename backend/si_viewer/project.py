@@ -39,6 +39,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -54,8 +55,9 @@ FIELDS = (
     "id", "file_id", "is_element_map", "origin", "element", "parent_id", "window", "background",
     "thickness", "deconvolution", "quantity", "source_frame", "map_options", "rebinned", "zlp_aligned",
     "ops", "copied_at", "filters", "alignment", "technique_source", "eels_role", "eels_role_source",
-    "eels_group", "eels_linked", "derived_from", "custom_title", "survey", "dpc", "pca", "microscope", "curve_model", "atomic", "mask",
+    "eels_group", "eels_linked", "derived_from", "custom_title", "survey", "ptycho", "dpc", "pca", "microscope", "curve_model", "atomic", "mask",
     "virtual", "disks", "beam", "calibration", "origin_map", "strain", "orientation", "templates", "polar",
+    "made_from", "timing", "plugin",
 )
 # Bytes of a raw file hashed for its fingerprint.
 FINGERPRINT_BYTES = 1 << 20
@@ -113,6 +115,27 @@ def _write_signal(f, signal, name: str) -> str:
     return name
 
 
+def _backed(session, ds) -> bool:
+    """Whether ``ds`` is still the data of its backing file (a plugin's
+    result in its project's folder; ``Dataset.backing``), so a saved analysis
+    links to that file instead of storing the data."""
+    b = ds.backing
+    if not b or b.get("revision") != ds.revision or b.get("data_rev") != ds.data_rev:
+        return False
+    entry = session.files.get(ds.file_id)
+    return entry is not None and (Path(entry.path) / b["file"]).is_file()
+
+
+def _read_backing(folder: Path, file: str):
+    """The signal of a backing file (relative to ``folder``), loaded lazily."""
+    import hyperspy.api as hs
+
+    path = Path(folder) / file
+    if not path.is_file():
+        raise ProjectError(f"{file} is missing from {folder}")
+    return hs.load(path, lazy=True)
+
+
 def _read_signal(path: Path, name: str):
     """The signal stored as ``Experiments/<name>``."""
     import h5py
@@ -147,7 +170,7 @@ def embeds(session, entry, level: str) -> bool:
 
 def stores_raw(session, entry, level: str) -> bool:
     """Whether the datasets loaded from ``entry``'s raw file are stored."""
-    if entry.raw_missing or level == "results":
+    if entry.raw_missing or entry.plugin or level == "results":
         return True
     return level == "raw" and not embeds(session, entry, level)
 
@@ -251,7 +274,7 @@ def save_project(
             files.append({
                 "id": entry.id, "path": str(where), "relative": rel(where), "label": entry.label,
                 "experiment_id": entry.experiment_id, "dataset_ids": list(entry.dataset_ids),
-                "fingerprint": fp, "stored": stored, "embedded": entry.id in embed,
+                "fingerprint": fp, "stored": stored, "embedded": entry.id in embed, "plugin": entry.plugin,
             })
         kept = {e.id for e in entries}
         experiments = [
@@ -270,6 +293,9 @@ def save_project(
             for ds_id in order:
                 ds = session.datasets[ds_id]
                 rec = {k: getattr(ds, k) for k in FIELDS}
+                if ds.made_from is not None:  # revisions start again on open: keep whether it is out of date
+                    rec["made_from"] = {**{k: v for k, v in ds.made_from.items() if k != "rev"},
+                                        "stale": session.is_stale(ds)}
                 rec["kind"] = ds.kind.value
                 rec["title"] = ds.title
                 rec["stored"] = {}
@@ -282,7 +308,10 @@ def save_project(
                 crop_series = ds.insitu is not None and ds.insitu.crop is not None
                 if crop_series:
                     rec["insitu_crop"] = [list(c) for c in ds.insitu.crop]
-                if (ds.origin != "file" and not crop_series) or ds_id in store_raw:
+                backed = _backed(session, ds)
+                if backed:
+                    rec["backing"] = ds.backing["file"]
+                if ((ds.origin != "file" and not crop_series) or ds_id in store_raw) and not backed:
                     ds.materialise()
                     label = f"{ds.title} [{ds.id}]"
                     if ds.quantities:  # fitted maps: each quantity
@@ -339,9 +368,15 @@ def _extract(path: Path, fe: dict) -> Path:
 
     import h5py
 
-    fp = fe.get("fingerprint") or {}
-    folder = Path(tempfile.gettempdir()) / "si-viewer-embedded" / (fp.get("sha1") or fe["id"])
-    target = folder / Path(fe["path"]).name
+    # The project may come from anyone: only a hash or a plain id names the
+    # folder, and only a plain file name the file, so nothing lands outside it.
+    sha1 = (fe.get("fingerprint") or {}).get("sha1")
+    key = sha1 if isinstance(sha1, str) and re.fullmatch(r"[0-9a-f]{40}", sha1) else re.sub(r"[^\w-]", "", str(fe["id"]))
+    name = Path(str(fe["path"])).name
+    if not key or name in ("", ".", ".."):
+        raise ProjectError(f"The embedded copy of {name or 'a file'} can't be extracted")
+    folder = Path(tempfile.gettempdir()) / "si-viewer-embedded" / key
+    target = folder / name
     with h5py.File(path, "r") as f:
         src = f[GROUP]["raw"][fe["id"]]
         size = src.shape[0]
@@ -490,6 +525,11 @@ def open_project(
     for fe in files:
         p = _find(fe, base, locations)
         name = Path(fe["path"]).name
+        if fe.get("plugin"):  # a plugin's project: a folder, with no raw file
+            if p is None:
+                warnings.append(f"The folder of {name} was not found: its saved data is used")
+            found[fe["id"]] = p or base
+            continue
         changed = p is not None and _changed(p, fe.get("fingerprint"))
         if p is not None and not changed:
             pass
@@ -514,6 +554,12 @@ def open_project(
         with session._lock:
             session.experiments.setdefault(e["id"], Experiment(id=e["id"], path=ep))
     for fe in files:
+        if fe.get("plugin"):
+            with session._lock:
+                session.files[fe["id"]] = FileEntry(
+                    id=fe["id"], path=found[fe["id"]], label=fe.get("label"), plugin=fe["plugin"],
+                )
+            continue
         if fe["id"] in detached:
             entry = FileEntry(
                 id=fe["id"], path=Path(fe["path"]), label=fe.get("label"), raw_missing=True,
@@ -618,7 +664,13 @@ def open_project(
             stored = rec["stored"]
             quantities = {}
             aligned = None
-            if "data" in stored:
+            if rec.get("backing") and not stored:
+                try:
+                    signal = _read_backing(session.files[fe["id"]].path, rec["backing"])
+                except (ProjectError, OSError, KeyError) as e:
+                    warnings.append(f"{rec['title']}: {e}")
+                    continue
+            elif "data" in stored:
                 signal = _read_signal(path, stored["data"])
                 if "aligned" in stored:
                     aligned = _read_signal(path, stored["aligned"])
@@ -630,6 +682,9 @@ def open_project(
                 if k not in ("id", "file_id") and k in rec:  # fields added since keep their defaults
                     setattr(ds, k, rec[k])
             ds.quantities = quantities
+            if rec.get("backing") and not stored:
+                _restore_axes(ds, rec.get("axes"))
+                ds.backing = {"file": rec["backing"], "revision": ds.revision, "data_rev": ds.data_rev}
             if aligned is not None:
                 ds.original_signal, ds.aligned_signal = signal, aligned
                 if rec.get("showing_aligned"):
@@ -640,6 +695,7 @@ def open_project(
         with session._lock:
             session.files[fe["id"]].dataset_ids = [i for i in fe["dataset_ids"] if i in session.datasets]
     _restore_groups(session, project.get("eels_groups", {}), datasets)
+    session.settle_opened()
     return views, warnings
 
 
@@ -712,6 +768,8 @@ def _replay(session, ds, op: dict, repeat: bool) -> None:
     if kind == "rebin":
         ds.materialise()
         _rebin_in_place(ds, op["scale"])
+    elif kind == "rebin-4d":
+        session._rebin_4d(ds, op["factors"])
     elif kind == "rebin-series":
         ds.materialise()
         session._rebin_series(ds, op["scale"], op["time"])

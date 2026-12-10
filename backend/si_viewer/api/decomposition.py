@@ -52,7 +52,7 @@ def post_pca(dataset_id: str, body: PcaBody, request: Request) -> dict:
         return {"pca_id": pca.id, "file": session.file_of(ds).summary(session)}
 
     name = DECOMPOSITIONS[body.algorithm][0]
-    return request.app.state.jobs.submit("pca", f"{name} of {ds.title}", run).summary()
+    return request.app.state.jobs.submit("pca", f"{name} of {ds.title}", run, watch=[ds]).summary()
 
 
 class DenoiseBody(BaseModel):

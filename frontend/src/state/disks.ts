@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type JobSummary } from "../api/client";
+import { api, followJob, jobActive, type JobSummary } from "../api/client";
 import { useDatasets } from "./datasets";
 import { useLayers } from "./layers";
 
@@ -24,8 +24,6 @@ export const DEFAULT_DISK_OPTIONS: DiskOptions = {
 
 /** Disks found in a pattern: [ky, kx, score] (pattern px, pixel i spanning [i, i + 1)). */
 export type Disk = [number, number, number];
-
-const ACTIVE = new Set(["queued", "running"]);
 
 interface DisksState {
   options: Record<string, DiskOptions>;
@@ -53,18 +51,8 @@ export const useDisks = create<DisksState>((set, get) => ({
     const setJob = (job: JobSummary) => set((s) => ({ jobs: { ...s.jobs, [id]: job } }));
     set((s) => ({ errors: { ...s.errors, [id]: null } }));
     try {
-      let job = await api.findDisks(id, diskOptionsOf(get(), id));
-      setJob(job);
-      // Polled here, not in the Process tab, so it finishes if the tab is closed.
-      while (ACTIVE.has(job.status)) {
-        await new Promise((r) => setTimeout(r, 300));
-        try {
-          job = await api.getJob(job.id);
-          setJob(job);
-        } catch {
-          /* backend busy or restarted: try again */
-        }
-      }
+      // Followed here, not in the Process tab, so it finishes if the tab is closed.
+      const job = await followJob(await api.findDisks(id, diskOptionsOf(get(), id)), setJob);
       if (job.status === "done" && job.result) {
         useDatasets.getState().replaceFile(job.result.file);
         useLayers.getState().notify(`${job.result.count} disks found: Bragg vectors and their map added to the dataset pane.`);
@@ -79,4 +67,4 @@ export const useDisks = create<DisksState>((set, get) => ({
   },
 }));
 
-export const diskJobRunning = (job: JobSummary | undefined) => !!job && ACTIVE.has(job.status);
+export const diskJobRunning = (job: JobSummary | undefined) => !!job && jobActive(job);

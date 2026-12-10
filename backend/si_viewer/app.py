@@ -23,6 +23,7 @@ from .api import (
 )
 from .auth import TokenAuth, new_token
 from .jobs import JobManager
+from .plugins import load_plugins
 from .session import Session
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -32,13 +33,14 @@ SESSIONS_DIR = Path.home() / ".si-viewer" / "sessions"
 TOKEN_ENV = "SI_VIEWER_TOKEN"
 
 
-def create_app(session: Session | None = None, token: str | None = None) -> FastAPI:
-    """The app; with ``token``, every request needs it (``auth.TokenAuth``)."""
+def create_app(session: Session | None = None, token: str | None = None, plugins=None) -> FastAPI:
+    """The app, with ``plugins`` (default: those installed); with ``token``,
+    every request needs it (``auth.TokenAuth``)."""
     app = FastAPI(title="SI Viewer", version=version("si-viewer"))
     if token:
         app.add_middleware(TokenAuth, token=token)
     app.state.session = session or Session()
-    app.state.jobs = JobManager()
+    app.state.jobs = JobManager(app.state.session.datasets)
     # Drift-correction sessions in progress, by stack id.
     app.state.registrations = {}
     app.include_router(files.router)
@@ -67,6 +69,7 @@ def create_app(session: Session | None = None, token: str | None = None) -> Fast
     app.include_router(dpc.router)
     app.include_router(decomposition.router)
     app.include_router(crop.router)
+    load_plugins(app, plugins)
 
     @app.get("/api/health", tags=["meta"])
     def health() -> dict:

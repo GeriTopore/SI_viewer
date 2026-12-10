@@ -1,5 +1,5 @@
 import type { StoreApi, UseBoundStore } from "zustand";
-import { api, type JobSummary, type SaveLevel } from "../api/client";
+import { api, followJob, type JobSummary, type SaveLevel } from "../api/client";
 import { useBackground } from "./background";
 import { cleanCurveFits, useCurveFit } from "./curveFit";
 import { cleanAtomic, useAtomic } from "./atomic";
@@ -15,6 +15,7 @@ import { useQuant } from "./quant";
 import { useSi } from "./si";
 import { useThickness } from "./thickness";
 import { useUi } from "./ui";
+import { useVolume3d } from "./volume3d";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Store = UseBoundStore<StoreApi<any>>;
@@ -36,7 +37,9 @@ const PARTS: Record<string, [Store, string[]]> = {
   curveFit: [useCurveFit, ["byId"]],
   atomic: [useAtomic, ["byId"]],
   norm: [useNorm, ["byId"]],
-  ui: [useUi, ["foldedNodes", "gridLayouts", "rightTab", "bottomTab", "bottomSplit", "splitDir"]],
+  ui: [useUi, ["foldedNodes", "gridLayouts", "gridSwipes", "rightTab", "bottomTab", "bottomSplit", "splitDir"]],
+  // Each dataset's 3D view: settings and camera.
+  volume3d: [useVolume3d, ["byId"]],
 };
 
 /** Keys holding one entry per dataset, view or file (their keys contain its
@@ -45,7 +48,8 @@ const BY_ID = new Set([
   "datasets.workspaces", "si.bySi", "display.display", "display.views", "display.windowColours",
   "display.imageLog", "layers.props", "profiles.byView", "fftBoxes.byView", "background.byId",
   "deconvolution.byId", "thickness.byId", "eelsFit.options", "eelsFit.fits", "eelsFit.sources",
-  "curveFit.byId", "atomic.byId", "norm.byId", "quant.fits", "quant.source", "quant.lineChoice", "quant.excluded", "ui.foldedNodes", "ui.gridLayouts",
+  "curveFit.byId", "atomic.byId", "norm.byId", "quant.fits", "quant.source", "quant.lineChoice", "quant.excluded", "ui.foldedNodes", "ui.gridLayouts", "ui.gridSwipes",
+  "volume3d.byId",
 ]);
 
 const VERSION = 1;
@@ -95,6 +99,15 @@ export function workspaceToSave(): { fileIds: string[]; name: string } | null {
   return { fileIds: ws.files.map((f) => f.id), name };
 }
 
+/** Where the workspace is saved without asking: a plugin's project has its
+ * analysis file in its folder, ``<folder>/<folder>.hspy``. */
+export function projectToSave(): { path: string; fileIds: string[] } | null {
+  const ws = workspaceToSave();
+  const file = ws && useDatasets.getState().files.find((f) => ws.fileIds.includes(f.id) && f.plugin);
+  if (!ws || !file) return null;
+  return { path: `${file.path}/${file.path.split("/").pop()}.hspy`, fileIds: ws.fileIds };
+}
+
 /** Save the files ``fileIds`` (as the estimate gave them: a workspace and
  * what it links to) as an analysis at ``path``. Throws (an ApiError, 409 if it exists and
  * ``overwrite`` isn't set). Returns where it was saved. */
@@ -126,16 +139,8 @@ export async function openAnalysis(path: string, locations: Record<string, strin
  * a progress bar, and show the aligned stacks when it is done. */
 async function finishOpening(job: JobSummary, label: string): Promise<void> {
   const { setProgress, notify } = useLayers.getState();
-  setProgress({ label, fraction: job.progress });
-  while (job.status === "queued" || job.status === "running") {
-    await new Promise((r) => setTimeout(r, 300));
-    try {
-      job = await api.getJob(job.id);
-      setProgress({ label: job.message ? `${label} · ${job.message}` : label, fraction: job.progress });
-    } catch {
-      /* backend busy or restarted: try again */
-    }
-  }
+  job = await followJob(job, (j) =>
+    setProgress({ label: j.message ? `${label} · ${j.message}` : label, fraction: j.progress }));
   setProgress(null);
   if (job.status === "done") (job.result?.files ?? []).forEach((f) => useDatasets.getState().replaceFile(f));
   else if (job.status === "failed") notify(`Could not redo the drift corrections: ${job.error}`);

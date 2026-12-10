@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import {
-  api, type DatasetSummary, type DeconvolutionMethod, type DeconvolutionOptions, type FileSummary, type JobSummary,
+  api, followJob, type DatasetSummary, type DeconvolutionMethod, type DeconvolutionOptions, type FileSummary, type JobSummary,
 } from "../api/client";
 import { allDatasets, useDatasets } from "./datasets";
 import { useLayers } from "./layers";
@@ -26,8 +26,6 @@ export const METHODS: { id: DeconvolutionMethod; label: string; title: string }[
   { id: "fourier_ratio", label: "Fourier-ratio", title: "A background-removed core loss, by the low loss" },
   { id: "richardson_lucy", label: "Richardson–Lucy", title: "Iterative, by the low loss or its zero-loss peak" },
 ];
-
-const ACTIVE = new Set(["queued", "running"]);
 
 /** EELS spectrum images (incl. line scans) can be deconvolved. */
 export const canDeconvolve = (d: DatasetSummary) =>
@@ -133,18 +131,11 @@ export const useDeconvolution = create<DeconvStore>((set, get) => {
       const options = currentState(d).options;
       setStartError(d.id, null);
       try {
-        let job = await (rerun ? api.rerunDeconvolution(d.id, options) : api.deconvolve(d.id, options));
-        setJob(d.id, job);
-        // Polled here, not in the Process tab, so it finishes if the tab is closed.
-        while (ACTIVE.has(job.status)) {
-          await new Promise((r) => setTimeout(r, 300));
-          try {
-            job = await api.getJob(job.id);
-            setJob(d.id, job);
-          } catch {
-            /* backend busy or restarted: try again */
-          }
-        }
+        // Followed here, not in the Process tab, so it finishes if the tab is closed.
+        const job = await followJob(
+          await (rerun ? api.rerunDeconvolution(d.id, options) : api.deconvolve(d.id, options)),
+          (j) => setJob(d.id, j),
+        );
         if (job.status === "done" && job.result) {
           const { replaceFile, select } = useDatasets.getState();
           replaceFile(job.result.file);

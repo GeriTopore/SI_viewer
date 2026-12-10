@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import {
-  api, type CurveCatalogue, type CurveComponent, type CurveFitResult, type CurveModel, type CurveParam,
+  api, pollJob, type CurveCatalogue, type CurveComponent, type CurveFitResult, type CurveModel, type CurveParam,
   type DatasetSummary, type FitSource, type JobSummary,
 } from "../api/client";
 import { useDatasets } from "./datasets";
@@ -168,7 +168,7 @@ export async function startPixelFits(d: DatasetSummary, source: FitSource) {
 export async function pollPixelFits(d: DatasetSummary) {
   const st = stateOf(d);
   if (!st.job) return;
-  const job = await api.getJob(st.job.id);
+  const job = await pollJob(st.job);
   const { patch } = useCurveFit.getState();
   if (job.status === "done" && job.result) {
     useDatasets.getState().replaceFile(job.result.file);

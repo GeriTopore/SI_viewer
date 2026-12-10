@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import propagate
 from si_viewer.app import create_app
 from si_viewer.processing.filters import Filters, filter_image
 from si_viewer.processing.regions import window_label
@@ -138,7 +139,7 @@ def test_window_map_is_deleted_with_its_spectrum_image(client, spectrum_image_pa
     assert client.get(f"/api/datasets/{ds['id']}").status_code == 404
 
 
-def test_window_map_follows_rebinning(client, spectrum_image_path):
+def test_window_map_follows_rebinning_when_propagated(client, spectrum_image_path):
     entry = _open(client, spectrum_image_path)
     si = _si(entry)
     lo, hi, ax = _window(si)
@@ -146,7 +147,8 @@ def test_window_map_follows_rebinning(client, spectrum_image_path):
 
     r = client.post(f"/api/datasets/{si['id']}/rebin", json={"factors": [2, 2, 1]})
     assert r.status_code == 200, r.text
-    file = r.json()["file"]
+    assert _windows(r.json()["file"])[0]["revision"] == ds["revision"]  # out of date until propagated
+    file = propagate(client, si["id"])["file"]
     (now,) = _windows(file)
     si_now = r.json()["dataset"]
     # Same dataset, remade at the new size from the rebinned spectrum image.

@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchStackFrame, type Frame } from "../api/arrays";
+import { fetchStackFrame, fetchVolume, type Frame } from "../api/arrays";
+import { VolumeView, type Volume } from "../components/VolumeView";
+import { useDisplay } from "../state/display";
+import { shapeBounds, useSiState } from "../state/si";
 import { api, dataVersion, type DatasetSummary } from "../api/client";
 import { BASE_LAYER, LayeredViewer, type StackLayer } from "../components/LayeredViewer";
+import type { Transform } from "../components/ImageView";
+import { lineInRect, slabInRect, slabNormal, type Slab } from "../volume3d/slab";
 import { AlignmentSummary } from "../components/AlignmentSummary";
-import { initialColormap, useDatasets } from "../state/datasets";
+import { cropDataset, initialColormap, useDatasets } from "../state/datasets";
 import { formatValue } from "../format";
 import { ComponentSpectrum, ScreePlot } from "../components/PcaTabs";
 import { keptOf, usePca } from "../state/pca";
@@ -21,6 +26,8 @@ interface Request {
 const CACHE_SIZE = 32;
 // While dragging the slider, frames larger than this are fetched binned.
 const PREVIEW_MAX_SIZE = 1024;
+// The 3D view's volume is binned to at most this many pixels a side.
+const VOLUME_MAX_SIZE = 256;
 
 const keyOf = (r: Request) => (r.projection === "frame" ? `${r.index}@${r.bin}` : `${r.projection}`);
 
@@ -98,6 +105,260 @@ function usePanelFrames(panels: FramePanel[], projection: Projection, scrubbing:
   };
 }
 
+// The last volume fetched (one at a time: they are large), by dataset, data
+// version and region.
+type Fetched = { id: string; key: string; volume: Volume; bin: number; x0: number; y0: number };
+/** A slab of the 3D view in slice pixels (x, y): the part of the region
+ * between its planes, and where each plane crosses the region. */
+type SlabBounds = { band: [number, number][]; lines: [number, number][][] };
+let volumeCache: Fetched | null = null;
+// The 3D view follows a region once it has been still this long (ms).
+const REGION_SETTLE = 350;
+
+/** The region of ``ds``'s slices the 3D view shows, "x0,y0,x1,y1" (px), once
+ * it has stopped moving: the bounds of the selected region drawn on the
+ * slices, else of the last one shown; null (the whole slice) with none. */
+function useSettledRegion(ds: DatasetSummary) {
+  const { rois, selected } = useSiState(ds.id);
+  const shown = rois.filter((r) => r.visible);
+  const roi = shown.find((r) => r.id === selected) ?? shown[shown.length - 1];
+  const [width, height] = ds.signal_shape;
+  let region: string | null = null;
+  if (roi) {
+    const [x0, y0, x1, y1] = shapeBounds(roi.shape);
+    const box = [
+      Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)),
+      Math.min(width, Math.ceil(x1)), Math.min(height, Math.ceil(y1)),
+    ];
+    if (box[2] - box[0] >= 2 && box[3] - box[1] >= 2) region = box.join(",");
+  }
+  const [settled, setSettled] = useState(region);
+  useEffect(() => {
+    const t = setTimeout(() => setSettled(region), REGION_SETTLE);
+    return () => clearTimeout(t);
+  }, [region]);
+  return settled;
+}
+
+/** The 3D view of a stack of slices through the thickness: the region drawn
+ * on the slices (or all of them), in the colours and contrast of the slice shown (``displayKey``), with
+ * that slice outlined. */
+function VolumeTab({ ds, displayKey, slice, onSlab }: {
+  ds: DatasetSummary;
+  displayKey: string;
+  slice: number;
+  /** The slab set in the 3D view, in slice pixels (null: none). */
+  onSlab: (bounds: SlabBounds | null) => void;
+}) {
+  const region = useSettledRegion(ds);
+  const key = `${ds.id}:${dataVersion(ds)}:${region ?? "all"}`;
+  const [fetched, setFetched] = useState<Fetched | null>(volumeCache?.id === ds.id ? volumeCache : null);
+  const [error, setError] = useState<string | null>(null);
+  const display = useDisplay((s) => s.display[displayKey]);
+  useEffect(() => {
+    if (volumeCache?.key === key) return setFetched(volumeCache);
+    const abort = new AbortController();
+    const [x0, y0, x1, y1] = region ? region.split(",").map(Number) : [];
+    fetchVolume(ds.id, VOLUME_MAX_SIZE, abort.signal, region ? { x0, y0, x1, y1 } : undefined)
+      .then(({ bin, ...volume }) => {
+        volumeCache = { id: ds.id, key, volume, bin, x0: x0 ?? 0, y0: y0 ?? 0 };
+        setFetched(volumeCache);
+        setError(null);
+      })
+      .catch((e) => !isAbort(e) && setError((e as Error).message));
+    return () => abort.abort();
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [depthAxis, yAxis, xAxis] = ds.axes;
+  // The previous region stays on screen while the next one loads.
+  const current = fetched?.id === ds.id ? fetched : null;
+  const bin = current?.bin ?? 1;
+  // The slab (distances along its normal from the volume's centre, in axis
+  // units) back in slice pixels: the volume is the region binned, the
+  // remainder dropped.
+  const [slab, setSlab] = useState<Slab | null>(null);
+  useEffect(() => {
+    const v = current?.volume;
+    if (!slab || !v || !current) return onSlab(null);
+    const sx = xAxis?.scale || 1;
+    const sy = yAxis?.scale || 1;
+    const w = v.width * current.bin;
+    const h = v.height * current.bin;
+    const cx = current.x0 + w / 2;
+    const cy = current.y0 + h / 2;
+    const toPx = ([x, z]: [number, number]): [number, number] => [cx + x / sx, cy + z / sy];
+    const [nx, nz] = slabNormal(slab.angle);
+    const hx = (w * sx) / 2;
+    const hz = (h * sy) / 2;
+    onSlab({
+      band: slabInRect(slab, hx, hz).map(toPx),
+      lines: [slab.lo, slab.hi]
+        .map((d) => lineInRect(nx, nz, d, hx, hz))
+        .filter((ends): ends is [number, number][] => !!ends)
+        .map((ends) => ends.map(toPx)),
+    });
+  }, [slab, current]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => onSlab(null), []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (error) return <div className="placeholder">{error}</div>;
+  return (
+    <VolumeView
+      // Each dataset keeps its own 3D settings and camera.
+      key={ds.id}
+      stateKey={ds.id}
+      name={`${ds.title} 3D`}
+      volume={current?.volume ?? null}
+      spacing={[depthAxis?.scale ?? 1, (yAxis?.scale ?? 1) * bin, (xAxis?.scale ?? 1) * bin]}
+      units={xAxis?.units ?? ""}
+      display={display}
+      slice={slice}
+      onSlab={setSlab}
+    />
+  );
+}
+
+// Least distance (px) of a crop limit from the knob's middle, as the in-situ range slider's.
+const LIMIT_GAP = 12;
+
+type CropGrip = "knob" | "start" | "end";
+
+/** The frame slider while cropping, drawn as an in-situ series' frame range:
+ * the band of frames kept, a limit at each end (each dragged on its own) and
+ * the knob (the frame shown), which stays within the band. A press on the
+ * track moves the knob there. The limits' frames show while one is held. */
+function CropSlider({ n, crop, index, disabled, onCrop, onIndex, onScrub }: {
+  n: number;
+  crop: [number, number];
+  index: number;
+  disabled: boolean;
+  onCrop: (crop: [number, number]) => void;
+  onIndex: (i: number) => void;
+  onScrub: (on: boolean) => void;
+}) {
+  const track = useRef<HTMLDivElement>(null);
+  const [held, setHeld] = useState<CropGrip | null>(null);
+  const [s, e] = crop;
+  /** The pointer's position in frames along the track (0 … n). */
+  const frameAt = (clientX: number) => {
+    const r = track.current!.getBoundingClientRect();
+    return (Math.min(Math.max(clientX - r.left, 0), r.width) / Math.max(1, r.width)) * n;
+  };
+  const apply = (grip: CropGrip, at: number) => {
+    if (grip === "start") onCrop([Math.min(Math.max(Math.round(at), 0), e), e]);
+    else if (grip === "end") onCrop([s, Math.max(Math.min(Math.round(at) - 1, n - 1), s)]);
+    else onIndex(Math.min(Math.max(Math.floor(at), s), e));
+  };
+  const onDown = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || ev.button !== 0) return;
+    ev.preventDefault();
+    const grip = ((ev.target as HTMLElement).dataset.grip as CropGrip | undefined) ?? "knob";
+    if (grip === "knob") {
+      onScrub(true);
+      apply("knob", frameAt(ev.clientX));
+    }
+    setHeld(grip);
+    ev.currentTarget.setPointerCapture(ev.pointerId);
+  };
+  const onMove = (ev: React.PointerEvent<HTMLDivElement>) => {
+    if (held) apply(held, frameAt(ev.clientX));
+  };
+  const onUp = () => {
+    if (held === "knob") onScrub(false);
+    setHeld(null);
+  };
+  const pct = (k: number) => `${(k / n) * 100}%`;
+  // The limits stay clear of the knob, wherever it is in the band.
+  const knob = pct(index + 0.5);
+  const tips = held === "start" || held === "end";
+  return (
+    <div
+      className={`range-slider${disabled ? " disabled" : ""}${held ? " held" : ""}`}
+      onPointerDown={onDown}
+      onPointerMove={onMove}
+      onPointerUp={onUp}
+      onPointerCancel={onUp}
+      aria-label="Frames kept"
+    >
+      <div ref={track} className="range-track">
+        <div className="range-band" style={{ left: pct(s), width: pct(e + 1 - s) }} />
+        <div className="range-limit" data-grip="start" style={{ left: `min(${pct(s)}, calc(${knob} - ${LIMIT_GAP}px))` }}>
+          {tips && <span className="range-tip">{s + 1}</span>}
+        </div>
+        <div className="range-limit" data-grip="end" style={{ left: `max(${pct(e + 1)}, calc(${knob} + ${LIMIT_GAP}px))` }}>
+          {tips && <span className="range-tip">{e + 1}</span>}
+        </div>
+        <div className="range-centre" data-grip="knob" style={{ left: knob }} />
+      </div>
+    </div>
+  );
+}
+
+/** The slab of the 3D view drawn on the slices: its two bounds and a faint band. */
+function SlabOverlay({ t, bounds }: { t: Transform; bounds: SlabBounds }) {
+  const screen = (p: [number, number]) => t.toScreen(p[0], p[1]);
+  return (
+    <g className="slab-bounds">
+      <polygon points={bounds.band.map((p) => screen(p).join(",")).join(" ")} />
+      {bounds.lines.map(([a, b], i) => {
+        const [ax, ay] = screen(a);
+        const [bx, by] = screen(b);
+        return <line key={i} x1={ax} y1={ay} x2={bx} y2={by} />;
+      })}
+    </g>
+  );
+}
+
+type Sweep = NonNullable<NonNullable<DatasetSummary["plugin"]>["stack"]>["sweep"];
+
+// A parameter sweep's flattened frame index (C order, last axis fastest) as one index per axis.
+const unravel = (sweep: NonNullable<Sweep>, index: number) => {
+  let rest = index;
+  const at = sweep.map(() => 0);
+  for (let k = sweep.length - 1; k >= 0; k--) {
+    const m = sweep[k].values.length;
+    at[k] = rest % m;
+    rest = Math.floor(rest / m);
+  }
+  return at;
+};
+
+/** One slider per swept parameter; the frame index stays the single flattened one. */
+function SweepSliders({ sweep, index, disabled, onIndex, onScrub }: {
+  sweep: NonNullable<Sweep>;
+  index: number;
+  disabled: boolean;
+  onIndex: (i: number) => void;
+  onScrub: (scrubbing: boolean) => void;
+}) {
+  const at = unravel(sweep, index);
+  const set = (k: number, v: number) => {
+    const next = at.slice();
+    next[k] = v;
+    onIndex(next.reduce((acc, a, j) => acc * sweep[j].values.length + a, 0));
+  };
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
+      {sweep.map((s, k) => (
+        <div key={s.param} style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <input
+            type="range"
+            className="stack-slider"
+            min={0}
+            max={s.values.length - 1}
+            step={1}
+            value={at[k]}
+            disabled={disabled}
+            onChange={(e) => set(k, Number(e.target.value))}
+            onPointerDown={() => onScrub(true)}
+            onPointerUp={() => onScrub(false)}
+            onBlur={() => onScrub(false)}
+            aria-label={s.name}
+          />
+          <span className="stack-index">{s.name} {formatValue(s.values[at[k]])} {s.units}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function StackView({ ds, images, others = [] }: {
   ds: DatasetSummary;
   images: DatasetSummary[];
@@ -108,12 +369,19 @@ export function StackView({ ds, images, others = [] }: {
   const g = imageGeometry(ds, "signal");
   const previewBin = Math.max(1, Math.ceil(Math.max(g.width, g.height) / PREVIEW_MAX_SIZE));
 
-  const [index, setIndex] = useState(0);
+  // A plugin's stack can name its frames and projections, and start on one.
+  const names = ds.plugin?.stack;
+  const [index, setIndex] = useState(names?.start === "last" ? n - 1 : 0);
   // A PCA: its kept components' maps side by side.
   const [pcaGrid, setPcaGrid] = useState(false);
-  const [projection, setProjection] = useState<Projection>("frame");
+  const frameName = names?.frame ?? "Frame";
+  const framesName = names?.frames ?? "frames";
+  const sumName = names?.sum ?? "Sum";
+  const [projection, setProjection] = useState<Projection>(names?.initial ?? "frame");
   const [scrubbing, setScrubbing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The 3D tab's slab, drawn on the slices while it is set.
+  const [slabBounds, setSlabBounds] = useState<SlabBounds | null>(null);
 
   // Frames share one contrast setting (base key) so scrubbing doesn't flicker;
   // projections (with different ranges) get their own. The shown image is
@@ -127,7 +395,7 @@ export function StackView({ ds, images, others = [] }: {
   // At most one request in flight; when it lands, fetch whatever is wanted now.
   // Every frame that arrives is shown, so dragging stays responsive.
   const cache = useRef(new Map<string, Frame>());
-  const wanted = useRef<Request>({ index: 0, projection: "frame", bin: 1 });
+  const wanted = useRef<Request>({ index: 0, projection, bin: 1 });
   const inFlight = useRef(false);
 
   const remember = (key: string, f: Frame) => {
@@ -207,21 +475,28 @@ export function StackView({ ds, images, others = [] }: {
   };
   useEffect(() => setIndex((i) => Math.min(i, n - 1)), [n]);
 
+  // Cropping along the stack: the frames kept, first and last (null: not
+  // cropping). The frame shown stays between them.
+  const [crop, setCrop] = useState<[number, number] | null>(null);
+  const [first, last] = crop ?? [0, n - 1];
+  useEffect(() => setCrop((c) => c && [Math.min(c[0], n - 1), Math.min(c[1], n - 1)]), [n]);
+  useEffect(() => setIndex((i) => Math.min(Math.max(i, first), last)), [first, last]);
+
   // ←/→ step through frames (unless typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || isTyping(e)) return;
       if (projection !== "frame") return;
-      if (e.key === "ArrowRight") setIndex((i) => Math.min(n - 1, i + 1));
-      else if (e.key === "ArrowLeft") setIndex((i) => Math.max(0, i - 1));
-      else if (e.key === "Home") setIndex(0);
-      else if (e.key === "End") setIndex(n - 1);
+      if (e.key === "ArrowRight") setIndex((i) => Math.min(last, i + 1));
+      else if (e.key === "ArrowLeft") setIndex((i) => Math.max(first, i - 1));
+      else if (e.key === "Home") setIndex(first);
+      else if (e.key === "End") setIndex(last);
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [n, projection]);
+  }, [n, projection, first, last]);
 
   const isPca = ds.origin === "pca" && !!ds.pca;
   // A strain lattice fit: named frames (g1 x … O y) of different quantities.
@@ -260,45 +535,91 @@ export function StackView({ ds, images, others = [] }: {
       }));
   // In the grid the component shown is the panel being edited.
   const activeRequest = useMemo(() => (showGrid ? { key: componentKey(index) } : null), [showGrid, index]); // eslint-disable-line react-hooks/exhaustive-deps
-  const frameLabel = isPca && projection === "frame"
+  // A named stack's frame: where it is along its axis.
+  const stackAxis = names ? ds.axes.find((a) => a.navigate) : undefined;
+  const depth = stackAxis
+    ? names?.planes
+      ? `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)} ${stackAxis.units}`
+      : `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)}–${formatValue(stackAxis.offset + (index + 1) * stackAxis.scale)} ${stackAxis.units}`
+    : null;
+  const sweep = names?.sweep?.length ? names.sweep : undefined;
+  const sweepAt = sweep ? unravel(sweep, index) : [];
+  const frameLabel = sweep && projection === "frame"
+    ? sweep.map((s, k) => `${s.name} ${formatValue(s.values[sweepAt[k]])} ${s.units}`).join(" · ")
+    : isPca && projection === "frame"
     ? `Component ${index + 1} / ${n}${pctOf(index)}`
     : fitParts && projection === "frame"
-    ? `${fitParts[index] ?? `Frame ${index + 1}`} (${index + 1} / ${n})`
-    : (projection === "frame" ? `Frame ${index + 1} / ${n}` : `${projection} of ${n} frames`) +
+    ? `${fitParts[index] ?? `${frameName} ${index + 1}`} (${index + 1} / ${n})`
+    : (projection === "frame"
+        ? `${frameName} ${index + 1} / ${n}${depth ? ` · ${depth}` : ""}`
+        : projection === "sum" && names
+          ? `${sumName} · ${n} ${framesName}`
+          : `${projection} of ${n} ${framesName}`) +
       (alignment?.active ? " · aligned" : "");
 
   const stackBar = (
     <div className="stack-bar">
-      <input
-        type="range"
-        className="stack-slider"
-        min={0}
-        max={n - 1}
-        step={1}
-        value={index}
-        disabled={projection !== "frame" || showGrid}
-        onChange={(e) => setIndex(Number(e.target.value))}
-        onPointerDown={() => setScrubbing(true)}
-        onPointerUp={() => setScrubbing(false)}
-        onBlur={() => setScrubbing(false)}
-        aria-label="Frame"
-      />
-      <span className="stack-index">
+      {sweep ? (
+        <SweepSliders
+          sweep={sweep}
+          index={index}
+          disabled={projection !== "frame"}
+          onIndex={setIndex}
+          onScrub={setScrubbing}
+        />
+      ) : crop ? (
+        <CropSlider
+          n={n}
+          crop={crop}
+          index={index}
+          disabled={projection !== "frame" || showGrid}
+          onCrop={setCrop}
+          onIndex={setIndex}
+          onScrub={setScrubbing}
+        />
+      ) : (
+        <input
+          type="range"
+          className="stack-slider"
+          min={0}
+          max={n - 1}
+          step={1}
+          value={index}
+          disabled={projection !== "frame" || showGrid}
+          onChange={(e) => setIndex(Number(e.target.value))}
+          onPointerDown={() => setScrubbing(true)}
+          onPointerUp={() => setScrubbing(false)}
+          onBlur={() => setScrubbing(false)}
+          aria-label={frameName}
+        />
+      )}
+      {!sweep && <span className="stack-index" title={crop ? "Frame / frames; the frames kept" : undefined}>
         {index + 1} / {n}
-      </span>
+        {crop && <span className="stack-crop-range"> · {crop[0] + 1}–{crop[1] + 1}</span>}
+      </span>}
       {/* A lattice fit's frames are different quantities: no mean or sum. */}
       {!fitParts && <div className="segmented" role="group" aria-label="Projection">
-        {(["frame", "mean", "sum"] as Projection[]).map((p) => (
+        {(names?.projections === false ? ["frame"] : ["frame", "mean", "sum"] as Projection[]).map((p) => (
           <button
             key={p}
             className={projection === p ? "active" : undefined}
             aria-pressed={projection === p}
-            onClick={() => setProjection(p)}
+            onClick={() => setProjection(p as Projection)}
           >
-            {p === "frame" ? "Frame" : p === "mean" ? "Mean" : "Sum"}
+            {p === "frame" ? frameName : p === "mean" ? "Mean" : sumName}
           </button>
         ))}
       </div>}
+      {n > 1 && !sweep && (
+        <button
+          className={crop ? "active" : undefined}
+          aria-pressed={!!crop}
+          onClick={() => setCrop(crop ? null : [0, n - 1])}
+          title="Frames to keep"
+        >
+          Crop
+        </button>
+      )}
       {isPca && (
         <button
           className={showGrid ? "active" : undefined}
@@ -348,8 +669,8 @@ export function StackView({ ds, images, others = [] }: {
                 key: `${ds.id}:${projection}`,
                 label: ds.title,
                 frame,
-                // A PCA's maps (and a lattice fit's components) differ in range: each is auto-contrasted as it is shown.
-                version: (isPca || fitParts) && projection === "frame" ? `${ds.filter_rev}:${shown?.index ?? index}` : String(ds.filter_rev),
+                // A PCA's maps (and a lattice fit's components, a sweep's frames) differ in range: each is auto-contrasted as it is shown.
+                version: (isPca || fitParts || names?.sweep?.length) && projection === "frame" ? `${ds.filter_rev}:${shown?.index ?? index}` : String(ds.filter_rev),
                 colormap: () => initialColormap(ds),
                 source: ds,
               }
@@ -368,7 +689,18 @@ export function StackView({ ds, images, others = [] }: {
         error={error}
         footer={stackBar}
         overlays={false}
+        imageMenu={() => crop ? [{
+          label: `Crop ${ds.title} to frames ${crop[0] + 1}–${crop[1] + 1}`,
+          title: "A new dataset of these frames",
+          onSelect: () => void cropDataset(ds, { frames: crop }),
+        }] : []}
+        renderOverlay={slabBounds ? (t) => <SlabOverlay t={t} bounds={slabBounds} /> : undefined}
         bottomTabs={[
+          ...(ds.ptycho ? [{
+            id: "volume" as const,
+            label: "3D",
+            content: <VolumeTab ds={ds} displayKey={`${ds.id}:${projection}`} slice={index} onSlab={setSlabBounds} />,
+          }] : []),
           ...(alignment ? [{ id: "alignment" as const, label: "Alignment", content: <AlignmentSummary ds={ds} calX={g.calX} /> }] : []),
           ...(isPca
             ? [

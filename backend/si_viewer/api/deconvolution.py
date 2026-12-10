@@ -112,12 +112,10 @@ def _submit(request: Request, src, dd, options: DeconvolutionOptions) -> dict:
         if dd is None:
             ds = session.add_deconvolved(src, options, signal)
         else:
-            if dd.id not in session.datasets:
-                raise ValueError(f"{dd.title} was deleted while it was deconvolved")
             ds = session.replace_deconvolved(dd, options, signal)
         return {"file": session.file_of(src).summary(session), "dataset_id": ds.id}
 
-    return request.app.state.jobs.submit("deconvolution", f"Deconvolve {src.title}", run).summary()
+    return request.app.state.jobs.submit("deconvolution", f"Deconvolve {src.title}", run, watch=[src, ll, dd]).summary()
 
 
 @router.post("/api/datasets/{dataset_id}/deconvolution")

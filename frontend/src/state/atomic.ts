@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type AtomicOutput, type DatasetSummary, type FftPeakOptions, type FileSummary, type FourierSettings, type JobSummary } from "../api/client";
+import { api, followJob, type AtomicOutput, type DatasetSummary, type FftPeakOptions, type FileSummary, type FourierSettings, type JobSummary } from "../api/client";
 import { useDatasets } from "./datasets";
 
 /** An FFT peak: a spatial frequency in cycles per image pixel (y down, x
@@ -158,8 +158,6 @@ export function usedPeaks(st: AtomicState): { n: number; f: [number, number] }[]
 /** Which made map to show first: the strain tensor's εxx, else ε∥, the phase or the amplitude. */
 const SHOW_FIRST = ["exx", "strain-par", "phase", "amplitude", "grating"];
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** Make the Fourier-filtered maps (a job), then bring them into the dataset
  * list and show the most telling one. */
 export async function makeFourierMaps(d: DatasetSummary) {
@@ -169,19 +167,13 @@ export async function makeFourierMaps(d: DatasetSummary) {
   const tensor = st.tensor && used.length === 2 ? ([used[0].n, used[1].n] as [number, number]) : null;
   patch(d.id, { fourierError: null });
   try {
-    let job = await api.atomicFourier(d.id, {
+    const job = await followJob(await api.atomicFourier(d.id, {
       ...st.fourier,
       peaks: Object.fromEntries(used.map(({ n, f }) => [String(n), f])),
       per_peak: st.outputs.length ? used.map(({ n }) => n) : [],
       outputs: st.outputs,
       tensor,
-    });
-    patch(d.id, { job });
-    while (job.status === "queued" || job.status === "running") {
-      await sleep(400);
-      job = await api.getJob(job.id);
-      patch(d.id, { job });
-    }
+    }), (job) => patch(d.id, { job }), 400);
     if (job.status === "done" && job.result) {
       const result = job.result as { file: FileSummary; ids: string[] };
       useDatasets.getState().replaceFile(result.file);

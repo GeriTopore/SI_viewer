@@ -93,7 +93,7 @@ def polar_transform(dataset_id: str, body: PolarBody, request: Request) -> dict:
             raise RuntimeError(str(e))
         return {"file": session.file_of(cube).summary(session), "id": made.id}
 
-    return request.app.state.jobs.submit("polar", f"Polar transform of {cube.title}", run).summary()
+    return request.app.state.jobs.submit("polar", f"Polar transform of {cube.title}", run, watch=[cube]).summary()
 
 
 class MatchBody(BaseModel):
@@ -197,7 +197,7 @@ def orientation_map_run(dataset_id: str, body: MapBody, request: Request) -> dic
         made = session.set_orientation_map(ds, results, record)
         return {"file": session.file_of(ds).summary(session), "id": made.id}
 
-    return request.app.state.jobs.submit("orientation-map", f"Orientation map of {ds.title}", run).summary()
+    return request.app.state.jobs.submit("orientation-map", f"Orientation map of {ds.title}", run, watch=[ds, polar]).summary()
 
 
 class MapAtBody(BaseModel):

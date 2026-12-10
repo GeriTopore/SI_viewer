@@ -61,7 +61,8 @@ def post_zlp_alignment(dataset_id: str, body: ZlpBody, request: Request) -> dict
             "shift": result.mean_shift,
         }
 
-    return request.app.state.jobs.submit("zlp-alignment", f"ZLP alignment of {ll.title}", run).summary()
+    return request.app.state.jobs.submit("zlp-alignment", f"ZLP alignment of {ll.title}", run,
+                                         watch=[ll, *session.zlp_followers(ll)]).summary()
 
 
 class ShiftBody(BaseModel):

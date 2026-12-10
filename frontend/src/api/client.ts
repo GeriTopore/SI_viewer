@@ -3,6 +3,37 @@
 export type Technique = "EDS" | "EELS";
 export type TechniqueSource = "metadata" | "dm_tag" | "energy_axis" | "user";
 
+/** A dataset made by a plugin; ``item`` when it is a tree item, not data. */
+export interface DatasetPlugin {
+  id: string;
+  item?: string;
+  label?: string;
+  detail?: string | null;
+  settings: Record<string, unknown>;
+  /** The colormap it is first shown in. */
+  colormap?: string;
+  /** Contrast redone whenever its data is redrawn in place (a new
+   * ``data_rev``), not only on a new revision. */
+  recontrast?: boolean;
+  /** What a stack's frames and projections are called. */
+  stack?: {
+    frame: string;
+    frames: string;
+    sum: string;
+    initial?: "frame" | "mean" | "sum";
+    /** Open on the last frame. */
+    start?: "last";
+    /** False: no Mean or Sum (they would mean nothing). */
+    projections?: boolean;
+    /** Frames are planes at a depth, not ranges of it. */
+    planes?: boolean;
+    /** Frames are a parameter sweep: its axes (C order, last fastest) and their values. */
+    sweep?: { param: string; name: string; units: string; values: number[] }[];
+  };
+  /** The processes of its data kind that don't apply to it. */
+  hidden_processes?: string[];
+}
+
 /** A crystal structure read from a CIF (as orix's Phase.from_cif). */
 export interface StructureInfo {
   name: string;
@@ -123,7 +154,8 @@ export interface TemplatesInfo {
   options: TemplateOptions;
 }
 
-export type DatasetKind = "image" | "stack" | "spectrum" | "spectrum_image" | "4dstem" | "other";
+/** ``item``: a plugin's tree item, not data. */
+export type DatasetKind = "image" | "stack" | "spectrum" | "spectrum_image" | "4dstem" | "other" | "item";
 
 /** What an in-situ series dataset holds: one frame, or the mean/sum of frames
  * start…end (0-based, inclusive). */
@@ -576,11 +608,41 @@ export interface EelsPartner {
   group: string | null;
 }
 
+/** One redo of a propagation, in order (each after its source). */
+export interface PropagationStep {
+  id: string;
+  title: string;
+  process: string;
+  source: string;
+  source_title: string;
+  /** Estimated seconds. */
+  seconds: number;
+  /** Why it can't be redone (then it and what is made from it stay out of date). */
+  reason: string | null;
+  /** Its settings the source's new grid changes: current → suggested. */
+  params: PropagationParam[];
+}
+
+/** A setting of a redo that follows the source's grid (pixels, channels). */
+export interface PropagationParam {
+  name: string;
+  label: string;
+  unit: string;
+  current: number | string | null;
+  new: number | string | null;
+  /** How the new value was found, e.g. "÷ 4: pattern binned ×4". */
+  rule: string | null;
+  /** No exact rule, or the value had to be clamped: for the user to decide. */
+  check: boolean;
+  integer: boolean;
+}
+
 export interface DatasetSummary {
   id: string;
   file_id: string;
   title: string;
   kind: DatasetKind;
+  plugin?: DatasetPlugin | null;
   signal_type: string;
   is_element_map: boolean;
   navigation_shape: number[];
@@ -589,6 +651,8 @@ export interface DatasetSummary {
   nbytes: number;
   lazy: boolean;
   axes: Axis[];
+  /** What the values are (HyperSpy's Signal.quantity, e.g. "Shift (px)"). */
+  signal_quantity?: string | null;
   /** Present for EDS spectra and spectrum images. */
   eds: EdsInfo | null;
   /** Spectra and spectrum images only; null when unknown (or not a spectrum). */
@@ -709,6 +773,11 @@ export interface DatasetSummary {
   parent_id: string | null;
   /** Bumped when the data is recomputed or rebinned. */
   revision: number;
+  /** Made by a process that can be redone: its source and that source's
+   * revision then (out of date when the source's is another). */
+  made_from?: { id: string; rev: number } | null;
+  /** Out of date: made from data (or a calibration) its source no longer has. */
+  stale?: boolean;
   /** Bumped when the data is replaced by other data of the same kind (the next
    * frame of an in-situ series): refetch, but keep contrast and zoom. */
   data_rev: number;
@@ -731,6 +800,8 @@ export interface DatasetSummary {
   derived_from: string | null;
   /** The survey image of a spectrum imaging run: the rectangles GMS drew on it. */
   survey: { regions: SurveyRegion[] } | null;
+  /** Slices through the sample thickness (a ptychography reconstruction): a 3D view too. */
+  ptycho?: boolean;
   /** DPC images: how they were made. */
   dpc: (DpcSettings & { output: "colour" | "x" | "y" | "idpc" }) | null;
   /** PCA (origin "pca", "pca-factors", "pca-denoised"): how it was made. */
@@ -1070,9 +1141,10 @@ export type FitQuantity = "counts" | "at%";
  * it changes. An in-situ sum is on another scale than a frame or a mean, and
  * grows with the frames summed, so switching to or from it, or changing its
  * range, changes it too. */
-export const contrastVersion = (d: Versioned) => {
+export const contrastVersion = (d: Versioned & { plugin?: DatasetPlugin | null }) => {
   const v = d.insitu?.view;
-  return `${d.revision}.${d.filter_rev}${v?.mode === "sum" ? `.sum${v.start}-${v.end}` : ""}`;
+  const redrawn = d.plugin?.recontrast ? `.d${d.data_rev ?? 0}` : "";
+  return `${d.revision}.${d.filter_rev}${v?.mode === "sum" ? `.sum${v.start}-${v.end}` : ""}${redrawn}`;
 };
 
 /** Options of a spectrum fit (exSpy EDS model). */
@@ -1213,6 +1285,8 @@ export interface FileSummary {
   raw_missing?: boolean;
   /** Opened from a copy of its raw file embedded in a saved analysis. */
   embedded?: boolean;
+  /** A plugin's project: ``path`` is its folder. */
+  plugin?: { id: string; type: string } | null;
   datasets: DatasetSummary[];
 }
 
@@ -1328,7 +1402,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
@@ -1343,6 +1417,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, detail);
   }
   return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+/** Whether a job is still queued or running. */
+export const jobActive = (job: JobSummary) => job.status === "queued" || job.status === "running";
+
+/** ``job`` as it is now. One the server no longer knows (it restarted)
+ * comes back failed, so nothing waits for it forever; other errors (server
+ * busy, network) are thrown. */
+export async function pollJob(job: JobSummary): Promise<JobSummary> {
+  try {
+    return await api.getJob(job.id);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return { ...job, status: "failed", error: "The server restarted: the job was lost" };
+    throw e;
+  }
+}
+
+/** Poll ``job`` until it ends, with ``onUpdate`` at each state (the first
+ * too); returns how it ended. A poll that fails is tried again. */
+export async function followJob(
+  job: JobSummary, onUpdate?: (job: JobSummary) => void, everyMs = 300,
+): Promise<JobSummary> {
+  onUpdate?.(job);
+  while (jobActive(job)) {
+    await new Promise((r) => setTimeout(r, everyMs));
+    try {
+      job = await pollJob(job);
+    } catch {
+      continue;
+    }
+    onUpdate?.(job);
+  }
+  return job;
 }
 
 /** A curve of an exported plot (matplotlib); null values are gaps. */
@@ -1486,6 +1593,7 @@ export const api = {
     }),
   closeFile: (id: string) => request<void>(`/api/files/${id}`, { method: "DELETE" }),
   getDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}`),
+  propagation: (id: string) => request<{ steps: PropagationStep[]; seconds: number }>(`/api/datasets/${id}/propagation`),
   loadDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}/load`, { method: "POST" }),
   navigators: (id: string) => request<NavigatorSource[]>(`/api/datasets/${id}/navigators`),
   calibrate: (id: string, axes: AxisCalibration[]) =>
@@ -1715,11 +1823,12 @@ export const api = {
   structurePlots: (id: string) => request<StructurePlots>(`/api/datasets/${id}/structure/plots`),
   findBeam: (id: string, options: object) =>
     request<JobSummary>(`/api/datasets/${id}/4d/beam/find`, { method: "POST", body: JSON.stringify({ options }) }),
-  /** Shift every pattern so the beam is at the centre (a job; not ``inPlace``: a copy). */
-  centreBeam: (id: string, plane: object, inPlace: boolean) =>
+  /** Shift every pattern so the beam is at the centre (a job; not ``inPlace``: a copy),
+   * or (``move`` "axes") only put the pattern axes' 0 on the beam. */
+  centreBeam: (id: string, plane: object, inPlace: boolean, move: "patterns" | "axes" = "patterns") =>
     request<JobSummary>(`/api/datasets/${id}/4d/beam/centre`, {
       method: "POST",
-      body: JSON.stringify({ plane, in_place: inPlace }),
+      body: JSON.stringify({ plane, in_place: inPlace, move }),
     }),
   /** Subtract the background of every pattern of 4D-STEM data (a job), in place or as a copy. */
   subtractBackground: (id: string, options: object, inPlace: boolean) =>
@@ -1734,7 +1843,8 @@ export const api = {
   listJobs: (recent = 3) => request<JobSummary[]>(`/api/jobs?recent=${recent}`),
   /** A new spectrum image under ``id``, cropped to a rectangle (navigation
    * pixels, as a region's spectrum) and/or an energy window. */
-  cropDataset: (id: string, crop: { region?: object; lo?: number; hi?: number }) =>
+  /** ``frames``: a stack's first and last frames kept (0-based). */
+  cropDataset: (id: string, crop: { region?: object; lo?: number; hi?: number; frames?: [number, number] }) =>
     request<{ id: string; file: FileSummary }>(`/api/datasets/${id}/crop`, { method: "POST", body: JSON.stringify(crop) }),
   /** Job: decompose a spectrum image; its result's ``pca_id`` is the PCA made (or remade). */
   startPca: (id: string, options: PcaOptions, normalise: PcaInfo["normalise"] = null) =>
@@ -1795,8 +1905,9 @@ export const api = {
       candidates: DpcCandidate[];
       choice: Record<string, string>;
       settings: DpcSettings | null;
-      /** The detector rotation recorded in the file (degrees), if any. */
-      recorded: number | null;
+      /** The detector orientation recorded with the images, if any: from the
+       * detector record (e.g. a simulation's) or a Velox file's rotation. */
+      recorded: { theta: number; mirror: boolean } | null;
     }>(
       `/api/datasets/${id}/dpc`,
     ),
@@ -1807,7 +1918,7 @@ export const api = {
       body: JSON.stringify({ inputs, normalise }),
     }),
   /** Make (or make again) DPC x, DPC y and iDPC images. */
-  refineFftPeaks: (id: string, peaks: [number, number][], options: FftPeakOptions) =>
+  refineFftPeaks: (id: string, peaks: [number, number][], options: FftPeakOptions & { pattern?: "log" | "abs" }) =>
     request<{ peaks: RefinedPeak[]; shape: [number, number] }>(`/api/datasets/${id}/atomic/fft-peaks`, {
       method: "POST",
       body: JSON.stringify({ peaks, ...options }),
@@ -1889,10 +2000,10 @@ export const api = {
       `/api/datasets/${id}/atomic/pld/detect`,
       { method: "POST", body: JSON.stringify(body) },
     ),
-  pldReference: (id: string, peaks: [number, number][], radius: number) =>
+  pldReference: (id: string, peaks: [number, number][], radius: number, window = 9, blur = 1) =>
     request<{ file: FileSummary; ids: string[]; peaks: RefinedPeak[] }>(`/api/datasets/${id}/atomic/pld/reference`, {
       method: "POST",
-      body: JSON.stringify({ peaks, radius }),
+      body: JSON.stringify({ peaks, radius, window, blur }),
     }),
   pldDisplacements: (columns: string, threshold: number) =>
     request<JobSummary>(`/api/datasets/${columns}/atomic/pld/displacements`, {

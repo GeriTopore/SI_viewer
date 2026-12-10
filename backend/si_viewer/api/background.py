@@ -117,13 +117,11 @@ def _submit(request: Request, src, bg, options: BackgroundOptions) -> dict:
         if bg is None:
             ds = session.add_background(src, options, result)
         else:
-            if bg.id not in session.datasets:
-                raise ValueError(f"{bg.title} was deleted while the background was removed")
             ds = session.replace_background(bg, options, result)
         return {"file": session.file_of(src).summary(session), "dataset_id": ds.id}
 
     title = f"Remove the background of {src.title}"
-    return request.app.state.jobs.submit("background", title, run).summary()
+    return request.app.state.jobs.submit("background", title, run, watch=[src, bg]).summary()
 
 
 @router.post("/api/datasets/{dataset_id}/background")

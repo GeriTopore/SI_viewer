@@ -1,0 +1,823 @@
+// STEM imaging of a Potential: the probe and scan form (a flexible annular
+// detector: the scattering kept to the sampling's limit), images of a run's
+// detectors generated from its polar data, and post-processing of its images.
+
+const API = "/api/plugins/abtem";
+const ENERGY = { initial: 300, min: 20, max: 1000 };
+const STEM = {
+  semiangle: 20,
+  // The cell a probe is given by default, so it doesn't wrap into itself.
+  probeExtent: 20,
+  maxTile: 64,
+  minSampling: 0.01,
+  step: 1,
+  maxGpts: 4096,
+  maxBytes: 2 * 1024 ** 3,
+  batchBytes: 256 * 1024 ** 2,
+  // A segmented detector's rings and segments per ring at most (the backend's).
+  maxRings: 8,
+  maxSegments: 32,
+};
+// Detectors to add: abTEM's scan and detect walkthrough (BF, MAADF, HAADF; the
+// quickstart's BF is 0 to the convergence), the usual ABF, half to all of the
+// convergence, and ADF, the convergence to the largest angle. Their angles follow
+// the convergence until edited; outer angles are cut to what the sampling allows.
+const DETECTORS = [
+  { name: "BF", inner: () => 0, outer: (alpha) => alpha, title: "0 to the convergence" },
+  { name: "ABF", inner: (alpha) => alpha / 2, outer: (alpha) => alpha, title: "Half to all of the convergence" },
+  { name: "ADF", inner: (alpha) => alpha, outer: (alpha, limit) => limit, title: "The convergence to the largest angle" },
+  { name: "MAADF", inner: () => 50, outer: () => 120, title: "50–120 mrad" },
+  { name: "HAADF", inner: () => 90, outer: () => 200, title: "90–200 mrad" },
+];
+const CUSTOM = { name: "Detector", inner: (alpha) => alpha, outer: (alpha, limit) => limit };
+// The detectors listed to generate on each run, and each potential's probe CTF, kept while the page is open.
+const detectorLists = new Map();
+const probeChoice = new Map();
+const detectorChoice = new Map();
+// A segmented detector as it starts: one ring of four quadrants (as for DPC),
+// over the bright-field disc (outer empty: the probe's convergence).
+const SEGMENTED_DEFAULT = { inner: "", outer: "", rings: "1", segments: "4", rotation: "" };
+// The STEM process's detector choices.
+const DETECTOR_KINDS = [
+  { key: "annular", label: "Annular", title: "A flexible annular detector: the scattering kept, images of any annulus made afterwards" },
+  { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: an image per segment (e.g. for DPC)" },
+  { key: "pixelated", label: "Pixelated", title: "A diffraction pattern at every position: 4D-STEM data" },
+];
+let detectorId = 0;
+const ANTIALIAS = 2 / 3;
+const BYTES = ["B", "kB", "MB", "GB"];
+
+// Badge colours of the STEM objects: apart from the app's and the plugin's.
+export const STEM_BADGES = {
+  stem: "#b2749a",
+  bf: "#857b56",
+  abf: "#47362e",
+  adf: "#7a994c",
+  maadf: "#644970",
+  haadf: "#7c0899",
+  detector: "#04470a",
+  segment: "#1f6f8b",
+};
+
+/** Detector rows with their angles: those typed, else their preset's at
+ * convergence ``alpha`` (the outer cut to ``top``), and whether they can be used. */
+const resolved = (rows, alpha, top) => rows.map((r) => {
+  const preset = DETECTORS.find((p) => p.name === r.preset) ?? CUSTOM;
+  const inner = r.inner ?? num(alpha > 0 ? preset.inner(alpha) : 0, 2);
+  const outer = r.outer ?? num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2);
+  const ok = inner.trim() !== "" && outer.trim() !== "" && Number(inner) >= 0 && Number(inner) < Number(outer);
+  return { ...r, inner, outer, ok, beyond: Number(outer) > top };
+});
+/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set. */
+const lensSummary = (s) => [
+  `${num(s.energy_kv)} kV`, `${num(s.semiangle, 1)} mrad`, `Δf ${num(s.defocus, 1)} Å`, `Cs ${num(s.cs_um, 2)} µm`,
+  s.c5_mm ? `C5 ${num(s.c5_mm, 2)} mm` : null,
+  s.astigmatism ? `A1 ${num(s.astigmatism, 1)} Å at ${num(s.astigmatism_angle, 1)}°` : null,
+].filter(Boolean).join(" · ");
+// A detector's badge colour: its name's own, or the generic one (as the run's images get).
+const badgeOf = (name) => STEM_BADGES[DETECTORS.some((p) => p.name === name) ? name.toLowerCase() : "detector"];
+const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
+const num = (x, digits = 4) => String(+Number(x).toFixed(digits));
+const size = (bytes) => {
+  let i = 0;
+  while (bytes >= 1024 && i < BYTES.length - 1) {
+    bytes /= 1024;
+    i += 1;
+  }
+  return `${bytes < 10 && i > 0 ? bytes.toFixed(1) : Math.round(bytes)} ${BYTES[i]}`;
+};
+
+// The scan area as a rectangle on a potential's view (data pixels). The view
+// shows x to the right and y up, so the scan's y fractions count from the bottom.
+const scanRectKey = (d) => `abtem-stem-scan:${d.id}`;
+const rectOf = (a, b, width, height) => ({ x0: a[0] * width, x1: b[0] * width, y0: (1 - b[1]) * height, y1: (1 - a[1]) * height });
+const fractionsOf = (r, width, height) => [[r.x0 / width, 1 - r.y1 / height], [r.x1 / width, 1 - r.y0 / height]];
+const sameRect = (r, q) => !!r && !!q && ["x0", "x1", "y0", "y1"].every((k) => Math.abs(r[k] - q[k]) < 1e-6);
+
+export function activateStem(host, { useProjectCtfs, ctfLabel }) {
+  const { React } = host;
+  const h = React.createElement;
+
+  const row = (label, value, title, key = label) => [
+    h("dt", { key: `${key}-t`, title }, label),
+    h("dd", { key: `${key}-d` }, value),
+  ];
+
+  const detectorWarnings = (rows, upTo) => [
+    ...rows.filter((x) => !x.ok).map((x) => h("p", { key: `${x.id}-order`, className: "model-warning small" }, `${x.name}: inner below outer`)),
+    ...rows.filter((x) => x.ok && x.beyond).map((x) => h("p", { key: `${x.id}-beyond`, className: "model-warning small" }, `${x.name}: outer up to ${upTo}`)),
+  ];
+
+  /** The detectors: ``fixed`` ones already made (shown as they are), then
+   * ``rows`` (``resolved``), renamed with a double-click and removed with ×,
+   * and + Detector ▾ to add one from the presets or named by the user. */
+  function DetectorList({ fixed = [], rows, setRows, top, disabled }) {
+    const [renaming, setRenaming] = React.useState(null);
+    const [menu, setMenu] = React.useState(null);
+    const edit = (id, change) => setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
+    const add = (preset) => {
+      detectorId += 1;
+      const id = `detector-${detectorId}`;
+      setRows((all) => [...all, { id, name: preset?.name ?? CUSTOM.name, preset: preset?.name ?? null, inner: null, outer: null }]);
+      if (!preset) setRenaming(id);
+    };
+    const have = new Set([...fixed, ...rows].map((x) => x.name));
+    const items = [
+      ...DETECTORS.map((p) => ({ label: p.name, title: p.title, checked: have.has(p.name), onSelect: () => add(p) })),
+      { label: "Custom", title: "Named by you; the convergence to the largest angle", onSelect: () => add(null) },
+    ];
+    const angle = (label, value, set, extra) => h("input", {
+      className: "cell-input", type: "number", min: 0, step: 1, value, disabled, "aria-label": label,
+      onChange: (e) => set(e.target.value), ...extra,
+    });
+    const swatch = (name) => h("span", { className: "layer-swatch", style: { background: badgeOf(name) } });
+    return h(React.Fragment, null,
+      h("p", { className: "process-heading small", title: "Inner and outer angles (mrad)" }, "Detectors"),
+      h("ul", { className: "group-list" },
+        fixed.map((x, i) => h("li", { key: `fixed-${i}`, className: "layer-row stem-detector made", title: "Already made" },
+          swatch(x.name),
+          h("span", { className: "layer-label" }, x.name),
+          h("span", { className: "stem-angle" }, num(x.inner, 2)),
+          h("span", { className: "stem-angle" }, num(x.outer, 2)),
+          h("span", null))),
+        rows.map((x) => h("li", { key: x.id, className: "layer-row stem-detector", title: "Double-click the name to rename" },
+          swatch(x.name),
+          renaming === x.id
+            ? h("input", {
+              className: "cell-input", autoFocus: true, defaultValue: x.name, maxLength: 24, "aria-label": "Detector name",
+              onFocus: (e) => e.target.select(),
+              onBlur: (e) => {
+                const name = e.target.value.trim();
+                if (name) edit(x.id, { name });
+                setRenaming(null);
+              },
+              onKeyDown: (e) => {
+                if (e.key === "Enter") e.target.blur();
+                if (e.key === "Escape") setRenaming(null);
+              },
+            })
+            : h("span", { className: "layer-label", onDoubleClick: () => !disabled && setRenaming(x.id) }, x.name),
+          angle(`${x.name} inner`, x.inner, (v) => edit(x.id, { inner: v })),
+          angle(`${x.name} outer`, x.outer, (v) => edit(x.id, { outer: v }), { max: top || undefined }),
+          h("button", {
+            className: "icon-button", title: `Remove ${x.name}`, disabled,
+            onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
+          }, "×")))),
+      h("div", { className: "virtual-row" },
+        h("button", {
+          className: "secondary",
+          "aria-haspopup": "menu",
+          disabled,
+          onMouseDown: (e) => menu && e.stopPropagation(),
+          onClick: (e) => {
+            if (menu) return setMenu(null);
+            const r = e.currentTarget.getBoundingClientRect();
+            return setMenu({ x: r.left, y: r.bottom + 4 });
+          },
+        }, "+ Detector ▾"),
+        menu && h(host.ContextMenu, { x: menu.x, y: menu.y, items, onClose: () => setMenu(null) })));
+  }
+
+  /** The names of a segmented detector's segments, ring by ring (as the
+   * backend's): A, B, … with one ring; 1A, 1B, …, 2A, … with more. */
+  const segmentNames = (rings, segments) => {
+    const letters = Array.from({ length: segments }, (_, k) => (k < 26 ? String.fromCharCode(65 + k) : `S${k + 1}`));
+    return rings === 1 ? letters : Array.from({ length: rings }, (_, r) => letters.map((x) => `${r + 1}${x}`)).flat();
+  };
+
+  /** A segmented detector in the diffraction plane, as abTEM bins it: the
+   * annulus ``inner``–``outer`` (mrad) cut into ``rings`` and ``segments``,
+   * segment A from ``rotation``° counter-clockwise from +kx (ky up, as the
+   * images show x and y); the probe's bright-field disc (``alpha``) dashed,
+   * the sampling's limit (``top``) dotted. */
+  function SegmentSchematic({ inner, outer, rings, segments, rotation, alpha, top }) {
+    const size = 200;
+    const c = size / 2;
+    const R = 84;
+    // The scale: the detector and the bright-field disc fill it (the
+    // sampling's limit is drawn only when it is that close; else in the caption).
+    const span = Math.max(outer, alpha) * 1.15 || 1;
+    const showLimit = top > 0 && top <= span;
+    const rad = (mrad) => (mrad / span) * R;
+    const pt = (r, deg) => [c + r * Math.cos((deg * Math.PI) / 180), c - r * Math.sin((deg * Math.PI) / 180)];
+    const f = (x) => x.toFixed(2);
+    const names = segmentNames(rings, segments);
+    const dr = (outer - inner) / rings;
+    const da = 360 / segments;
+    const regions = [];
+    for (let r = 0; r < rings; r++) {
+      for (let k = 0; k < segments; k++) {
+        const r0 = rad(inner + r * dr);
+        const r1 = rad(inner + (r + 1) * dr);
+        const a0 = rotation + k * da;
+        const a1 = a0 + da;
+        let d;
+        if (segments === 1) {
+          // A whole ring: two circles, the inner one cut out.
+          const circle = (q) => `M${f(c + q)} ${f(c)}A${f(q)} ${f(q)} 0 1 0 ${f(c - q)} ${f(c)}A${f(q)} ${f(q)} 0 1 0 ${f(c + q)} ${f(c)}Z`;
+          d = circle(r1) + (r0 > 0 ? circle(r0) : "");
+        } else {
+          // Counter-clockwise on screen (y down): sweep 0 outwards, 1 back.
+          const large = da > 180 ? 1 : 0;
+          const [x0, y0] = pt(r1, a0);
+          const [x1, y1] = pt(r1, a1);
+          const [x2, y2] = pt(r0, a1);
+          const [x3, y3] = pt(r0, a0);
+          d = `M${f(x0)} ${f(y0)}A${f(r1)} ${f(r1)} 0 ${large} 0 ${f(x1)} ${f(y1)}`
+            + (r0 > 0 ? `L${f(x2)} ${f(y2)}A${f(r0)} ${f(r0)} 0 ${large} 1 ${f(x3)} ${f(y3)}Z` : `L${f(c)} ${f(c)}Z`);
+        }
+        const [lx, ly] = pt((r0 + r1) / 2, segments === 1 ? 90 : a0 + da / 2);
+        regions.push({ d, name: names[r * segments + k], lx, ly, shade: (r + k) % 2, big: (r1 - r0) > 11 && (r1 + r0) * Math.PI / segments > 14 });
+      }
+    }
+    return h("figure", { className: "stem-schematic" },
+      h("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": "Segmented detector" },
+        showLimit && h("circle", { className: "seg-limit", cx: c, cy: c, r: rad(top) }),
+        regions.map((g) => h("path", { key: g.name, d: g.d, className: g.shade ? "seg-region alt" : "seg-region", fillRule: "evenodd" })),
+        alpha > 0 && h("circle", { className: "seg-bf", cx: c, cy: c, r: rad(alpha) }),
+        regions.filter((g) => g.big).map((g) => h("text", { key: `t${g.name}`, x: g.lx, y: g.ly, className: "seg-name" }, g.name)),
+        // The axes, at the bottom left: +kx right, +ky up.
+        h("g", { className: "seg-axes" },
+          h("path", { d: "M10 190H34M30 186l4 4-4 4M10 190V166M6 170l4-4 4 4" }),
+          h("text", { x: 37, y: 193 }, "kx"),
+          h("text", { x: 4, y: 162 }, "ky"))),
+      h("figcaption", { className: "small muted" },
+        `${num(inner, 3)}–${num(outer, 3)} mrad · ${rings} × ${segments}`,
+        alpha > 0 && h("span", { className: "seg-key bf" }, ` · α ${num(alpha, 3)}`),
+        top > 0 && h("span", { className: "seg-key limit" }, ` · limit ${top}`)));
+  }
+
+  /** A probe scanned over a Potential, with annular detectors. */
+  function StemSection({ d }) {
+    const s = d.plugin.settings;
+    const [cellX, cellY] = s.gpts.map((n, i) => n * s.sampling_xy[i]);
+    const probeTile = [Math.ceil(STEM.probeExtent / cellX), Math.ceil(STEM.probeExtent / cellY)];
+    const [engine, setEngine] = React.useState(null);
+    // The probe: a CTF of the project, its lens (energy, aperture as the convergence, aberrations).
+    const ctfs = useProjectCtfs(d.file_id, d.id);
+    const [ctfId, setCtfId] = React.useState(() => probeChoice.get(d.id) ?? null);
+    const probeCtfs = (ctfs ?? []).filter((c) => c.settings.semiangle !== null);
+    React.useEffect(() => {
+      if (ctfs && !probeCtfs.some((c) => c.id === ctfId)) setCtfId(probeCtfs[0]?.id ?? null);
+    }, [ctfs]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => { if (ctfId) probeChoice.set(d.id, ctfId); }, [d.id, ctfId]);
+    const lens = probeCtfs.find((c) => c.id === ctfId)?.settings ?? null;
+    const [tile, setTile] = React.useState(probeTile.map(String));
+    // The scan area is also a rectangle on the potential's view, moved and resized there.
+    const scanKey = scanRectKey(d);
+    const scanRect = host.useViewRect(scanKey);
+    const [width, height] = s.gpts;
+    const [from, setFrom] = React.useState(() => (scanRect ? fractionsOf(scanRect, width, height)[0].map((v) => num(v, 3)) : ["0", "0"]));
+    const [to, setTo] = React.useState(() => (scanRect ? fractionsOf(scanRect, width, height)[1].map((v) => num(v, 3)) : ["1", "1"]));
+    const [samplingText, setSamplingText] = React.useState("");
+    const [step, setStep] = React.useState(String(STEM.step));
+    // The detector scanned with, and a segmented one's settings (text as
+    // typed; empty: inner 0, outer the probe's convergence, rotation 0),
+    // kept per potential while the page is open.
+    const [kind, setKindState] = React.useState(() => detectorChoice.get(d.id)?.kind ?? "annular");
+    const [seg, setSegState] = React.useState(() => detectorChoice.get(d.id)?.seg ?? SEGMENTED_DEFAULT);
+    // A pixelated detector's largest angle (mrad, as typed; empty: the sampling's limit).
+    const [pix, setPixState] = React.useState(() => detectorChoice.get(d.id)?.pix ?? "");
+    const setKind = (k) => { setKindState(k); detectorChoice.set(d.id, { kind: k, seg, pix }); };
+    const setSeg = (patch) => setSegState((old) => {
+      const next = { ...old, ...patch };
+      detectorChoice.set(d.id, { kind, seg: next, pix });
+      return next;
+    });
+    const setPix = (v) => { setPixState(v); detectorChoice.set(d.id, { kind, seg, pix: v }); };
+    const [job, setJob] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    // How many times the model repeats along x and y: 1/kx × 1/ky of the cell tiles the rest.
+    const [periods, setPeriods] = React.useState(null);
+    const mounted = React.useRef(true);
+    const active = job?.status === "queued" || job?.status === "running";
+
+    const finish = React.useCallback((done) => {
+      if (!mounted.current) return;
+      setJob(done);
+      if (done.status === "failed") setError(done.error);
+      if (done.status === "done" && done.result?.file) host.showFile(done.result.file, done.result.dataset_id);
+    }, []);
+
+    React.useEffect(() => {
+      mounted.current = true;
+      let stale = false;
+      host.request(`${API}/engine`).then((e) => { if (!stale) setEngine(e); }).catch((e) => { if (!stale) setError(e.message); });
+      host.request(`${API}/potentials/${d.id}/stem`)
+        .then((r) => {
+          if (!stale && r.job) host.followJob(r.job, (j) => { if (mounted.current) setJob(j); }).then(finish).catch((e) => setError(e.message));
+        })
+        .catch((e) => { if (!stale) setError(e.message); });
+      host.request(`${API}/potentials/${d.id}/periods`).then((r) => { if (!stale) setPeriods(r.periods); }).catch(() => undefined);
+      return () => {
+        stale = true;
+        mounted.current = false;
+      };
+    }, [d.id, finish]);
+
+    const kv = lens?.energy_kv ?? ENERGY.initial;
+    const alpha = lens?.semiangle ?? 0;
+    const energyOk = !!lens;
+    const limit = (wavelength(kv) / (2 * s.potential.sampling)) * ANTIALIAS * 1000;
+    const alphaOk = alpha > 0 && alpha <= limit;
+    const tiles = tile.map(Number);
+    const tileOk = tiles.every((n) => Number.isInteger(n) && n >= 1 && n <= STEM.maxTile);
+    const a = from.map(Number);
+    const b = to.map(Number);
+    const regionOk = [0, 1].every((i) => from[i].trim() !== "" && to[i].trim() !== "" && a[i] >= 0 && a[i] < b[i] && b[i] <= 1);
+    // The fields move the rectangle; the rectangle moved in the view sets the fields.
+    React.useEffect(() => {
+      if (!regionOk) return;
+      const r = rectOf(a, b, width, height);
+      if (!sameRect(r, host.getViewRect(scanKey))) host.setViewRect(scanKey, r);
+    }, [from.join(), to.join(), regionOk, scanKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => {
+      if (!scanRect || (regionOk && sameRect(scanRect, rectOf(a, b, width, height)))) return;
+      const [fa, fb] = fractionsOf(scanRect, width, height);
+      setFrom(fa.map((v) => num(v, 3)));
+      setTo(fb.map((v) => num(v, 3)));
+    }, [scanRect]); // eslint-disable-line react-hooks/exhaustive-deps
+    const nyquist = energyOk && alpha > 0 ? (wavelength(kv) * 1000) / (4 * alpha) : null;
+    const given = samplingText.trim() !== "";
+    const sampling = given ? Number(samplingText) : nyquist;
+    const samplingOk = sampling !== null && Number.isFinite(sampling) && sampling >= STEM.minSampling && sampling <= 10;
+    const stepValue = Number(step);
+    const stepOk = stepValue >= 0.1 && stepValue <= 10;
+    const positions = samplingOk && regionOk
+      ? [0, 1].map((i) => Math.max(1, Math.ceil(Math.round(((b[i] - a[i]) * (i ? cellY : cellX) / sampling) * 1e9) / 1e9)))
+      : null;
+    // The flexible annular detector keeps the scattering out to the sampling's limit.
+    const top = limit !== null ? Math.floor(limit) : 0;
+
+    // A segmented detector: the annulus inner–outer cut into rings and
+    // segments; the outer edge follows the probe's convergence until typed.
+    const segmented = kind === "segmented";
+    const segValue = {
+      inner: seg.inner.trim() === "" ? 0 : Number(seg.inner),
+      outer: seg.outer.trim() === "" ? alpha : Number(seg.outer),
+      rings: Number(seg.rings),
+      segments: Number(seg.segments),
+      rotation: seg.rotation.trim() === "" ? 0 : Number(seg.rotation),
+    };
+    const segProblem = !segmented ? null
+      : !(segValue.inner >= 0 && segValue.outer > segValue.inner) ? "Segments: 0 ≤ inner < outer"
+      : segValue.outer > top ? `Segments: outer up to ${top} mrad at this sampling`
+      : !(Number.isInteger(segValue.rings) && segValue.rings >= 1 && segValue.rings <= STEM.maxRings) ? `Rings: 1–${STEM.maxRings}`
+      : !(Number.isInteger(segValue.segments) && segValue.segments >= 1 && segValue.segments <= STEM.maxSegments) ? `Segments per ring: 1–${STEM.maxSegments}`
+      : !(Math.abs(segValue.rotation) <= 360) ? "Rotation: −360° to 360°"
+      : null;
+
+    // A pixelated detector: patterns out to the largest angle, their pixels
+    // λ / extent of the tiled cell (square at the coarser), as abTEM makes them.
+    const pixelated = kind === "pixelated";
+    const annular = !segmented && !pixelated;
+    const maxAngle = pix.trim() === "" ? top : Number(pix);
+    const pixProblem = !pixelated ? null
+      : !(maxAngle > 0) ? "Largest angle: above 0 mrad"
+      : maxAngle > top ? `Largest angle: up to ${top} mrad at this sampling`
+      : null;
+    const kStep = tileOk ? Math.max(...[cellX * tiles[0], cellY * tiles[1]].map((l) => (wavelength(kv) * 1000) / l)) : null;
+    const patternSide = pixelated && !pixProblem && kStep ? 2 * Math.floor(maxAngle / kStep) + 1 : null;
+
+    // What a run keeps per position: the polar bins, a value per segment, or a pattern.
+    const bins = segmented
+      ? (segProblem ? null : segValue.rings * segValue.segments)
+      : pixelated ? (patternSide ? patternSide * patternSide : null)
+      : limit !== null && stepOk ? Math.floor(limit / stepValue) : null;
+    const polarBytes = positions && bins ? positions[0] * positions[1] * bins * 4 : null;
+
+    const tiledX = s.gpts[0] * tiles[0];
+    const tiledY = s.gpts[1] * tiles[1];
+    const tooLarge = tileOk && Math.max(tiledX, tiledY) > STEM.maxGpts;
+    const tooMuchPolar = polarBytes !== null && polarBytes > STEM.maxBytes;
+    const small = tileOk && Math.min(cellX * tiles[0], cellY * tiles[1]) < STEM.probeExtent;
+    let memory = null;
+    if (tileOk && positions && polarBytes !== null) {
+      const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
+      const waves = Math.min(threads * STEM.batchBytes, positions[0] * positions[1] * tiledX * tiledY * 8 * 4);
+      memory = tiledX * tiledY * s.slices * 4 + polarBytes + waves;
+    }
+    const valid = energyOk && alphaOk && tileOk && regionOk && samplingOk && (!annular || stepOk) && !segProblem
+      && !pixProblem && !tooLarge && !tooMuchPolar;
+
+    const run = async () => {
+      setError(null);
+      try {
+        finish(await host.runJob(`${API}/potentials/${d.id}/stem`, {
+          ctf: ctfId,
+          energy_kv: kv,
+          semiangle: alpha,
+          defocus: lens.defocus,
+          cs_um: lens.cs_um,
+          tile: tiles,
+          start: a,
+          end: b,
+          sampling: given ? sampling : null,
+          step: stepOk ? stepValue : STEM.step,
+          detector: kind,
+          segmented: segmented ? segValue : null,
+          pixelated: pixelated ? { max_angle: maxAngle } : null,
+        }, (j) => { if (mounted.current) setJob(j); }));
+      } catch (e) {
+        if (mounted.current) setError(e.message);
+      }
+    };
+    const number = (label, value, set, extra = {}) => h("input", {
+      className: "cell-input",
+      type: "number",
+      value,
+      disabled: active,
+      "aria-label": label,
+      onChange: (e) => set(e.target.value),
+      ...extra,
+    });
+    const segNumber = (key, label, extra = {}) => number(label, seg[key], (v) => setSeg({ [key]: v }), extra);
+    const pair = (label, values, set, extra = {}) => h("span", { className: "model-zone" },
+      [0, 1].map((i) => number(`${label} ${"xy"[i]}`, values[i], (v) => set(values.map((old, j) => (j === i ? v : old))), extra)));
+    return h("div", { className: "engine-form model-form" },
+      h("dl", { className: "props" },
+        row("Probe", h("select", {
+          className: "cell-input", style: { width: 170 }, value: ctfId ?? "", disabled: active || !probeCtfs.length, "aria-label": "Probe",
+          onChange: (e) => setCtfId(e.target.value || null),
+        },
+        !probeCtfs.length && h("option", { value: "" }, "No CTF with an aperture"),
+        probeCtfs.map((c) => h("option", { key: c.id, value: c.id }, `${ctfLabel(c)} · ${num(c.settings.semiangle, 1)} mrad`))),
+        "The CTF whose lens forms the probe. The scan uses the coherent probe: its focal spread and source size are in its Probe tab"),
+        lens && row("Lens", lensSummary(lens), "The CTF's"),
+        row("Tiling", pair("Tiling", tile, setTile, { min: 1, max: STEM.maxTile, step: 1 }), "Repeats of the potential along x and y, for the probe. The scan stays over one cell"),
+        row("Scan from", pair("Scan from", from, setFrom, { min: 0, max: 1, step: 0.1 }), "Fractions of the cell"),
+        row("Scan to", h("span", { className: "model-zone" },
+          pair("Scan to", to, setTo, { min: 0, max: 1, step: 0.1 }),
+          h("button", {
+            className: "secondary",
+            disabled: active || !periods,
+            title: periods
+              ? `Scan the smallest area that tiles the cell: 1/${periods[0]} × 1/${periods[1]} (${num(cellX / periods[0], 2)} × ${num(cellY / periods[1], 2)} Å)`
+              : undefined,
+            onClick: () => {
+              setFrom(["0", "0"]);
+              setTo(periods.map((k) => num(1 / k, 6)));
+            },
+          }, "Periodic unit")), "Fractions of the cell"),
+        row("Sampling (Å)", h("span", { className: "model-zone" },
+          number("Scan sampling", samplingText, setSamplingText, {
+            min: STEM.minSampling, step: 0.01, placeholder: nyquist ? num(nyquist, 3) : "", title: "Empty: Nyquist sampling of the probe",
+          }),
+          h("button", {
+            className: "secondary",
+            disabled: active || nyquist === null,
+            title: nyquist ? `Set the probe's Nyquist sampling, ${num(nyquist, 4)} Å` : "Needs an energy and a convergence",
+            onClick: () => setSamplingText(num(nyquist, 4)),
+          }, "Nyquist")), "Empty: Nyquist sampling of the probe"),
+        row("Detector", h("div", { className: "segmented", role: "group", "aria-label": "Detector" },
+          DETECTOR_KINDS.map((k) => h("button", {
+            key: k.key, type: "button", className: kind === k.key ? "active" : undefined, "aria-pressed": kind === k.key,
+            disabled: active || k.disabled, title: k.title, onClick: () => setKind(k.key),
+          }, k.label)))),
+        annular && row("Radial bin (mrad)", number("Radial bin", step, setStep, { min: 0.1, max: 10, step: 0.1 }), "Width of the bins the scattered beam is saved in, from which any annulus can be integrated later"),
+        segmented && row("Inner (mrad)", segNumber("inner", "Segments inner angle", { min: 0, step: 1, placeholder: "0" })),
+        segmented && row("Outer (mrad)", segNumber("outer", "Segments outer angle", { min: 0, step: 1, placeholder: num(alpha, 3) }),
+          "Empty: the probe's convergence (the bright-field disc)"),
+        segmented && row("Rings", segNumber("rings", "Rings", { min: 1, max: STEM.maxRings, step: 1 }), "Radial divisions of the annulus"),
+        segmented && row("Segments", segNumber("segments", "Segments per ring", { min: 1, max: STEM.maxSegments, step: 1 }), "Azimuthal divisions of each ring"),
+        segmented && row("Rotation (°)", segNumber("rotation", "Segments rotation", { min: -360, max: 360, step: 5, placeholder: "0" }),
+          "Where segment A starts, counter-clockwise from +kx"),
+        pixelated && row("Largest angle (mrad)", number("Largest angle", pix, setPix, { min: 1, step: 10, placeholder: String(top) }),
+          "Empty: the sampling's limit")),
+      segmented && !segProblem && h(SegmentSchematic, { ...segValue, alpha, top }),
+      h("dl", { className: "props" },
+        annular && limit !== null && row("Scattering kept", `0–${top} mrad`,
+          "A flexible annular detector: images of any annulus within it are made afterwards (Generate image on the run)"),
+        tileOk && row("Cell", `${(cellX * tiles[0]).toFixed(1)} × ${(cellY * tiles[1]).toFixed(1)} Å`),
+        tileOk && row("Grid", `${tiledX} × ${tiledY}`),
+        positions && row("Positions", `${positions[0]} × ${positions[1]} = ${positions[0] * positions[1]}`),
+        pixelated && patternSide && row("Patterns", `≈ ${patternSide} × ${patternSide} · ${num(kStep, 3)} mrad`),
+        polarBytes !== null && (segmented
+          ? row("Segment data", size(polarBytes), `${bins} segments: an image each`)
+          : pixelated ? row("4D data", `≈ ${size(polarBytes)}`)
+          : row("Polar data", size(polarBytes), `${bins} bins`)),
+        memory !== null && row("Memory", `≈ ${size(memory)}`),
+        row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
+        active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
+      ctfs && !probeCtfs.length && h("p", { className: "model-warning small" }, "Make a CTF with an aperture (New CTF)"),
+      energyOk && !alphaOk && h("p", { className: "model-warning small" }, `The CTF's aperture: up to ${limit.toFixed(0)} mrad at this sampling`),
+      !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${STEM.maxTile}`),
+      !regionOk && h("p", { className: "model-warning small" }, "Scan: 0 ≤ from < to ≤ 1"),
+      regionOk && !samplingOk && h("p", { className: "model-warning small" }, `Sampling: ${STEM.minSampling}–10 Å`),
+      annular && !stepOk && h("p", { className: "model-warning small" }, "Radial bin: 0.1–10 mrad"),
+      segProblem && h("p", { className: "model-warning small" }, segProblem),
+      pixProblem && h("p", { className: "model-warning small" }, pixProblem),
+      tooLarge && h("p", { className: "model-warning small" }, `Limit: ${STEM.maxGpts} pixels per side`),
+      tooMuchPolar && h("p", { className: "model-warning small" }, `Limit: 2 GB of ${pixelated ? "4D" : "polar"} data`),
+      small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
+      engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
+      error && h("p", { className: "model-warning small" }, error),
+      active
+        ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
+        : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: run }, "Scan"));
+  }
+
+  /** Images of a STEM run, each an annulus integrated from its saved polar
+   * data (the flexible annular detector's): the run's detectors (those its
+   * images are of now), then the ones to make. */
+  function GenerateImage({ d }) {
+    const s = d.plugin.settings;
+    const top = Math.floor(s.max_angle);
+    const [made, setMade] = React.useState([]);
+    // The detectors to make: {id, name, preset, inner, outer}; an angle not
+    // typed (null) follows the preset. Kept per run while the page is open.
+    const [rows, setRowsState] = React.useState(() => detectorLists.get(d.id) ?? []);
+    const setRows = (change) => setRowsState((old) => {
+      const next = typeof change === "function" ? change(old) : change;
+      detectorLists.set(d.id, next);
+      return next;
+    });
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    // Again whenever the project's summary changes (an image added or deleted).
+    const load = React.useCallback(
+      () => host.request(`${API}/stems/${d.id}/detectors`).then((r) => setMade(r.detectors)).catch((e) => setError(e.message)),
+      [d],
+    );
+    React.useEffect(() => { load(); }, [load]);
+    const pending = resolved(rows, s.semiangle, top);
+    const valid = pending.length > 0 && pending.every((x) => x.ok && !x.beyond);
+    const add = async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        let last = null;
+        for (const x of pending) {
+          last = await host.request(`${API}/stems/${d.id}/detectors`, {
+            method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer) }),
+          });
+          host.updateFile(last.file);
+          setRows((all) => all.filter((r) => r.id !== x.id));
+        }
+        // The last image made, shown.
+        if (last) host.showFile(last.file, last.dataset_id);
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        await load();
+        setBusy(false);
+      }
+    };
+    return h("div", { className: "engine-form model-form" },
+      h(DetectorList, { fixed: made, rows: pending, setRows, top, disabled: busy }),
+      detectorWarnings(pending, `${top} mrad in this run`),
+      error && h("p", { className: "model-warning small" }, error),
+      h("button", { className: "primary", disabled: busy || !valid, onClick: add },
+        busy ? "Generating…" : pending.length > 1 ? `Generate ${pending.length} images` : "Generate image"));
+  }
+
+  // The post-processing sliders: tiling up to TILE_SLIDER (more typed), the
+  // source size up to SOURCE_SLIDER Å, the dose on a log scale (10^2–10^9
+  // e⁻/Å², its left end Off).
+  const TILE_SLIDER = 12;
+  const TILE_MAX = 64;
+  const SOURCE_SLIDER = 1.5;
+  const DOSE_EXP = [2, 9];
+  // The preview is asked for once the settings have been still this long (ms).
+  const PREVIEW_SETTLE = 200;
+
+  /** A number typed (scientific notation too: "1e6"), or null if empty; NaN if not a number. */
+  const parsed = (text) => (text.trim() === "" ? null : Number(text.trim()));
+  /** A text box for a number, with a slider beside it (``slider``: its range
+   * input props, or null for none). */
+  function SliderField({ label, value, setValue, slider, placeholder, disabled }) {
+    return h("span", { className: "q-inline process-slider" },
+      slider && h("input", { type: "range", disabled, "aria-label": `${label} slider`, ...slider }),
+      h("input", {
+        className: "cell-input", type: "text", inputMode: "decimal", value, placeholder, disabled,
+        "aria-label": label, onChange: (e) => setValue(e.target.value),
+      }));
+  }
+
+  /** A STEM image tiled, interpolated, blurred by the source size and given
+   * shot noise: previewed in the viewer as the settings change (or beside the
+   * image, Compare), made by Apply. */
+  function PostProcess({ d }) {
+    const sampling = d.axes?.find((a) => !a.navigate)?.scale ?? 0.1;
+    const [tileX, setTileX] = React.useState("1");
+    const [tileY, setTileY] = React.useState("1");
+    const [source, setSource] = React.useState("");
+    const [interpolate, setInterpolate] = React.useState("");
+    const [dose, setDose] = React.useState("");
+    const [seed, setSeed] = React.useState("");
+    const [compare, setCompare] = React.useState(false);
+    // The noise drawn when no seed is given: the same for the preview and Apply.
+    const [randomSeed] = React.useState(() => Math.floor(Math.random() * 2 ** 31));
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState(null);
+    const [previewError, setPreviewError] = React.useState(null);
+
+    const tile = [parsed(tileX) ?? 1, parsed(tileY) ?? 1];
+    const values = { interpolate: parsed(interpolate), source: parsed(source), dose: parsed(dose), seed: parsed(seed) };
+    const problem =
+      !tile.every((n) => Number.isInteger(n) && n >= 1 && n <= TILE_MAX) ? `Tiling: whole numbers from 1 to ${TILE_MAX}`
+      : [values.interpolate, values.source, values.dose].some((v) => v !== null && !(v >= 0)) ? "Values must be numbers, 0 or more"
+      : values.seed !== null && !(Number.isInteger(values.seed) && values.seed >= 0) ? "Seed: a whole number, 0 or more"
+      : null;
+    const tiled = tile[0] !== 1 || tile[1] !== 1;
+    const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0;
+    const body = {
+      tile,
+      interpolate: values.interpolate > 0 ? values.interpolate : null,
+      source_size: values.source > 0 ? values.source : 0,
+      dose: values.dose > 0 ? values.dose : null,
+      seed: values.seed ?? randomSeed,
+    };
+    const bodyKey = JSON.stringify(body);
+
+    // The preview: asked for once the settings are still (the latest wins),
+    // shown in the viewer in place of the image, or beside it.
+    const latest = React.useRef(0);
+    const [preview, setPreview] = React.useState(null);
+    React.useEffect(() => {
+      if (problem || !something) {
+        setPreview(null);
+        setPreviewError(null);
+        return undefined;
+      }
+      const ask = ++latest.current;
+      const controller = new AbortController();
+      const timer = setTimeout(async () => {
+        try {
+          const res = await fetch(`${API}/stem-images/${d.id}/preview`, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: bodyKey, signal: controller.signal,
+          });
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? res.statusText);
+          const [height, width] = (res.headers.get("X-Array-Shape") ?? "").split(",").map(Number);
+          const meta = JSON.parse(res.headers.get("X-Array-Meta") ?? "{}");
+          const data = new Float32Array(await res.arrayBuffer());
+          if (ask !== latest.current) return;
+          setPreview({ data, width, height, sampling: meta.sampling, counts: meta.counts });
+          setPreviewError(null);
+        } catch (e) {
+          if (e.name !== "AbortError" && ask === latest.current) setPreviewError(e.message);
+        }
+      }, PREVIEW_SETTLE);
+      return () => {
+        clearTimeout(timer);
+        controller.abort();
+      };
+    }, [bodyKey, problem, something, d.id]);
+    React.useEffect(() => {
+      if (!preview) return host.setImagePreview(d.id, null);
+      host.setImagePreview(d.id, {
+        data: preview.data, width: preview.width, height: preview.height, sampling: preview.sampling, units: "Å",
+        label: "Preview", compare,
+        // New contrast when the values become counts, or the dose changes them.
+        version: preview.counts ? `counts:${body.dose}` : "intensity",
+      });
+    }, [preview, compare]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The image again when the process is left.
+    React.useEffect(() => () => host.setImagePreview(d.id, null), [d.id]);
+
+    // The run's detector images (this one first): Apply to all makes each.
+    const [siblings, setSiblings] = React.useState([]);
+    React.useEffect(() => {
+      let stale = false;
+      host.request(`${API}/stem-images/${d.id}/siblings`)
+        .then((r) => { if (!stale) setSiblings(r.images); })
+        .catch(() => { if (!stale) setSiblings([]); });
+      return () => { stale = true; };
+    }, [d.id]);
+
+    const run = async (all) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await host.request(`${API}/stem-images/${d.id}/${all ? "post-all" : "post"}`, { method: "POST", body: bodyKey });
+        host.setImagePreview(d.id, null);
+        host.showFile(r.file, all ? r.dataset_ids[0] : r.dataset_id);
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        setBusy(false);
+      }
+    };
+    const apply = () => run(false);
+
+    const doseExp = values.dose > 0 ? Math.log10(values.dose) : DOSE_EXP[0] - 0.5;
+    const tileSlider = (value, set) => ({
+      min: 1, max: TILE_SLIDER, step: 1, value: Math.min(parsed(value) ?? 1, TILE_SLIDER),
+      onChange: (e) => set(e.target.value),
+    });
+    const owned = d.plugin.settings?.source_size;
+    return h("div", { className: "engine-form model-form" },
+      h("dl", { className: "props" },
+        row("Tiling x", h(SliderField, { label: "Tiling along x", value: tileX, setValue: setTileX, slider: tileSlider(tileX, setTileX), disabled: busy }),
+          "Repeats of the (periodic) scan along x"),
+        row("Tiling y", h(SliderField, { label: "Tiling along y", value: tileY, setValue: setTileY, slider: tileSlider(tileY, setTileY), disabled: busy }),
+          "Repeats along y"),
+        row("Interpolate (Å)", h(SliderField, {
+          label: "Interpolated sampling", value: interpolate, setValue: setInterpolate, disabled: busy, placeholder: "Off",
+          slider: {
+            // Finer than the image; at its right end (its own sampling): off.
+            min: sampling / 10, max: sampling, step: sampling / 200,
+            value: values.interpolate > 0 ? Math.min(values.interpolate, sampling) : sampling,
+            onChange: (e) => { const v = Number(e.target.value); setInterpolate(v >= sampling ? "" : num(v, 3)); },
+          },
+        }), `A finer sampling than the image's ${num(sampling, 3)} Å, before the blur`),
+        row("Source size (Å)", h(SliderField, {
+          label: "Source size", value: source, setValue: setSource, disabled: busy, placeholder: "Off",
+          slider: {
+            min: 0, max: SOURCE_SLIDER, step: 0.01, value: Math.min(values.source > 0 ? values.source : 0, SOURCE_SLIDER),
+            onChange: (e) => { const v = Number(e.target.value); setSource(v > 0 ? String(v) : ""); },
+          },
+        }), owned ? `Gaussian σ of the blur; this image already has the probe's ${owned} Å` : "Gaussian σ of the blur"),
+        row("Dose (e⁻/Å²)", h(SliderField, {
+          label: "Dose", value: dose, setValue: setDose, disabled: busy, placeholder: "Off",
+          slider: {
+            min: DOSE_EXP[0] - 0.5, max: DOSE_EXP[1], step: 0.05, value: Math.min(doseExp, DOSE_EXP[1]),
+            onChange: (e) => {
+              const x = Number(e.target.value);
+              setDose(x < DOSE_EXP[0] ? "" : Number((10 ** x).toPrecision(2)).toExponential().replace("e+", "e"));
+            },
+          },
+        }), "Poisson noise (e.g. 1e6): the image then counts electrons per pixel"),
+        values.dose > 0 && row("Seed", h(SliderField, {
+          label: "Noise seed", value: seed, setValue: setSeed, disabled: busy, placeholder: String(randomSeed), slider: null,
+        }), "The noise drawn; the preview's and the image's are the same"),
+        row("Compare", h("input", {
+          type: "checkbox", checked: compare, onChange: (e) => setCompare(e.target.checked), "aria-label": "Compare",
+        }), "The image and the preview side by side")),
+      (problem || error || previewError) && h("p", { className: "model-warning small" }, problem ?? error ?? previewError),
+      h("div", { className: "process-actions" },
+        h("button", { className: "primary", disabled: busy || !!problem || !something, onClick: apply }, busy ? "Processing…" : "Apply"),
+        siblings.length > 1 && h("button", {
+          disabled: busy || !!problem || !something, onClick: () => run(true),
+          title: `The same for every detector of this run: ${siblings.map((s) => s.title).join(", ")}`
+            + (values.dose > 0 ? " (each its own noise)" : ""),
+        }, `Apply to all (${siblings.length})`)));
+  }
+
+  function StemInfo({ d }) {
+    const s = d.plugin.settings;
+    const [lx, ly] = s.scan_extent;
+    // The detectors its images are of now (those added later too).
+    const [detectors, setDetectors] = React.useState(s.detectors);
+    React.useEffect(() => {
+      let stale = false;
+      host.request(`${API}/stems/${d.id}/detectors`).then((r) => { if (!stale) setDetectors(r.detectors); }).catch(() => undefined);
+      return () => { stale = true; };
+    }, [d]);
+    return h("div", { className: "run-info" },
+      h("dl", { className: "props" },
+        row("Energy", `${s.energy_kv} kV`),
+        row("Convergence", `${s.semiangle} mrad`),
+        row("Defocus", `${s.defocus} Å`),
+        row("Cs", `${s.cs_um} µm`),
+        s.ctf_settings?.c5_mm ? row("C5", `${s.ctf_settings.c5_mm} mm`) : null,
+        s.ctf_settings?.astigmatism ? row("Astigmatism", `${s.ctf_settings.astigmatism} Å at ${s.ctf_settings.astigmatism_angle}°`) : null,
+        s.ctf_title && row("Probe", s.ctf_title, "The CTF it was formed by, as it was then"),
+        s.source_size ? row("Source size", `${s.source_size} Å`, "Gaussian σ: every detector image is blurred by it") : null,
+        row("Tiling", s.tile.join(" × ")),
+        row("Scan", `${num(s.start[0], 3)}–${num(s.end[0], 3)} × ${num(s.start[1], 3)}–${num(s.end[1], 3)} of the cell`),
+        row("Sampling", `${s.scan_sampling.map((x) => num(x, 3)).join(" × ")} Å`),
+        row("Positions", `${s.gpts.join(" × ")} · ${num(lx, 2)} × ${num(ly, 2)} Å`),
+        !s.detector || s.detector === "annular" ? row("Polar data", `${s.bins} bins of ${s.step} mrad`) : null,
+        s.detector === "pixelated"
+          ? row("Detector", `Pixelated 0–${num(s.pixelated.max_angle, 3)} mrad, ${s.pattern_shape.join(" × ")} · ${s.angular_sampling.map((x) => num(x, 3)).join(" × ")} mrad`)
+          : s.detector === "segmented"
+          ? row("Detector", `Segmented ${num(s.segmented.inner, 3)}–${num(s.segmented.outer, 3)} mrad, ${s.segmented.rings} × ${s.segmented.segments}, ${num(s.segmented.rotation, 3)}°`,
+            "Rings × segments per ring; segment A from the rotation, counter-clockwise from +kx")
+          : row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
+        (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${x.inner}–${x.outer}`).join(", ") : "None"),
+        row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
+        row("abTEM", s.abtem),
+        row("Folder", s.run)));
+  }
+
+  host.addProcess({
+    id: "stem", title: "STEM", tip: "A probe scanned over this potential, with annular detectors", section: "Simulation",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
+    render: (d) => h(StemSection, { key: d.id, d }),
+  });
+
+  host.addViewRect({
+    id: "stem-scan", process: "stem", label: "Scan", key: scanRectKey,
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
+  });
+
+  host.addProcess({
+    id: "stem-detector", title: "Generate image", tip: "Images of annular detectors, integrated from this run's saved scattering", section: "Simulation",
+    // Annular runs only: a segmented run's images are made with it; a pixelated run's 4D data has virtual detectors.
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "stem" && (d.plugin.settings?.detector ?? "annular") === "annular",
+    render: (d) => h(GenerateImage, { key: d.id, d }),
+  });
+
+  host.addProcess({
+    id: "stem-post", title: "Source size and noise", tip: "Interpolate, blur by the source size and add shot noise to this STEM image", section: "Simulation",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image",
+    render: (d) => h(PostProcess, { key: d.id, d }),
+  });
+
+  host.addItemView({
+    item: "stem",
+    label: "STEM",
+    render: (d) => h(StemInfo, { key: d.id, d }),
+  });
+}

@@ -51,6 +51,19 @@ export async function fetchFrame(
   return { data, height: shape[0], width: shape[1], bin: params.bin ?? 1 };
 }
 
+/** A stack's frames as shown, cut to ``region`` (px; default whole) and binned
+ * so no side is over ``maxSize``: for a 3D view. */
+export async function fetchVolume(
+  datasetId: string, maxSize = 256, signal?: AbortSignal,
+  region?: { x0: number; y0: number; x1: number; y1: number },
+) {
+  const q = new URLSearchParams({ max_size: String(maxSize) });
+  if (region) for (const [k, v] of Object.entries(region)) q.set(k, String(v));
+  const { data, shape, meta } = await fetchArray(`/api/datasets/${datasetId}/volume?${q}`, signal);
+  const [depth, height, width] = shape;
+  return { data, depth, height, width, bin: Number(meta.bin ?? 1) };
+}
+
 /** A DPC image (or a frame of a DPC stack, or its projection): the direction
  * of the deflection, with its magnitude as the brightness (up to the 99.5th
  * percentile at full). */

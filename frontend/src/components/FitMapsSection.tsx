@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { api, type DatasetSummary } from "../api/client";
+import { api, pollJob, type DatasetSummary } from "../api/client";
 import { useDatasets } from "../state/datasets";
 import { useLayers } from "../state/layers";
 import { datasetKey, useQuant } from "../state/quant";
@@ -19,7 +19,7 @@ export function FitMapsSection({ ds }: { ds: DatasetSummary }) {
     if (!job || !ACTIVE.has(job.status)) return;
     const timer = setInterval(async () => {
       try {
-        const next = await api.getJob(job.id);
+        const next = await pollJob(job);
         useQuant.getState().setJob(key, next);
         if (next.status === "done" && next.result) {
           useDatasets.getState().replaceFile(next.result.file);

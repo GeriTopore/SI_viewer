@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from ..session import _detector_info
+from ..session import _detector_info, made_alike
 from .datasets import array_response
 
 router = APIRouter(tags=["dpc"])
@@ -55,15 +55,24 @@ def get_dpc(dataset_id: str, request: Request) -> dict:
                 continue
             candidates.append({
                 "id": d.id, "title": d.title, "segments": det["segments"], "quadrant": LETTERS[q], "origin": d.origin,
+                "set": made_alike(d),
             })
+    def ring_of(c: dict) -> int:
+        return min(c["segments"]) // 4
+
     choice = {}
     for letter in LETTERS:
         options = [c for c in candidates if c["quadrant"] == letter]
         if not options:
             continue
         own = [c for c in options if c["id"] == ds.id]
+        alike = [c for c in options if c["set"] == made_alike(ds)]
+        # A detector of several rings: this image's ring (else the first).
+        ring = min(ring_of(c) for c in (alike or options))
+        ring = next((ring_of(c) for c in candidates if c["id"] == ds.id), ring)
         same = [c for c in options if c["origin"] == ds.origin]
-        choice[letter] = (own or same or options)[0]["id"]
+        pool = alike or same or options
+        choice[letter] = (own or [c for c in pool if ring_of(c) == ring] or pool)[0]["id"]
     settings = None
     if len(choice) == 4:
         for d in session.datasets.values():
@@ -73,14 +82,24 @@ def get_dpc(dataset_id: str, request: Request) -> dict:
     return {"candidates": candidates, "choice": choice, "settings": settings, "recorded": _recorded_rotation(ds)}
 
 
-def _recorded_rotation(ds) -> float | None:
-    """The detector's rotation recorded in a Velox file (degrees, 0–360):
-    the rotationalOffset Velox makes its iDPC with. None if not recorded."""
+def _recorded_rotation(ds) -> dict | None:
+    """The detector's orientation recorded with the image: ``theta`` (degrees,
+    0–360, as the DPC process rotates) and ``mirror``. From the detector
+    record (``Acquisition_instrument.TEM.Detector.rotation`` and ``.mirror``,
+    e.g. a simulation's, which knows it exactly), else a Velox file's
+    DetectorRotation (the rotationalOffset Velox makes its iDPC with, no
+    mirror). None if neither is recorded."""
     import math
 
+    det = ds.loaded_signal.metadata.get_item("Acquisition_instrument.TEM.Detector")
+    if det is not None and det.has_item("rotation"):
+        try:
+            return {"theta": round(float(det.rotation) % 360.0, 2), "mirror": bool(det.get_item("mirror", False))}
+        except (TypeError, ValueError):
+            pass
     value = ds.loaded_signal.original_metadata.get_item("CustomProperties.DetectorRotation.value")
     try:
-        return round(math.degrees(float(value)) % 360.0, 2)
+        return {"theta": round(math.degrees(float(value)) % 360.0, 2), "mirror": False}
     except (TypeError, ValueError):
         return None
 

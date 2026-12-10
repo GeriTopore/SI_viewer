@@ -91,7 +91,7 @@ def start_fit_maps(dataset_id: str, body: FitMapsBody, request: Request) -> dict
         entry = session.file_of(si)
         return {"file": entry.summary(session), "skipped": [e for e in fitted.elements if e not in fitted.chosen]}
 
-    job = request.app.state.jobs.submit("fit-maps", f"Fit every pixel of {si.title}", run)
+    job = request.app.state.jobs.submit("fit-maps", f"Fit every pixel of {si.title}", run, watch=[si])
     return job.summary()
 
 

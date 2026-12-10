@@ -311,19 +311,42 @@ def test_preview_models_and_validation(client, eels_cuzn):
     assert client.post("/api/datasets/nope/background/preview", json={"options": CUZN, "spectra": []}).status_code == 404
 
 
-def test_full_fit_reports_progress(client, eels_cuzn):
+def test_full_fit_reports_progress(client, eels_cuzn, monkeypatch):
+    from si_viewer.jobs import Job
+
+    # Counted where the job reports, not by polling (a warm run can end between polls).
+    seen = set()
+    report = Job.report
+    monkeypatch.setattr(Job, "report", lambda self, p, m=None: (seen.add(round(p, 1)), report(self, p, m))[1])
     si = _si(_open(client, eels_cuzn))
     r = client.post(f"/api/datasets/{si['id']}/background", json={"options": {**CUZN, "fast": False}})
-    job = r.json()
-    assert job["status"] in ("queued", "running", "done")
-    seen = set()
-    while job["status"] in ("queued", "running"):
-        seen.add(round(job["progress"], 1))
-        time.sleep(0.02)
-        job = client.get(f"/api/jobs/{job['id']}").json()
+    job = _wait(client, r.json())
     assert job["status"] == "done" and len(seen) > 2, seen
     bg = next(d for d in job["result"]["file"]["datasets"] if d["id"] == job["result"]["dataset_id"])
     assert bg["background"]["fast"] is False
+
+
+@pytest.mark.parametrize("change", ["rebin", "delete"])
+def test_job_fails_when_its_data_changes_before_it_is_done(client, eels_cuzn, change):
+    """A result of the old data is never added under the new data (e.g. a map
+    of the old size under a spectrum image rebinned in place)."""
+    import threading
+
+    si = _si(_open(client, eels_cuzn))
+    session = client.app.state.session
+    # Jobs run one at a time: hold the queue so the change lands before the job runs.
+    release = threading.Event()
+    client.app.state.jobs.submit("hold", "Hold", lambda job: release.wait(30) and {})
+    job = client.post(f"/api/datasets/{si['id']}/background", json={"options": {**CUZN, "fast": True}}).json()
+    if change == "rebin":
+        r = client.post(f"/api/datasets/{si['id']}/rebin", json={"factors": [2, 2, 1]})
+        assert r.status_code == 200, r.text
+    else:
+        session.datasets.pop(si["id"])  # as closing or deleting it does
+    release.set()
+    job = _wait(client, job)
+    assert job["status"] == "failed" and "changed while this ran" in job["error"], job
+    assert not any(d.origin == "background" for d in session.datasets.values())
 
 
 def test_job_can_be_cancelled(client, eels_cuzn):
@@ -415,18 +438,23 @@ def test_rerun_replaces_in_place(client, eels_cuzn):
     assert client.put("/api/datasets/nope/background", json={"options": CUZN}).status_code == 404
 
 
-def test_window_maps_of_the_result_follow_a_rerun(client, eels_cuzn):
+def test_window_maps_of_the_result_follow_a_rerun_when_propagated(client, eels_cuzn):
     si = _si(_open(client, eels_cuzn))
     bg_id = _remove(client, si, **CUZN)["result"]["dataset_id"]
     wm = client.post(f"/api/datasets/{bg_id}/window-maps", json={"lo": 940, "hi": 980}).json()["dataset"]
     before = _data(client, wm).copy()
     job = _wait(client, client.put(f"/api/datasets/{bg_id}/background", json={"options": {**CUZN, "model": "offset"}}).json())
     assert job["status"] == "done"
-    after = client.app.state.session.get_dataset(wm["id"])
+    session = client.app.state.session
+    after = session.get_dataset(wm["id"])
+    assert after.revision == wm["revision"] and session.is_stale(after)  # out of date, not remade
+    job = _wait(client, client.post(f"/api/datasets/{bg_id}/propagate").json())
+    assert job["status"] == "done", job
     assert after.revision == wm["revision"] + 1 and not np.array_equal(np.asarray(after.signal.data), before)
+    assert not session.is_stale(after)
 
 
-def test_rebin_of_the_source_recomputes_the_result(client, eels_cuzn):
+def test_rebin_of_the_source_recomputes_the_result_when_propagated(client, eels_cuzn):
     entry = _open(client, eels_cuzn)
     si = _si(entry)
     job = _remove(client, si, **CUZN)
@@ -438,6 +466,12 @@ def test_rebin_of_the_source_recomputes_the_result(client, eels_cuzn):
     r = client.post(f"/api/datasets/{si['id']}/rebin", json={"factors": [2, 2, 1]})
     assert r.status_code == 200, r.text
     datasets = {d["id"]: d for d in r.json()["file"]["datasets"]}
+    # Out of date until the change is propagated.
+    assert datasets[bg_id]["navigation_shape"] == [40, 50]
+    assert datasets[bg_id]["made_from"]["rev"] != datasets[si["id"]]["revision"]
+    job = _wait(client, client.post(f"/api/datasets/{si['id']}/propagate").json())
+    assert job["status"] == "done" and not job["result"]["failed"], job
+    datasets = {d["id"]: d for d in job["result"]["file"]["datasets"]}
     bg = datasets[bg_id]
     assert bg["navigation_shape"] == [20, 25] and bg["signal_shape"] == [11] and bg["revision"] == 1
     assert datasets[other_id]["navigation_shape"] == [20, 25] and datasets[other_id]["background"]["fast"] is False

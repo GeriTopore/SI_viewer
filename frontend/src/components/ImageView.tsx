@@ -3,13 +3,15 @@ import type { Frame } from "../api/arrays";
 import { useDisplay } from "../state/display";
 import { useViewerImage } from "../state/viewerImage";
 import { ImageRenderer, type DisplayParams, type ViewTransform } from "../viewer/renderer";
-import { formatValue, niceScaleBar } from "../format";
+import { axisTitles, formatValue, niceScaleBar, valueTitle } from "../format";
 import { isTyping, useShortcuts } from "../keyboard";
 import { safeFileName } from "../download";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
+import { overlaySnapshot } from "../viewer/overlaySnapshot";
 import { ViewerLoupe, lastPointer, overFft, useLoupeLink } from "./Loupe";
 import { useUi } from "../state/ui";
+import { allDatasets, isFractionMap, useDatasets } from "../state/datasets";
 import { scanPixel } from "../views/si/scan";
 
 export interface AxisCal {
@@ -37,6 +39,10 @@ export interface Transform {
 
 /** Pointer/keyboard tool on top of pan/zoom (e.g. a cursor or region tool).
  * Middle-drag or Space+drag always pans. */
+/** Cursors over what a tool can move or resize (lines, regions, boxes), and while dragging it. */
+export const GRAB = "grab";
+export const GRABBING = "grabbing";
+
 export interface Interaction {
   /** CSS cursor over the image. */
   cursor?: string;
@@ -461,17 +467,38 @@ export function ImageView({
   }, [publishes]);
 
   // The export dialog, opened on the layers shown at that moment.
-  const [exporting, setExporting] = useState<{ panels: SnapshotPanel[]; name: string } | null>(null);
+  const [exporting, setExporting] = useState<{ panels: SnapshotPanel[]; name: string; overlay: string | null } | null>(null);
+  const overlayRef = useRef<SVGSVGElement>(null);
   const saveImage = () => {
     const shown = layers.filter((l) => l.visible && l.frame && l.display);
     if (!shown.length) return;
+    const all = allDatasets(useDatasets.getState().files);
+    const datasetOf = (id?: string) => (id ? all.find((x) => x.id === id) : undefined);
+    const fraction = (id?: string) => {
+      const d = datasetOf(id);
+      return !!d && isFractionMap(d);
+    };
+    // Automatic titles: the axes of the first layer's dataset, the values of
+    // the one a colour bar would show (the first without its own colours).
+    const axesOf = datasetOf(shown.find((l) => l.datasetId)?.datasetId);
+    const valuesOf = datasetOf(shown.find((l) => !l.frame!.rgb && l.datasetId)?.datasetId);
+    const named = axesOf ? axisTitles(axesOf, fullWidth, fullHeight) : null;
+    const titles = {
+      x: named?.x ?? { title: "x", units: calX.units },
+      y: named?.y ?? { title: "y", units: calY.units },
+      value: valuesOf ? valueTitle(valuesOf) : { title: shown[0].label, units: "" },
+    };
     setExporting({
       name: `${safeFileName(shown.map((l) => l.label).join("+"))}.png`,
+      // The overlays as they are now, for "Overlays" in the dialog.
+      overlay: overlayRef.current && view ? overlaySnapshot(overlayRef.current, view, size, fullWidth, fullHeight) : null,
       panels: [{
-        layers: shown.map((l) => ({ key: l.key, frame: l.frame!, display: l.display!, opacity: l.opacity })),
+        layers: shown.map((l) => ({ key: l.key, frame: l.frame!, display: l.display!, opacity: l.opacity, fraction: fraction(l.datasetId) })),
         width: fullWidth,
         height: fullHeight,
         calX,
+        calY,
+        titles,
       }],
     });
   };
@@ -530,7 +557,7 @@ export function ImageView({
           return <ViewerLoupe layers={layers} x={linked.x} y={linked.y} zoom={view.zoom} cx={cx} cy={cy} overlay={renderOverlay} />;
         })()}
         {renderOverlay && transform && (
-          <svg className="image-overlay-svg" width={size.w} height={size.h}>
+          <svg className="image-overlay-svg" width={size.w} height={size.h} ref={overlayRef}>
             {renderOverlay(transform)}
           </svg>
         )}
@@ -626,6 +653,7 @@ export function ImageView({
           cols={1}
           grid={false}
           name={exporting.name}
+          overlay={exporting.overlay}
           scaleBar={scaleBar}
           onClose={() => setExporting(null)}
         />

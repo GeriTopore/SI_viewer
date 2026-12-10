@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, type ColumnSettings, type ColumnTest, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
+import { api, followJob, type ColumnSettings, type ColumnTest, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { Frame } from "../api/arrays";
 import { allDatasets, useDatasets } from "./datasets";
 
@@ -241,8 +241,6 @@ export async function testColumn(d: DatasetSummary, near: [number, number]) {
   }
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /** Fit every found column (a job); the table goes into the image's Columns dataset. */
 export async function refineColumns(d: DatasetSummary) {
   const st = stateOf(d.id);
@@ -250,15 +248,10 @@ export async function refineColumns(d: DatasetSummary) {
   const { patch } = useColumns.getState();
   patch(d.id, { error: null });
   try {
-    let job = st.append
+    const started = st.append
       ? await api.appendColumns(st.append.columns, st.settings, st.found)
       : await api.refineColumns(d.id, st.settings, st.found);
-    patch(d.id, { job });
-    while (job.status === "queued" || job.status === "running") {
-      await sleep(400);
-      job = await api.getJob(job.id);
-      patch(d.id, { job });
-    }
+    const job = await followJob(started, (job) => patch(d.id, { job }), 400);
     if (job.status === "done" && job.result) {
       const result = job.result as { file: FileSummary };
       useDatasets.getState().replaceFile(result.file);

@@ -223,6 +223,40 @@ def test_dpc_stacks_aligned_from_the_haadf_shifts(tmp_path):
     assert x.alignment is None and colour.alignment is None
 
 
+def test_recorded_orientation_from_the_detector_record(tmp_path):
+    """Any source (a simulation) can record its segments and the detector's
+    orientation with the images, as a microscope does: the DPC process finds
+    the quadrants and offers the orientation (θ and mirror) as recorded."""
+    import hyperspy.api as hs
+    from fastapi.testclient import TestClient
+
+    from si_viewer.app import create_app
+
+    phi, gx, gy = _potential(32)
+    folder = tmp_path / "sim"
+    folder.mkdir()
+    for k, (letter, data) in enumerate(zip("ABCD", _segments(gx, gy, 120, True))):
+        s = hs.signals.Signal2D(data.astype(np.float32))
+        s.metadata.General.title = f"Segment {letter}"
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.name", "Segmented (simulated)")
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.segments", [k])
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.rotation", 120.0)
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.mirror", True)
+        s.save(folder / f"{letter}.hspy")
+    client = TestClient(create_app())
+    r = client.post("/api/files/folder", json={"path": str(folder)}).json()
+    ids = {}
+    for p in r["paths"]:
+        f = client.post("/api/files", json={"path": p, "experiment_id": r["experiment"]["id"]}).json()
+        ids[f["datasets"][0]["title"]] = f["datasets"][0]["id"]
+    info = client.get(f"/api/datasets/{ids['Segment C']}/dpc").json()
+    assert info["choice"] == {k: ids[f"Segment {k}"] for k in "ABCD"}
+    assert info["recorded"] == {"theta": 120, "mirror": True}
+    # The curl fit agrees with what was recorded.
+    rot = client.post("/api/dpc/rotation", json={"inputs": info["choice"]}).json()
+    assert abs((rot["theta"] - 120 + 180) % 360 - 180) < 1 and rot["mirror"]
+
+
 # ---------- against Velox's iDPC ----------
 
 VELOX_IDPC = Path(__file__).resolve().parents[2] / "examples/STO/0025-20261112_1629_9.00_Mx_HAADF-DF.emd"

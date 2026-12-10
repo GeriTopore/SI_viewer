@@ -7,7 +7,12 @@ export const KIND_LABEL: Record<DatasetKind, string> = {
   spectrum_image: "SI",
   "4dstem": "4D-STEM",
   other: "Data",
+  item: "Item",
 };
+
+/** Whether the process ``id`` of ``d``'s data kind applies to it (a plugin's
+ * object can leave some out). */
+export const allowsProcess = (d: DatasetSummary, id: string) => !d.plugin?.hidden_processes?.includes(id);
 
 /** The spectrum image of an in-situ series: it holds one frame, or a reduction of a frame range. */
 export const isInsituView = (d: DatasetSummary) => !!d.insitu?.view;
@@ -60,6 +65,8 @@ const ATOMIC_LABEL: Record<NonNullable<DatasetSummary["atomic"]>["output"], stri
 };
 
 export function kindLabel(d: DatasetSummary): string {
+  if (d.plugin?.label) return d.plugin.label;
+  if (d.kind === "item") return KIND_LABEL.item;
   if (isWindowMap(d)) return "Window";
   if (d.origin === "pca") return "Decomp";
   if (d.origin === "pca-factors") return "Factors";
@@ -70,6 +77,7 @@ export function kindLabel(d: DatasetSummary): string {
   if (isThickness(d)) return d.thickness?.output === "absolute" ? "nm" : "t/λ";
   if (isZlpShift(d)) return "eV";
   if (d.survey) return "Survey";
+  if (d.ptycho) return "Ptycho";
   if (d.origin === "curve-model") return "Model";
   if (d.atomic?.kind === "cage") return "Disp";
   if (d.atomic) return ATOMIC_LABEL[d.atomic.output];
@@ -101,14 +109,17 @@ export function kindLabel(d: DatasetSummary): string {
 
 /** e.g. "EELS spectrum image" (the technique is left out when unknown). */
 export function kindName(d: DatasetSummary): string {
+  if (d.plugin?.label) return d.plugin.label;
   const t = hasTechnique(d) && d.technique ? `${d.technique} ` : "";
   const name = d.signal_type === "polar_diffraction"
     ? "polar patterns"
+    : d.ptycho
+    ? "ptychography slices"
     : isLineScan(d)
     ? "LineScan"
     : isInsituView(d)
       ? "in-situ spectrum image"
-      : ({ image: "image", stack: "stack", spectrum: "spectrum", spectrum_image: "spectrum image", "4dstem": "4D-STEM data", other: "data" } as const)[
+      : ({ image: "image", stack: "stack", spectrum: "spectrum", spectrum_image: "spectrum image", "4dstem": "4D-STEM data", other: "data", item: d.plugin?.label?.toLowerCase() ?? "item" })[
           d.kind
         ];
   return t ? t + name : name[0].toUpperCase() + name.slice(1);
@@ -248,6 +259,7 @@ export function filterLabel(f: Filters | undefined): string {
 
 /** Shape as HyperSpy prints it: navigation | signal. */
 export function shapeLabel(d: DatasetSummary): string {
+  if (d.kind === "item") return d.plugin?.detail ?? "";
   // In-situ series: frames × frame (x×y) | channels, short for the dataset list, e.g. "208×100×100|3456".
   if (d.insitu?.view) {
     const [h, w] = d.insitu.frame_shape;
@@ -303,4 +315,37 @@ export function bytesLabel(n: number): string {
     i++;
   }
   return `${n.toFixed(n < 10 && i > 0 ? 1 : 0)} ${units[i]}`;
+}
+
+/** A title and its units, written "title (units)". */
+export interface Titled {
+  title: string;
+  units: string;
+}
+export const titledText = (t: Titled) => (t.units ? `${t.title} (${t.units})` : t.title).trim();
+
+const undefinedName = (n: string | undefined) => !n || /^<?undefined>?$/i.test(n.trim());
+
+/** What an image's values are, for a colour bar: from HyperSpy's
+ * Signal.quantity ("Shift (px)" → Shift, px); maps that are one of a set
+ * (strain components, …) by their own title, with the quantity's units. */
+export function valueTitle(d: DatasetSummary): Titled {
+  const q = (d.signal_quantity ?? "").trim();
+  const m = /^(.*?)\s*\(([^()]*)\)$/.exec(q);
+  const qTitle = (m ? m[1] : q).trim();
+  const units = m ? m[2].trim() : "";
+  const named = !!d.strain || !!d.atomic || !!d.dpc;
+  return { title: named || !qTitle ? d.title : qTitle, units };
+}
+
+/** The names and units of the axes of ``d`` drawn ``width`` × ``height``
+ * (its signal or its navigation plane, whichever has that size). */
+export function axisTitles(d: DatasetSummary, width: number, height: number): { x: Titled; y: Titled } {
+  const plane = (nav: boolean) => d.axes.filter((a) => a.navigate === nav).slice(-2);
+  const [ay, ax] = [plane(false), plane(true)].find(([y, x]) => x?.size === width && y?.size === height) ?? [];
+  const named = (a: { name: string; units: string } | undefined, fallback: string): Titled => ({
+    title: undefinedName(a?.name) ? fallback : a!.name,
+    units: a?.units ?? "",
+  });
+  return { x: named(ax, "x"), y: named(ay, "y") };
 }

@@ -46,6 +46,8 @@ import { ViewerGrid, type GridPanel } from "./ViewerGrid";
 import { FitQuantitySwitch } from "./FitQuantitySwitch";
 import { stepKeys, useShortcuts } from "../keyboard";
 import { stretch } from "../views/si/scan";
+import { usePluginViewerControls, usePlugins } from "../plugins/host";
+import { usePluginViewRects } from "../plugins/viewRects";
 
 /** Tooltip of the FFT box tool (the image views' and the navigator's). */
 export const FFT_TOOL_TITLE =
@@ -511,6 +513,12 @@ export function LayeredViewer({
         },
       }
     : activeInteraction;
+  // Plugins' rectangles on the dataset shown (e.g. a STEM scan), which take presses on them first.
+  const pluginRects = usePluginViewRects(usePlugins((s) => s.viewRects), base?.source ?? baseDataset, geometry.width, geometry.height);
+  const viewInteraction = pluginRects.wrap(toolInteraction);
+  // Plugins' controls for the dataset focused here (else the first shown), in a bar under the image.
+  const shownHere = [base?.source ?? baseDataset, ...images].filter((d): d is DatasetSummary => !!d);
+  const viewerControls = usePluginViewerControls(shownHere.find((d) => d.id === focusId) ?? shownHere[0]);
   // The FFTs of the view and its boxes, beside the image (when it is the one the FFT panel follows).
   const showCompare = useViewerImage((s) => s.compare && s.image?.fftView === viewKey);
   const hasLines = useViewProfiles(viewKey).lines.length > 0;
@@ -805,12 +813,13 @@ export function LayeredViewer({
                 })}
               active={activeLayer?.key}
               onActivate={activate}
-              interaction={toolInteraction}
+              interaction={viewInteraction}
               fftView={viewKey}
               layoutKey={viewKey}
               renderOverlay={(t, p) => (
                 <>
                   {renderOverlay?.(t, p.layer.key)}
+                  {p.layer.key === BASE && pluginRects.overlay(t)}
                   {!annotationsHidden && (
                     <>
                       <FftBoxOverlay t={t} view={viewKey} />
@@ -858,12 +867,13 @@ export function LayeredViewer({
               error={error}
               empty={imageLayers.length ? null : (empty ?? null)}
               panel={panel}
-              interaction={toolInteraction}
+              interaction={viewInteraction}
               blend={blend}
               fftView={viewKey}
               renderOverlay={(t) => (
                 <>
                   {renderOverlay?.(t)}
+                  {pluginRects.overlay(t)}
                   {!annotationsHidden && (
                     <>
                       <FftBoxOverlay t={t} view={viewKey} />
@@ -904,6 +914,7 @@ export function LayeredViewer({
           )}
           {showCompare && <FftCompare view={viewKey} />}
         </div>
+        {viewerControls.length > 0 && <div className="stack-bar">{viewerControls}</div>}
         {footer}
         {dragOver && <div className="drop-hint">Drop to overlay</div>}
       </div>

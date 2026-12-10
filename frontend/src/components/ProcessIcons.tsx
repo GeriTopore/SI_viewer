@@ -320,8 +320,11 @@ const ICONS: Record<string, () => ReactNode> = {
   ),
 };
 
+/** Plugins' process pictures, by process id (``PluginProcess.icon``). */
+export const pluginIcons = new Map<string, () => ReactNode>();
+
 /** The picture of process ``id`` (none for one without). */
 export function ProcessIcon({ id, size = 40 }: { id: string; size?: number }) {
-  const draw = ICONS[id];
+  const draw = ICONS[id] ?? pluginIcons.get(id);
   return draw ? <Icon size={size}>{draw()}</Icon> : null;
 }

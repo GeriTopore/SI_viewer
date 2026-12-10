@@ -106,7 +106,7 @@ def post_fit_maps(dataset_id: str, body: MapsBody, request: Request) -> dict:
         failed = int(fits.failed.sum())
         return {"file": session.file_of(si).summary(session), "failed": failed, "dataset_id": made.id}
 
-    return request.app.state.jobs.submit("curve-fit-maps", f"Fit every pixel of {si.title}", run).summary()
+    return request.app.state.jobs.submit("curve-fit-maps", f"Fit every pixel of {si.title}", run, watch=[si]).summary()
 
 
 @router.get("/api/datasets/{dataset_id}/curve-fit/pixel")

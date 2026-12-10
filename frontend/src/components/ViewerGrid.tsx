@@ -1,7 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { safeFileName } from "../download";
 import { useDisplay } from "../state/display";
-import { useUi } from "../state/ui";
+import { useLayers } from "../state/layers";
+import { useUi, type Swipe } from "../state/ui";
+import { ContextMenu } from "./ContextMenu";
 import { isColour } from "../viewer/colormaps";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
@@ -51,9 +53,22 @@ const GAP = 6;
 /** Drag-and-drop type of a panel being moved (its key is kept in the grid). */
 const PANEL_MIME = "application/x-si-viewer-panel";
 
-/** Where a moved panel goes: beside the target in its row, or in a new row
- * above or below the target's. */
-type DropSide = "left" | "right" | "above" | "below";
+/** Where a moved panel goes: beside the target in its row, in a new row
+ * above or below the target's, or onto it (a swipe: put together with it). */
+type DropSide = "left" | "right" | "above" | "below" | "onto";
+
+/** Dividers spreading ``n`` panels evenly across a swipe. */
+const evenCuts = (n: number) => Array.from({ length: n - 1 }, (_, i) => (i + 1) / n);
+
+/** The swipes of the panels shown: their shown members (2 or more; evenly
+ * spread again if some are gone). */
+function shownSwipes(saved: Swipe[] | undefined, shown: Set<string>): Swipe[] {
+  return (saved ?? []).flatMap((s) => {
+    const keys = s.keys.filter((k) => shown.has(k));
+    if (keys.length < 2) return [];
+    return [{ keys, cuts: keys.length === s.keys.length && s.cuts.length === keys.length - 1 ? s.cuts : evenCuts(keys.length) }];
+  });
+}
 
 /** The rows to show: the saved arrangement (panels no longer shown dropped,
  * new ones added to the last row), else ``keys`` in rows of ``cols``. */
@@ -90,10 +105,13 @@ function movePanel(rows: string[][], key: string, target: string, side: DropSide
  * new row, else the nearer half. */
 function sideOf(e: DragEvent): DropSide {
   const r = e.currentTarget.getBoundingClientRect();
+  const fx = (e.clientX - r.left) / r.width;
   const fy = (e.clientY - r.top) / r.height;
   if (fy < 0.25) return "above";
   if (fy > 0.75) return "below";
-  return e.clientX - r.left < r.width / 2 ? "left" : "right";
+  // Its middle: onto it (a swipe).
+  if (fx > 0.3 && fx < 0.7) return "onto";
+  return fx < 0.5 ? "left" : "right";
 }
 
 /** Number of columns giving the largest panels (the smallest panel area,
@@ -135,18 +153,51 @@ export function ViewerGrid({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  const byKey = new Map(panels.map((p) => [p.layer.key, p]));
+  const keys = panels.map((p) => p.layer.key);
+  // Swipes: panels put together in one cell, the cell keyed by the first.
+  const savedSwipes = useUi((s) => (layoutKey ? s.gridSwipes[layoutKey] : undefined));
+  const setGridSwipes = useUi((s) => s.setGridSwipes);
+  const swipes = shownSwipes(savedSwipes, new Set(keys));
+  const swipeOf = new Map(swipes.flatMap((s) => s.keys.map((k) => [k, s] as const)));
+  const cellKeys = keys.filter((k) => (swipeOf.get(k)?.keys[0] ?? k) === k);
   const cols = bestColumns(
-    panels.map((p) => p.width / Math.max(1, p.height)),
+    cellKeys.map((k) => byKey.get(k)!).map((p) => p.width / Math.max(1, p.height)),
     area.w,
     area.h,
   );
-  // Rows of panels: as arranged by hand, else automatic.
+  // Rows of cells: as arranged by hand, else automatic.
   const saved = useUi((s) => (layoutKey ? s.gridLayouts[layoutKey] : undefined));
   const setGridLayout = useUi((s) => s.setGridLayout);
-  const keys = panels.map((p) => p.layer.key);
-  const rows = arrange(keys, saved, cols);
-  const byKey = new Map(panels.map((p) => [p.layer.key, p]));
-  const ordered = rows.flat().map((k) => byKey.get(k)!);
+  const rows = arrange(cellKeys, saved, cols);
+  // Every panel in the order shown (a swipe's left to right).
+  const ordered = rows.flat().flatMap((k) => swipeOf.get(k)?.keys ?? [k]).map((k) => byKey.get(k)!);
+  const notify = useLayers((s) => s.notify);
+
+  /** Put the panel (or swipe) ``dragged`` onto ``target``'s cell: one swipe,
+   * the target's panels on the left. Only images of one pixel size. */
+  const swipeOnto = (dragged: string, target: string) => {
+    const from = swipeOf.get(dragged);
+    const onto = swipeOf.get(target);
+    const all = [...(onto?.keys ?? [target]), ...(from?.keys ?? [dragged])];
+    const t = byKey.get(target)!;
+    if (!all.every((k) => byKey.get(k)!.width === t.width && byKey.get(k)!.height === t.height)) {
+      notify("Only images of the same size can be put together (swiped)");
+      return;
+    }
+    const rest = swipes.filter((s) => s !== from && s !== onto);
+    setGridSwipes(layoutKey!, [...rest, { keys: all, cuts: evenCuts(all.length) }]);
+  };
+  /** A swipe's panels back as cells of their own, where the swipe was. */
+  const split = (head: string) => {
+    const s = swipeOf.get(head);
+    if (!s) return;
+    setGridSwipes(layoutKey!, swipes.filter((x) => x !== s));
+    // An arrangement by hand keeps them where the swipe was; else the automatic grid.
+    if (saved) setGridLayout(layoutKey!, rows.map((r) => r.flatMap((k) => (k === head ? s.keys : [k]))));
+  };
+  const setCuts = (head: string, cuts: number[]) =>
+    setGridSwipes(layoutKey!, swipes.map((s) => (s.keys[0] === head ? { ...s, cuts } : s)));
 
   // Moving a panel: dragged by the strip along its top edge, dropped beside
   // another panel or in a new row above or below it.
@@ -170,7 +221,11 @@ export function ViewerGrid({
           },
           onDrop: (e: DragEvent) => {
             e.preventDefault();
-            if (dragged && dragged !== key) setGridLayout(layoutKey!, movePanel(rows, dragged, key, sideOf(e)));
+            const side = sideOf(e);
+            if (dragged && dragged !== key) {
+              if (side === "onto") swipeOnto(dragged, key);
+              else setGridLayout(layoutKey!, movePanel(rows, dragged, key, side));
+            }
             setDragged(null);
             setDrop(null);
           },
@@ -195,7 +250,7 @@ export function ViewerGrid({
         };
 
   // The edited panel publishes for the FFT (the first one if it is hidden).
-  const publishKey = panels.some((p) => p.layer.key === active) ? active : panels[0]?.layer.key;
+  const publishKey = panels.some((p) => p.layer.key === active) ? active : ordered[0]?.layer.key;
 
   // Fit and 1:1 for every distinct view (panels sharing a key follow each other).
   const controls = useRef(new Map<string, { current: ViewControls | null }>());
@@ -220,8 +275,10 @@ export function ViewerGrid({
     const ready = (p: GridPanel) => !!(p.layer.frame && p.layer.display);
     const shown = ordered.filter(ready);
     if (!shown.length) return;
-    // The figure keeps the rows as shown.
-    const lengths = rows.map((r) => r.filter((k) => ready(byKey.get(k)!)).length).filter((n) => n > 0);
+    // The figure keeps the rows as shown (a swipe's panels side by side).
+    const lengths = rows
+      .map((r) => r.flatMap((k) => swipeOf.get(k)?.keys ?? [k]).filter((k) => ready(byKey.get(k)!)).length)
+      .filter((n) => n > 0);
     setExporting({
       name: `${safeFileName(shown.map((p) => p.layer.label).join("+"))}.png`,
       cols: lengths,
@@ -247,6 +304,33 @@ export function ViewerGrid({
             <div key={row.join("|")} className="viewer-grid-row" style={{ gap: GAP }}>
               {row.map((k) => {
                 const p = byKey.get(k)!;
+                const swipe = swipeOf.get(k);
+                if (swipe) {
+                  return (
+                    <SwipeCell
+                      key={k}
+                      panels={swipe.keys.map((m) => byKey.get(m)!)}
+                      cuts={swipe.cuts}
+                      onCuts={(cuts) => setCuts(k, cuts)}
+                      onSplit={() => split(k)}
+                      activeKey={swipe.keys.includes(publishKey ?? "") ? publishKey! : null}
+                      first={p === first}
+                      onActivate={onActivate}
+                      interaction={interaction}
+                      renderOverlay={renderOverlay}
+                      controlRef={controlRef(p.viewKey)}
+                      onSave={onSave}
+                      onRemove={(m) => onRemove?.(m) ?? null}
+                      scanFactor={scanFactor}
+                      fftView={fftView}
+                      loupeGroup={layoutKey ?? fftView ?? "grid"}
+                      grip={gripProps(k)}
+                      dropProps={dropProps(k)}
+                      dropSide={drop?.key === k ? drop.side : null}
+                      dragging={dragged === k}
+                    />
+                  );
+                }
                 return (
                   <GridCell
                     key={k}
@@ -286,8 +370,15 @@ export function ViewerGrid({
           <button className="link-button" onClick={() => eachView((c) => c.oneToOne())} title="One screen pixel per data pixel">
             1:1
           </button>
-          {saved && (
-            <button className="link-button" onClick={() => setGridLayout(layoutKey!, null)} title="Back to the automatic grid">
+          {(saved || swipes.length > 0) && (
+            <button
+              className="link-button"
+              onClick={() => {
+                setGridLayout(layoutKey!, null);
+                setGridSwipes(layoutKey!, null);
+              }}
+              title="Back to the automatic grid (swipes split)"
+            >
               Reset layout
             </button>
           )}
@@ -311,6 +402,234 @@ export function ViewerGrid({
         />
       )}
     </div>
+  );
+}
+
+// A swipe's dividers stay at least this far apart (fraction of its width).
+const MIN_BAND = 0.01;
+
+/** Panels of one pixel size put together in one cell (a swipe): stacked, each
+ * shown between the dividers around it (left to right), all at one pan and
+ * zoom. Dragging a divider shows more of one and less of its neighbour.
+ * Right-click: split them back into cells of their own. */
+function SwipeCell({
+  panels, cuts, onCuts, onSplit, activeKey, first, onActivate, interaction, renderOverlay, controlRef, onSave,
+  onRemove, scanFactor, fftView, loupeGroup, grip, dropProps, dropSide, dragging,
+}: {
+  panels: GridPanel[];
+  cuts: number[];
+  onCuts: (cuts: number[]) => void;
+  onSplit: () => void;
+  /** The member being edited, if one is. */
+  activeKey: string | null;
+  first: boolean;
+  onActivate: (key: string) => void;
+  interaction?: Interaction;
+  renderOverlay?: (t: Transform, p: GridPanel) => ReactNode;
+  controlRef: { current: ViewControls | null };
+  onSave: () => void;
+  onRemove: (key: string) => (() => void) | null;
+  scanFactor?: number;
+  fftView?: string;
+  loupeGroup?: string;
+  grip: object | null;
+  dropProps: object;
+  dropSide: DropSide | null;
+  dragging: boolean;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  // The dividers are fixed in the images (fractions of their width): on
+  // screen they follow the pan and zoom, as the images under them do.
+  const viewKey = panels[0].viewKey;
+  const imageWidth = panels[0].width;
+  const view = useDisplay((s) => s.views[viewKey]);
+  const [boxWidth, setBoxWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = box.current!;
+    setBoxWidth(el.clientWidth);
+    const ro = new ResizeObserver(() => setBoxWidth(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  /** Screen x in the cell (px) of image fraction ``f``; the cell's fraction until the view is known. */
+  const screenOf = (f: number, v = view, w = boxWidth) =>
+    v ? (f * imageWidth - v.cx) * v.zoom + w / 2 : f * w;
+  /** Image fraction at screen x (px) in the cell. */
+  const fractionAt = (x: number, v = view, w = boxWidth) =>
+    v ? ((x - w / 2) / v.zoom + v.cx) / Math.max(1, imageWidth) : x / Math.max(1, w);
+  // Each band on screen: from its left divider (or the image's left edge, or
+  // further) to its right one, clipped to the cell.
+  const edges = [-Infinity, ...cuts.map((c) => screenOf(c)), Infinity].map((x) => Math.min(Math.max(x, 0), boxWidth));
+  const px = (x: number) => `${x}px`;
+  // A divider follows the pointer, kept between its neighbours.
+  const dragCut = (i: number) => (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      const cell = box.current!;
+      const r = cell.getBoundingClientRect();
+      const f = fractionAt(ev.clientX - r.left - cell.clientLeft, useDisplay.getState().views[viewKey], cell.clientWidth);
+      const lo = (i > 0 ? cuts[i - 1] : 0) + MIN_BAND;
+      const hi = (i < cuts.length - 1 ? cuts[i + 1] : 1) - MIN_BAND;
+      const next = [...cuts];
+      next[i] = Math.min(Math.max(f, lo), hi);
+      onCuts(next);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
+  return (
+    <div
+      ref={box}
+      className={`grid-panel swipe-panel${activeKey ? " active" : ""}${dragging ? " dragging" : ""}`}
+      {...dropProps}
+      // Its own menu (split), in place of the images' own.
+      onContextMenuCapture={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu({ x: e.clientX, y: e.clientY });
+      }}
+    >
+      {grip && <div className="panel-grip" title="Drag to move the panel" {...grip} />}
+      {dropSide && <div className={`panel-drop ${dropSide}`} aria-hidden />}
+      {panels.map((p, i) => {
+        const k = p.layer.key;
+        return (
+          <div
+            key={k}
+            className="swipe-layer"
+            style={{ clipPath: `inset(0 ${px(boxWidth - edges[i + 1])} 0 ${px(edges[i])})` }}
+            onPointerDownCapture={() => onActivate(k)}
+          >
+            <SwipeImage
+              p={p}
+              active={k === activeKey}
+              // The scale bar at the bottom right: the rightmost image's.
+              scaleBar={first && i === panels.length - 1}
+              controlRef={i === 0 ? controlRef : undefined}
+              interaction={interaction}
+              renderOverlay={renderOverlay}
+              onSave={onSave}
+              scanFactor={scanFactor}
+              fftView={fftView}
+              loupeGroup={loupeGroup}
+            />
+          </div>
+        );
+      })}
+      {panels.map((p, i) => {
+        const remove = onRemove(p.layer.key);
+        const colormap = p.layer.display?.colormap;
+        return (
+          <span
+            key={p.layer.key}
+            className="panel-label swipe-label"
+            // Within its band.
+            style={{
+              left: px(edges[i] + 6),
+              maxWidth: px(Math.max(0, edges[i + 1] - edges[i] - 12)),
+              // No label for a band panned out of view (or too narrow for one).
+              visibility: edges[i + 1] - edges[i] < 24 ? "hidden" : undefined,
+            }}
+            title={p.layer.label}
+          >
+            {colormap && isColour(colormap) && <span className="editing-swatch" style={{ background: colormap }} />}
+            {p.layer.label}
+            {remove && (
+              <button
+                className="panel-remove"
+                title={`Remove ${p.layer.label} from the view`}
+                aria-label={`Remove ${p.layer.label} from the view`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={remove}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        );
+      })}
+      {cuts.map((c, i) => (
+        <div
+          key={i}
+          className="swipe-divider"
+          style={{
+            left: px(screenOf(c)),
+            // Panned out of the cell: not drawn.
+            display: screenOf(c) < 0 || screenOf(c) > boxWidth ? "none" : undefined,
+          }}
+          onPointerDown={dragCut(i)}
+          title="Drag to show more of either side"
+          role="separator"
+          aria-orientation="vertical"
+          aria-valuenow={Math.round(c * 100)}
+        />
+      ))}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={[{ label: "Split", title: "Back to a panel each", onSelect: onSplit }]}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** One image of a swipe: as a grid panel's, without its label (the swipe draws them). */
+function SwipeImage({
+  p, active, scaleBar, controlRef, interaction, renderOverlay, onSave, scanFactor, fftView, loupeGroup,
+}: {
+  p: GridPanel;
+  active: boolean;
+  scaleBar: boolean;
+  controlRef?: { current: ViewControls | null };
+  interaction?: Interaction;
+  renderOverlay?: (t: Transform, p: GridPanel) => ReactNode;
+  onSave: () => void;
+  scanFactor?: number;
+  fftView?: string;
+  loupeGroup?: string;
+}) {
+  const { layer } = p;
+  const layers = useMemo(
+    () => [{ ...layer, opacity: p.background ?? 1, visible: true }],
+    [layer.key, layer.label, layer.frame, layer.display, p.background], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  return (
+    <ImageView
+      viewKey={p.viewKey}
+      follow
+      layers={layers}
+      fullWidth={p.width}
+      fullHeight={p.height}
+      calX={p.calX}
+      calY={p.calY}
+      loading={p.loading ?? (layer.frame ? null : "Loading…")}
+      error={p.error}
+      interaction={interaction}
+      renderOverlay={renderOverlay && ((t) => renderOverlay(t, p))}
+      analysisKey={layer.key}
+      publish={active}
+      fftView={fftView}
+      loupeGroup={loupeGroup}
+      scaleBar={scaleBar}
+      readout={false}
+      hoverChip
+      scanFactor={scanFactor}
+      onSave={onSave}
+      controlRef={controlRef}
+    />
   );
 }
 

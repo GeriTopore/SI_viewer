@@ -480,7 +480,7 @@ Each phase ends with something usable.
   per ring, each segment image carries the standard detector record
   (`Detector.segments` = ring × 4 + k, `rotation` θ = −(rotation + 45°) mod
   360, `mirror` true), so the core *DPC / iDPC* process takes them as it
-  takes Velox quadrants (`PLAN.md` 4.26d). Checked on Si STEM (1 × 4,
+  takes Velox quadrants (`plan/phase-imaging.md` 4.26d). Checked on Si STEM (1 × 4,
   0–44.5 mrad): least curl gave 315.6° mirrored against the recorded 315°.
   **Pixelated** (2026-12-09, `PixelatedDetector(max_angle)`; *Largest angle*,
   empty = the sampling's limit): the worker saves the patterns

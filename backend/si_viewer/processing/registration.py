@@ -1,7 +1,7 @@
 """Drift correction of image stacks with rigidregistration (M9).
 
 The registration is a guided, step-by-step session: the user sets each
-step's parameters while looking at its diagnostics (see docs/PLAN.md 4.10).
+step's parameters while looking at its diagnostics (see docs/plan/preprocessing.md 4.10).
 A ``RegistrationSession`` holds the package's ``imstack`` for one stack
 (frames, their FFTs, later the shift matrices) between those steps.
 

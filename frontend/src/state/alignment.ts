@@ -3,7 +3,7 @@ import {
   api, followJob, jobActive, type JobSummary, type MaskEdits, type MaskSettings, type OutlierSettings, type PeakSettings, type RegistrationSummary,
 } from "../api/client";
 
-/** Steps of the guided registration (docs/PLAN.md 4.10). */
+/** Steps of the guided registration (docs/plan/preprocessing.md 4.10). */
 export type AlignStep = "mask" | "peaks" | "matrices" | "result";
 
 export const ALIGN_STEPS: { id: AlignStep; label: string; ready: boolean }[] = [

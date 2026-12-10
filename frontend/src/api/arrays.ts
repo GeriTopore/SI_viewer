@@ -115,11 +115,27 @@ export async function fetchPcaFactor(
   return { data, offset: Number(meta.offset), scale: Number(meta.scale), units: String(meta.units ?? "") };
 }
 
-/** A stack's frame (or projection) as shown: a DPC stack's in colour. */
+/** Complex data as drawn: its phase (degrees) as the colour, its magnitude as
+ * the brightness (up to the 99.5th percentile at full). */
+export async function fetchComplexFrame(
+  datasetId: string,
+  params: { index?: number; projection?: string; bin?: number } = {},
+  signal?: AbortSignal,
+): Promise<Frame> {
+  const q = new URLSearchParams({ parts: "true" });
+  if (params.index !== undefined) q.set("index", String(params.index));
+  if (params.projection) q.set("projection", params.projection);
+  if (params.bin && params.bin > 1) q.set("bin", String(params.bin));
+  const { data, shape } = await fetchArray(`/api/datasets/${datasetId}/frame?${q}`, signal);
+  const [, height, width] = shape;
+  return colourFrame(data, height, width, params.bin ?? 1);
+}
+
+/** A stack's frame (or projection) as shown: a DPC stack's in colour, complex data's by phase and magnitude. */
 export const fetchStackFrame = (
-  d: { id: string; dpc?: { output: string } | null },
+  d: { id: string; dpc?: { output: string } | null; complex?: boolean },
   params: { index?: number; projection?: string; bin?: number },
-) => (d.dpc?.output === "colour" ? fetchDpcFrame(d.id, params) : fetchFrame(d.id, params));
+) => (d.dpc?.output === "colour" ? fetchDpcFrame(d.id, params) : d.complex ? fetchComplexFrame(d.id, params) : fetchFrame(d.id, params));
 
 /** The ADF image of the frame (or range) an in-situ series holds, at the ADF's
  * own resolution (finer than the scan for a sub-scan). */

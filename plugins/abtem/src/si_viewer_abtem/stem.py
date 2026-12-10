@@ -8,6 +8,7 @@ and the post-processing the STEM quickstart applies to the images.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import os
@@ -19,18 +20,23 @@ import numpy as np
 from fastapi import HTTPException, Response
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from . import engine
-from .ctfs import ANGSTROM_PER_MM
+from .ctfs import (
+    ANGSTROM_PER_MM, MAX_COMBINATIONS, SweepRange, axes_of, combinations, points, set_sweep_axis, sweep_axes, sweep_stack,
+    sweep_values, value_count,
+)
 from .models import periods, read_model
-from .potentials import MAX_GPTS, MAX_STACK_BYTES, to_signal
+from .potentials import HIDDEN_PROCESSES, MAX_GPTS, MAX_STACK_BYTES, stack_bytes, to_signal, to_stack
 from .runs import ANGSTROM_PER_UM, clear_unfinished, finish_run, max_semiangle, new_run, wavelength
 
 STEM_KIND = "stem"
 ITEM_STEM = "stem"
 LABEL_STEM = "STEM"
 RESULT_IMAGE = "stem-image"
+# An image processed from one (Source size and noise): a plain image after that.
+RESULT_PROCESSED = "stem-image-processed"
 MAX_TILE = 64
 QUANTITY = "Intensity (share of the beam)"
 COUNTS = "Counts per pixel"
@@ -42,10 +48,47 @@ MAX_DETECTORS = 12
 # A segmented detector's rings and segments per ring at most.
 MAX_RINGS = 8
 MAX_SEGMENTS = 32
+LABEL_SEGMENTS = "Segments"
+# Older runs made an image per segment: label "Segment" (processed ones beside them).
 LABEL_SEGMENT = "Segment"
 LABEL_PIXELATED = "4D-STEM"
 RESULT_PATTERNS = "stem-patterns"
 PATTERNS_FILE = "patterns.hspy"
+# What Generate image and the post-processing can sweep, in the order of the stack's axes: (field, name, units).
+DETECTOR_SWEEPS = (("inner", "Inner", "mrad"), ("outer", "Outer", "mrad"))
+POST_SWEEPS = (("source_size", "σ", "Å"), ("dose", "Dose", "e⁻/Å²"))
+MAX_DOSE = 1e12
+MAX_SOURCE = 10.0  # Å
+# The CTF settings a STEM probe doesn't use: sweeping them would make every image alike.
+UNUSED_SWEEPS = {"focal_spread": "the focal spread", "angular_spread": "the angular spread"}
+
+
+class DoseRange(SweepRange):
+    """A range that can reach a dose (a CTF's go to 1e5)."""
+
+    start: float = Field(ge=0, le=MAX_DOSE)
+    stop: float = Field(ge=0, le=MAX_DOSE)
+    step: float = Field(gt=0, le=MAX_DOSE)
+
+
+def check_sweep(sweep: dict[str, SweepRange], params: tuple, check) -> None:
+    """Raise ValueError unless each range of ``sweep`` (a field of ``params``)
+    has two values or more, together at most MAX_COMBINATIONS combinations,
+    and ``check({field: value})`` accepts every one."""
+    if not sweep:
+        return
+    names = {param: name for param, name, _ in params}
+    total = 1
+    for param, r in sweep.items():
+        if param not in names:
+            raise ValueError(f"{param} can't be swept")
+        if value_count(r) < 2:
+            raise ValueError(f"{names[param]}: at least two values (from, to and step)")
+        total *= value_count(r)
+    if total > MAX_COMBINATIONS:
+        raise ValueError(f"{total} combinations: the limit is {MAX_COMBINATIONS}")
+    for values in itertools.product(*(sweep_values(r) for r in sweep.values())):
+        check(dict(zip(sweep, values)))
 
 
 class Pixelated(BaseModel):
@@ -146,48 +189,96 @@ class StemSettings(BaseModel):
 
 
 class AddDetector(BaseModel):
+    """An annulus to generate an image of. ``sweep``: ranges of ``inner`` and/or
+    ``outer``, whose every combination gives a frame (the angle given is then
+    the range's first value)."""
+
     name: str = Field("Detector", min_length=1, max_length=24)
     inner: float = Field(ge=0, le=2000)
     outer: float = Field(gt=0, le=2000)
+    sweep: dict[str, SweepRange] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _ordered(self):
         if self.inner >= self.outer:
             raise ValueError("The inner angle must be below the outer angle")
+        base = self.model_dump(exclude={"sweep"})
+
+        def check(values: dict) -> None:
+            try:
+                AddDetector(**{**base, **values})
+            except ValidationError as e:
+                raise ValueError(f"{', '.join(f'{k} {v:g}' for k, v in values.items())}: {e.errors()[0]['msg']}") from None
+
+        check_sweep(self.sweep, DETECTOR_SWEEPS, check)
         return self
+
+    def axes(self) -> list[dict]:
+        return axes_of(self.sweep, DETECTOR_SWEEPS)
+
+    def limits(self) -> list[list[float]]:
+        """[inner, outer] of every combination (one without a sweep)."""
+        return [[p.get("inner", self.inner), p.get("outer", self.outer)] for p in points(self.axes())]
 
 
 class PostSettings(BaseModel):
     """What the STEM quickstart does to an image, in its order: tile it
     (``tile``: repeats along x and y; the scan is periodic), interpolate to
     ``interpolate`` Å, blur by the source size (Gaussian σ, Å), then Poisson
-    noise at ``dose`` e⁻/Å². Each is off when None, 0 or 1 × 1."""
+    noise at ``dose`` e⁻/Å². Each is off when None, 0 or 1 × 1. ``sweep``:
+    ranges of ``source_size`` and/or ``dose`` (instead of their value), whose
+    every combination gives a frame."""
 
     tile: list[int] = Field(default=[1, 1], min_length=2, max_length=2)
     interpolate: float | None = Field(None, ge=0, le=10)
-    source_size: float = Field(0.0, ge=0, le=10)
-    dose: float | None = Field(None, ge=0, le=1e12)
+    source_size: float = Field(0.0, ge=0, le=MAX_SOURCE)
+    dose: float | None = Field(None, ge=0, le=MAX_DOSE)
     seed: int | None = Field(None, ge=0, le=2**31 - 1)
+    sweep: dict[str, DoseRange] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _something(self):
         if not all(1 <= n <= MAX_TILE for n in self.tile):
             raise ValueError(f"Tiling is 1 to {MAX_TILE} along each side")
-        if not (self.tiled or self.interpolate or self.source_size or self.dose):
+        if not (self.tiled or self.interpolate or self.source_size or self.dose or self.sweep):
             raise ValueError("Choose tiling, interpolation, a source size or a dose")
+        top = {"source_size": MAX_SOURCE, "dose": MAX_DOSE}
+
+        def check(values: dict) -> None:
+            for param, v in values.items():
+                if not 0 <= v <= top[param]:
+                    raise ValueError(f"{param} {v:g}: 0 to {top[param]:g}")
+                # A dose of 0 is no noise: that frame would stay an intensity among counts.
+                if param == "dose" and v == 0:
+                    raise ValueError("Dose: start above 0")
+
+        check_sweep(self.sweep, POST_SWEEPS, check)
         return self
 
     @property
     def tiled(self) -> bool:
         return self.tile != [1, 1]
 
+    @property
+    def noisy(self) -> bool:
+        return bool(self.dose) or "dose" in self.sweep
+
+    def axes(self) -> list[dict]:
+        return axes_of(self.sweep, POST_SWEEPS)
+
+    def first(self) -> "PostSettings":
+        """Without the sweep, each swept setting at its first value."""
+        return self.model_copy(update={"sweep": {}, **{a["param"]: a["values"][0] for a in self.axes()}})
+
     def label(self) -> str:
-        """What was done, e.g. "3 × 3, 0.05 Å, σ 0.4 Å, 1e+06 e⁻/Å²"."""
+        """What was done, e.g. "3 × 3, 0.05 Å, σ 0.4 Å, 1e+06 e⁻/Å²"; a
+        swept setting by its range ("Dose 1e+04 to 5e+04 e⁻/Å²")."""
+        swept = {a["param"]: f"{a['name']} {a['values'][0]:g} to {a['values'][-1]:g} {a['units']}" for a in self.axes()}
         parts = [
             f"{self.tile[0]} × {self.tile[1]}" if self.tiled else None,
             f"{self.interpolate:g} Å" if self.interpolate else None,
-            f"σ {self.source_size:g} Å" if self.source_size else None,
-            f"{self.dose:g} e⁻/Å²" if self.dose else None,
+            swept.get("source_size") or (f"σ {self.source_size:g} Å" if self.source_size else None),
+            swept.get("dose") or (f"{self.dose:g} e⁻/Å²" if self.dose else None),
         ]
         return ", ".join(p for p in parts if p)
 
@@ -246,20 +337,33 @@ def dpc_orientation(rotation: float) -> tuple[float, bool]:
     return (-(rotation + 45.0)) % 360.0, True
 
 
-def record_quadrant(signal, index: int, rotation: float) -> None:
-    """Record segment ``index`` (ring × 4 + quadrant) of a four-quadrant
-    detector on ``signal`` as microscopes record theirs
-    (``Acquisition_instrument.TEM.Detector``: name, segments, and the
-    detector's orientation for DPC, ``rotation`` and ``mirror``)."""
-    theta, mirror = dpc_orientation(rotation)
-    signal.metadata.set_item("Acquisition_instrument.TEM.Detector.name", "Segmented (abTEM)")
-    signal.metadata.set_item("Acquisition_instrument.TEM.Detector.segments", [int(index)])
-    signal.metadata.set_item("Acquisition_instrument.TEM.Detector.rotation", float(theta))
-    signal.metadata.set_item("Acquisition_instrument.TEM.Detector.mirror", bool(mirror))
+def segment_axis(seg: Segmented) -> dict:
+    """The last axis of a segment stack: a frame per segment, ring by ring,
+    labelled by the segment's name."""
+    return {"param": "segment", "name": "Segment", "units": "", "values": list(range(seg.rings * seg.segments)), "labels": seg.names()}
+
+
+def segment_titles(seg: Segmented) -> list[str]:
+    return [f"Segment {n} {r['inner']:g}–{r['outer']:g} mrad, {r['from']:g}–{r['to']:g}°" for n, r in zip(seg.names(), seg.limits())]
+
+
+def record_segments(signal, seg: Segmented) -> None:
+    """Record the layout of a four-quadrant detector's segment stack on
+    ``signal`` as microscopes record theirs
+    (``Acquisition_instrument.TEM.Detector``: name, the segments of each frame
+    along the stack's last axis (ring × 4 + quadrant) and their titles, and
+    the detector's orientation for DPC, ``rotation`` and ``mirror``)."""
+    theta, mirror = dpc_orientation(seg.rotation)
+    base = "Acquisition_instrument.TEM.Detector"
+    signal.metadata.set_item(f"{base}.name", "Segmented (abTEM)")
+    signal.metadata.set_item(f"{base}.frame_segments", [[k] for k in range(seg.rings * seg.segments)])
+    signal.metadata.set_item(f"{base}.frame_titles", segment_titles(seg))
+    signal.metadata.set_item(f"{base}.rotation", float(theta))
+    signal.metadata.set_item(f"{base}.mirror", bool(mirror))
 
 
 def keep_detector(signal, source) -> None:
-    """Copy ``source``'s detector record (``record_quadrant``) to ``signal``,
+    """Copy ``source``'s detector record (``record_segments``) to ``signal``,
     a post-processed copy of it (same orientation), so it can make a DPC."""
     det = source.metadata.get_item("Acquisition_instrument.TEM.Detector")
     if det is not None:
@@ -271,7 +375,26 @@ def label_of(name: str) -> str:
 
 
 def title_of(d: Detector | AddDetector) -> str:
+    swept = {a["param"]: f"{a['values'][0]:g} to {a['values'][-1]:g}" for a in d.axes()} if isinstance(d, AddDetector) else {}
+    if swept:  # e.g. "HAADF inner 50 to 90, outer 150 mrad"
+        return f"{d.name} " + ", ".join(f"{p} {swept.get(p) or format(getattr(d, p), 'g')}" for p in ("inner", "outer")) + " mrad"
     return f"{d.name} {d.inner:g}–{d.outer:g} mrad"
+
+
+def signal_of(array: np.ndarray, axes: list[dict], sampling, title: str, quantity: str):
+    """An image from abTEM's [x, y] array, or, with a sweep's ``axes``, a
+    stack from its [frame, x, y] array (frames in the axes' C order)."""
+    if not axes:
+        return to_signal(array, sampling, title, quantity)
+    return set_sweep_axis(to_stack(array, sampling, 1.0, title, quantity), axes)
+
+
+def add_signal(ctx, parent, signal, title: str, settings: dict, label: str | None, axes: list[dict]):
+    """``signal`` (made by ``signal_of``) under ``parent``, a sweep stack if it has ``axes``."""
+    return ctx.add_dataset(
+        parent, signal, title, {**settings, "sweep": axes}, label=label,
+        stack=sweep_stack(axes) if axes else None, hidden_processes=HIDDEN_PROCESSES if axes else None,
+    )
 
 
 def _decode(result: dict) -> list[np.ndarray]:
@@ -301,10 +424,12 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             raise HTTPException(404, f"Not a STEM run: {dataset_id}")
         return ds
 
-    def plan(source, body: StemSettings) -> dict:
+    def plan(source, body: StemSettings, combos: int = 1) -> dict:
         """Check ``body`` against the potential it scans, before any run
         folder is made. HTTP 422 if it can't run. Returns the numbers the
-        run needs: the cell, the scan's sampling and shape, the bins."""
+        run needs: the cell, the scan's sampling and shape, the bins. A scan
+        is made for each of ``combos`` probes (a CTF's sweep): its data is
+        that many times as much."""
         potential_settings = source.plugin["settings"]["potential"]
         if not all(1 <= n <= MAX_TILE for n in body.tile):
             raise HTTPException(422, f"Tiling: 1 to {MAX_TILE} per side")
@@ -336,48 +461,53 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         else:
             bins = body.segmented.rings * body.segmented.segments if body.detector == "segmented" else int(limit // body.step)
             what = f"{bins} bins"
-        polar = shape[0] * shape[1] * bins * 4
+        polar = shape[0] * shape[1] * bins * 4 * combos
         if polar > MAX_STACK_BYTES:
             raise HTTPException(
-                422, f"{shape[0]} × {shape[1]} positions × {what} is {polar / 1024**3:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
+                422, f"{shape[0]} × {shape[1]} positions × {what}{f' × {combos} combinations' if combos > 1 else ''} "
+                f"is {polar / 1024**3:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
             )
         return {"potential": potential_settings, "cell": cell, "sampling": sampling, "shape": shape, "limit": limit}
 
     def add_images(run, images, detectors, sampling) -> list:
-        """The images of ``detectors`` (arrays [x, y] from abTEM) under
-        ``run``, listed in the given order. Returns them in that order."""
+        """The images of ``detectors`` (arrays [x, y] from abTEM; [frame, x,
+        y] for a run with a sweep, and a detector's own, frames in the axes'
+        C order: the run's first) under ``run``, listed in the given order.
+        Returns them in that order."""
         made = []
         blur = run.plugin["settings"].get("source_size") or 0.0
+        run_axes = run.plugin["settings"].get("sweep") or []
         # Each is added directly under the run, so the last added is listed first.
         for array, d in reversed(list(zip(images, detectors))):
             title = title_of(d)
-            made.append(ctx.add_dataset(
-                run, to_signal(array, sampling, title, QUANTITY), title,
+            axes = run_axes + (d.axes() if isinstance(d, AddDetector) else [])
+            made.append(add_signal(
+                ctx, run, signal_of(array, axes, sampling, title, QUANTITY), title,
                 {"result": RESULT_IMAGE, "run": run.id, "detector": d.model_dump(), **({"source_size": blur} if blur else {})},
-                label=label_of(d.name),
+                label_of(d.name), axes,
             ))
         return made[::-1]
 
-    def add_segment_images(run, images, seg: Segmented, sampling) -> list:
-        """A segmented run's images (arrays [x, y] from abTEM, one per segment,
-        ring by ring) under ``run``, in that order: titled by segment and its
-        region. Returns them in that order."""
-        made = []
+    def add_segment_stack(run, images, seg: Segmented, sampling):
+        """A segmented run's images (``images``: [segment, x, y] from abTEM's
+        arrays, ring by ring, with the run's combination axis after segment
+        for a sweep) as one stack of its segments under ``run``: frames
+        [combination, …, segment], the segment axis last."""
         blur = run.plugin["settings"].get("source_size") or 0.0
-        regions = seg.limits()
-        for i, (array, name, r) in reversed(list(enumerate(zip(images, seg.names(), regions)))):
-            title = f"Segment {name} {r['inner']:g}–{r['outer']:g} mrad, {r['from']:g}–{r['to']:g}°"
-            signal = to_signal(array, sampling, title, QUANTITY)
-            if seg.segments == 4:
-                # Quadrants: recorded as a microscope records its segments,
-                # so the DPC process takes them as it takes measured ones.
-                record_quadrant(signal, i, seg.rotation)
-            made.append(ctx.add_dataset(
-                run, signal, title,
-                {"result": RESULT_IMAGE, "run": run.id, "segment": {"name": name, **r}, **({"source_size": blur} if blur else {})},
-                label=LABEL_SEGMENT,
-            ))
-        return made[::-1]
+        axes = (run.plugin["settings"].get("sweep") or []) + [segment_axis(seg)]
+        title = f"Segments {seg.rings} × {seg.segments}, {seg.inner:g}–{seg.outer:g} mrad"
+        array = np.moveaxis(np.asarray(images), 0, -3).reshape(-1, *np.shape(images)[-2:])
+        signal = signal_of(array, axes, sampling, title, QUANTITY)
+        if seg.segments == 4:
+            # Quadrants: recorded as a microscope records its segments, so the
+            # DPC process takes them as it takes measured ones.
+            record_segments(signal, seg)
+        return add_signal(
+            ctx, run, signal, title,
+            {"result": RESULT_IMAGE, "run": run.id, "segmented": {**seg.model_dump(), "semiangle": run.plugin["settings"].get("semiangle")},
+             **({"source_size": blur} if blur else {})},
+            LABEL_SEGMENTS, axes,
+        )
 
     def pixelated_result(result, potential, entry, folder, run_id, model, wanted, title) -> dict:
         """A pixelated run's result: the run under ``potential`` and its 4D-STEM
@@ -466,28 +596,36 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         if stem_job(source) is not None:
             raise HTTPException(409, "This potential already has a STEM run under way")
         # A CTF's lens forms the probe: its settings replace the probe's here.
-        lens, record = {}, {}
+        # With a sweep, a scan is made for each combination (``lenses``); the
+        # settings recorded are the first one's, the sweep's axes the run's.
+        lens, record, run_axes, combos = {}, {}, [], []
         if body.ctf:
             ctf = ctf_object(body.ctf)
             s = ctf_settings_of(ctf)
-            if s.sweep:
-                raise HTTPException(422, f"{ctf.title} has a sweep: not yet for STEM")
-            if s.semiangle is None:
+            if s.sweep and body.detector == "pixelated":
+                raise HTTPException(422, f"{ctf.title} has a sweep: not yet for a pixelated detector")
+            if set(s.sweep) & set(UNUSED_SWEEPS):
+                raise HTTPException(422, f"{ctf.title} sweeps {' and '.join(UNUSED_SWEEPS[p] for p in UNUSED_SWEEPS if p in s.sweep)}: a STEM probe doesn't use it")
+            combos = combinations(s)
+            if any(c.semiangle is None for c in combos):
                 raise HTTPException(422, f"{ctf.title} has no aperture: a probe needs one")
-            body = body.model_copy(update={"energy_kv": s.energy_kv, "semiangle": s.semiangle, "defocus": s.defocus, "cs_um": s.cs_um})
+            run_axes = sweep_axes(s)
+            first = combos[0]
+            body = body.model_copy(update={"energy_kv": s.energy_kv, "semiangle": first.semiangle, "defocus": first.defocus, "cs_um": first.cs_um})
             # Its source size blurs every detector image (those added later too); the polar data stays coherent.
             lens = {
-                "c5": s.c5_mm * ANGSTROM_PER_MM, "c12": s.astigmatism, "phi12": math.radians(s.astigmatism_angle),
+                "c5": first.c5_mm * ANGSTROM_PER_MM, "c12": first.astigmatism, "phi12": math.radians(first.astigmatism_angle),
                 "source_size": s.source_size,
             }
             record = {"ctf_title": ctf.title, "ctf_settings": s.model_dump(), "source_size": s.source_size}
-        numbers = plan(source, body)
+        # Every probe scans at the sampling of the widest one.
+        numbers = plan(source, body.model_copy(update={"semiangle": max(c.semiangle for c in combos)}) if run_axes else body, len(combos) if run_axes else 1)
         potential_settings = numbers["potential"]
 
         if not run_under_way():
             clear_unfinished(entry.path)
         run_id, folder = new_run(entry.path)
-        wanted = {**body.model_dump(), **record, "sampling": numbers["sampling"], "potential": potential_settings}
+        wanted = {**body.model_dump(), **record, "sampling": numbers["sampling"], "potential": potential_settings, "sweep": run_axes}
         request = {
             **potential_settings,
             **lens,
@@ -507,9 +645,15 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             "segmented": body.segmented.model_dump() if body.detector == "segmented" else None,
             "pixelated": body.pixelated.model_dump() if body.detector == "pixelated" else None,
             "workers": max(1, (os.cpu_count() or 2) - 2),
+            # The probe of each combination of a CTF's sweep, in the sweep's order.
+            **({"lenses": [{
+                "semiangle": c.semiangle, "defocus": c.defocus, "cs": c.cs_um * ANGSTROM_PER_UM, "c5": c.c5_mm * ANGSTROM_PER_MM,
+                "c12": c.astigmatism, "phi12": math.radians(c.astigmatism_angle),
+            } for c in combos]} if run_axes else {}),
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        title = f"STEM {body.energy_kv:g} kV, {body.semiangle:g} mrad, Δf {body.defocus:g} Å"
+        swept = " × ".join(f"{a['name']} {a['values'][0]:.4g} to {a['values'][-1]:.4g} {a['units']}" for a in run_axes)
+        title = f"STEM {body.energy_kv:g} kV, " + (swept or f"{body.semiangle:g} mrad, Δf {body.defocus:g} Å")
 
         def on_result(result: dict) -> dict:
             current = ctx.session.datasets.get(source.id)
@@ -543,6 +687,8 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
                 if segmented
                 else {"order": ["x", "y", "radial"], "radial_step": result["step"], "radial_units": "mrad"}
             )
+            if run_axes:  # saved with a leading axis: one scan per combination of the CTF's sweep
+                axes = {**axes, "order": ["combination", *axes["order"]], "sweep": run_axes}
             final = finish_run(folder, run_id, wanted, {
                 "mode": STEM_KIND,
                 "model": model.plugin["settings"]["file"],
@@ -554,7 +700,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             try:
                 # Shown: the last image made, else the run (to generate images from).
                 made_images = (
-                    add_segment_images(run, images, body.segmented, result["scan_sampling"]) if segmented
+                    [add_segment_stack(run, images, body.segmented, result["scan_sampling"])] if segmented
                     else add_images(run, images, body.detectors, result["scan_sampling"])
                 )
                 made = (made_images or [run])[-1]
@@ -592,7 +738,8 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         settings = run.plugin["settings"]
         if "max_angle" not in settings:
             raise HTTPException(422, "A segmented run keeps its segments only: its images are made with it")
-        if body.outer > settings["max_angle"]:
+        limits = body.limits()
+        if max(o for _, o in limits) > settings["max_angle"]:
             raise HTTPException(422, f"Outer angle: the run holds up to {settings['max_angle']:.0f} mrad")
         entry = ctx.session.file_of(run)
         polar = entry.path / settings["run"] / "polar.npy"
@@ -603,11 +750,15 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         try:
             result = service.call("stem-integrate", {
                 "polar": str(polar), "step": settings["step"], "sampling": settings["scan_sampling"],
-                "limits": [[body.inner, body.outer]], "source_size": settings.get("source_size", 0.0),
+                "limits": limits, "source_size": settings.get("source_size", 0.0),
             })
         except engine.ServiceError as e:
             raise HTTPException(502, str(e))
-        made = add_images(run, _decode(result), [body], settings["scan_sampling"])[0]
+        # One image per [inner, outer], each [x, y] (or [combination, x, y]): the detector's combinations after the run's.
+        array = np.stack(_decode(result), axis=-3) if body.sweep else _decode(result)[0]
+        if body.sweep:
+            array = array.reshape(-1, *array.shape[-2:])
+        made = add_images(run, [array], [body], settings["scan_sampling"])[0]
         try:
             ctx.save_project(entry)
         except Exception:
@@ -616,27 +767,43 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         return {"file": entry.summary(ctx.session), "dataset_id": made.id}
 
     def stem_image(dataset_id: str):
+        """An image a STEM run made (not one processed from it)."""
         ds = ctx.session.datasets.get(dataset_id)
-        if ds is None or not ds.plugin or ds.plugin.get("id") != manifest.id or ds.plugin.get("settings", {}).get("result") != RESULT_IMAGE:
+        if ds is None or not ds.plugin or ds.plugin.get("id") != manifest.id or ds.plugin.get("settings", {}).get("result") not in (RESULT_IMAGE, RESULT_PROCESSED):
             raise HTTPException(404, f"Not a STEM image: {dataset_id}")
+        # Processed images (older ones are RESULT_IMAGE with ``from``) are plain images.
+        if ds.plugin["settings"].get("from"):
+            raise HTTPException(422, "Already processed: process the image the simulation made")
         return ds
 
-    def processed(ds, body: PostSettings) -> tuple[np.ndarray, list[float]]:
+    def processed(ds, body: PostSettings, frame: int | None = None) -> tuple[np.ndarray, list[float]]:
         """``ds`` as ``body`` processes it, by abTEM: the image (abTEM's [x, y])
-        and its sampling (Å)."""
+        and its sampling (Å); [frame, x, y] for a stack (each of its frames,
+        for each combination of ``body``'s sweep, frames in that C order), or
+        just its ``frame`` as an image."""
         if not engine.status()["installed"]:
             raise HTTPException(409, "Install abTEM first")
         axes = ds.signal.axes_manager.signal_axes
         sampling = [float(a.scale) for a in axes]
+        data = np.asarray(ds.signal.data, np.float32)
+        if frame is not None and data.ndim == 3:
+            data = data[frame]
         # The stored image is [y (down), x]; abTEM's is [x, y].
-        array = np.ascontiguousarray(np.flipud(np.asarray(ds.signal.data, np.float32)).T)
+        array = np.ascontiguousarray(np.swapaxes(np.flip(data, -2), -1, -2))
         # Its size once tiled and interpolated (abTEM rounds the same way).
         size = [
             math.ceil(n * t * (s / body.interpolate if body.interpolate else 1) - 1e-9)
-            for n, t, s in zip(array.shape, body.tile, sampling)
+            for n, t, s in zip(array.shape[-2:], body.tile, sampling)
         ]
         if max(size) > MAX_GPTS:
             raise HTTPException(422, f"{size[0]} × {size[1]} pixels: the limit is {MAX_GPTS} per side")
+        variants = [{"source_size": p.get("source_size", body.source_size) or None, "dose": p.get("dose", body.dose) or None} for p in points(body.axes())]
+        frames = (array.shape[0] if array.ndim == 3 else 1) * len(variants)
+        if stack_bytes(size[0], size[1], frames) > MAX_STACK_BYTES:
+            raise HTTPException(
+                422, f"{size[0]} × {size[1]} × {frames} images is {stack_bytes(size[0], size[1], frames) / 1024**3:.1f} GB: "
+                f"the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
+            )
         with tempfile.TemporaryDirectory(prefix="si-viewer-stem-") as folder:
             path = Path(folder) / "image.npy"
             np.save(path, array)
@@ -644,18 +811,52 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
                 result = service.call("stem-post", {
                     "image": str(path), "sampling": sampling, "tile": body.tile,
                     "interpolate": body.interpolate or None, "source_size": body.source_size or None,
-                    "dose": body.dose or None, "seed": body.seed,
+                    "dose": body.dose or None, "seed": body.seed, **({"variants": variants} if body.sweep else {}),
                 })
             except engine.ServiceError as e:
                 raise HTTPException(502, str(e))
         return _decode(result)[0], result["sampling"]
 
+    def post_made(ds, body: PostSettings):
+        """``ds`` processed by ``body`` as a new image (not saved): a stack if
+        ``ds`` is or ``body`` sweeps (``ds``'s axes, then ``body``'s), each of
+        its frames processed. It is a plain image under ``ds`` (badge Image or
+        Stack, not processed again by this): only an (older) segment image's
+        stays beside it, under the run with its Segment badge, so that a
+        processed set of segments stays one set (DPC). A Segments stack's is a
+        Segments stack under it: ``body``'s axes before the segment axis."""
+        out, sampling = processed(ds, body)
+        own = (ds.plugin["settings"].get("sweep") or []) if ds.signal.data.ndim == 3 else []
+        axes = own + body.axes()
+        label = ds.plugin.get("label")
+        if label == LABEL_SEGMENTS:
+            # Frames came back [..., segment, variant]: the segment axis goes after the variants again.
+            frame = out.shape[-2:]
+            out = out.reshape(-1, len(own[-1]["values"]), len(points(body.axes())), *frame).swapaxes(1, 2).reshape(-1, *frame)
+            axes = own[:-1] + body.axes() + own[-1:]
+        title = f"{ds.title} · {body.label()}"
+        signal = signal_of(out, axes, sampling, title, COUNTS if body.noisy else ds.signal.metadata.get_item("Signal.quantity", QUANTITY))
+        keep_detector(signal, ds.signal)
+        segment = label == LABEL_SEGMENT
+        return add_signal(
+            ctx, ctx.session.datasets.get(ds.parent_id) if segment else ds, signal, title,
+            {"result": RESULT_PROCESSED, "run": ds.plugin["settings"].get("run"), "from": ds.id, "post": body.model_dump(),
+             # A Segments stack's layout goes with it (its Segments tab draws the detector).
+             **({"segmented": ds.plugin["settings"]["segmented"]} if "segmented" in ds.plugin["settings"] else {})},
+            label if segment or label == LABEL_SEGMENTS else None, axes,
+        )
+
     @router.post("/stem-images/{dataset_id}/preview")
-    def preview_image_processing(dataset_id: str, body: PostSettings) -> Response:
+    def preview_image_processing(dataset_id: str, body: PostSettings, frame: int = 0) -> Response:
         """What ``post`` would make of a STEM image, not kept: float32 bytes of
         the image as shown ([y (down), x]), its shape and sampling (Å, x and
-        y) in the headers, as the core's arrays."""
-        out, sampling = processed(stem_image(dataset_id), body)
+        y) in the headers, as the core's arrays. Of one ``frame`` of a stack,
+        and a sweep at its first values."""
+        ds = stem_image(dataset_id)
+        if ds.signal.data.ndim == 3 and not 0 <= frame < len(ds.signal.data):
+            raise HTTPException(422, f"Frame {frame}: the image has {len(ds.signal.data)}")
+        body = body.first()
+        out, sampling = processed(ds, body, frame)
         image = np.ascontiguousarray(np.flipud(np.asarray(out, np.float32).T), dtype="<f4")
         return Response(
             image.tobytes(),
@@ -669,7 +870,10 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
 
     def detector_images(ds) -> list:
         """The detector images of ``ds``'s run (as the run made them or Add
-        detector did; not post-processed ones), ``ds`` first if it is one."""
+        detector did; not post-processed ones), ``ds`` first if it is one. A
+        Segments stack stands alone."""
+        if ds.plugin.get("label") == LABEL_SEGMENTS:
+            return [ds]
         mine = [
             x for x in ctx.session.datasets.values()
             if x.parent_id == ds.parent_id and x.plugin and x.plugin.get("id") == manifest.id
@@ -680,37 +884,24 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
 
     @router.get("/stem-images/{dataset_id}/siblings")
     def image_siblings(dataset_id: str) -> dict:
-        """The detector images of this image's run (``detector_images``); empty
-        for a post-processed image."""
+        """The detector images of this image's run (``detector_images``)."""
         ds = stem_image(dataset_id)
-        if ds.plugin["settings"].get("from"):
-            return {"images": []}
         return {"images": [{"id": x.id, "title": x.title} for x in detector_images(ds)]}
 
     @router.post("/stem-images/{dataset_id}/post-all")
     def post_all_images(dataset_id: str, body: PostSettings) -> dict:
         """``post`` for every detector image of this image's run, with the same
-        settings: new images under the run, saved once. With a dose, each
+        settings: each a new image under its source (see ``post_made``), saved once. With a dose, each
         image's noise has its own seed (``seed`` + 0, 1, 2, … in the run's
         order, this image's ``seed`` itself) so the detectors' noise is
         independent. Returns the file and the images made (this image's first)."""
         ds = stem_image(dataset_id)
-        if ds.plugin["settings"].get("from"):
-            raise HTTPException(422, "A post-processed image: apply to its run's detector images from one of them")
-        run = ctx.session.datasets.get(ds.parent_id)
         entry = ctx.session.file_of(ds)
         made = []
         try:
             for i, image in enumerate(detector_images(ds)):
-                settings = body if body.seed is None or not body.dose else body.model_copy(update={"seed": (body.seed + i) % 2**31})
-                out, sampling = processed(image, settings)
-                title = f"{image.title} · {settings.label()}"
-                signal = to_signal(out, sampling, title, COUNTS if settings.dose else image.signal.metadata.get_item("Signal.quantity", QUANTITY))
-                keep_detector(signal, image.signal)
-                made.append(ctx.add_dataset(
-                    run, signal, title, {"result": RESULT_IMAGE, "run": image.plugin["settings"].get("run"), "from": image.id, "post": settings.model_dump()},
-                    label=image.plugin.get("label"),
-                ))
+                settings = body if body.seed is None or not body.noisy else body.model_copy(update={"seed": (body.seed + i) % 2**31})
+                made.append(post_made(image, settings))
             ctx.save_project(entry)
         except Exception:
             for m in made:
@@ -722,18 +913,10 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
     def post_image_processing(dataset_id: str, body: PostSettings) -> dict:
         """A STEM image tiled, interpolated, blurred by the source size and
         given Poisson noise (the STEM quickstart's post-processing): a new
-        image under the same run, saved. Returns the file and the image."""
+        image under it (``post_made``), saved. Returns the file and the image."""
         ds = stem_image(dataset_id)
-        run = ctx.session.datasets.get(ds.parent_id)
         entry = ctx.session.file_of(ds)
-        out, sampling = processed(ds, body)
-        title = f"{ds.title} · {body.label()}"
-        signal = to_signal(out, sampling, title, COUNTS if body.dose else ds.signal.metadata.get_item("Signal.quantity", QUANTITY))
-        keep_detector(signal, ds.signal)
-        made = ctx.add_dataset(
-            run, signal, title, {"result": RESULT_IMAGE, "run": ds.plugin["settings"].get("run"), "from": ds.id, "post": body.model_dump()},
-            label=ds.plugin.get("label"),
-        )
+        made = post_made(ds, body)
         try:
             ctx.save_project(entry)
         except Exception:

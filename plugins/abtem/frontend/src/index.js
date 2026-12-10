@@ -2,7 +2,7 @@
 
 import { MAX_ATOMS, MAX_REPEAT, countAtoms, distinctColors, expandAtoms, findBonds } from "./structure.js";
 import { ON_AXIS, formatZone, isHexagonal, parseZone, toFourIndex, zoneFinder, zoneVector } from "./zone.js";
-import { STEM_BADGES, activateStem } from "./stem.js";
+import { MAX_SWEEP, STEM_BADGES, activateStem, rangeCount } from "./stem.js";
 import { processIcons } from "./icons.js";
 
 const API = "/api/plugins/abtem";
@@ -73,7 +73,6 @@ const CTF_SWEEPS = [
   { param: "focal_spread", name: "Focal spread", units: "Å", step: 10 },
   { param: "angular_spread", name: "Angular spread", units: "mrad", step: 0.5 },
 ];
-const MAX_SWEEP = 100;
 // The CTF's curves, as abTEM names them.
 const CTF_CURVES = [
   { key: "ctf", label: "CTF", color: "var(--accent)", dash: null },
@@ -101,13 +100,6 @@ const PROJECTION_NAMES = { infinite: "Infinite", finite: "Finite" };
 
 /** The relativistic electron wavelength (Å). */
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
-
-/** The values from ``from`` to ``to`` in ``step`` (null: fewer than two). */
-const rangeCount = (from, to, step) => {
-  if (![from, to, step].every(Number.isFinite) || step <= 0) return null;
-  const n = Math.floor((to - from) / step + 1e-9) + 1;
-  return n >= 2 ? n : null;
-};
 
 const potentialLabel = (p) =>
   `${p.sampling} Å · ${p.slice_thickness} Å slices · ${PARAMETRIZATION_NAMES[p.parametrization]} · ${PROJECTION_NAMES[p.projection]}`
@@ -209,6 +201,11 @@ const STYLE = `
 .stem-schematic svg { width: 200px; height: 200px; }
 .stem-schematic .seg-region { fill: color-mix(in srgb, var(--accent) 55%, transparent); stroke: var(--panel); stroke-width: 1.2; }
 .stem-schematic .seg-region.alt { fill: color-mix(in srgb, var(--accent) 32%, transparent); }
+.stem-schematic .seg-region.pick { cursor: pointer; }
+.stem-schematic .seg-region.pick:hover { fill: color-mix(in srgb, var(--accent) 75%, transparent); }
+.stem-schematic .seg-region.selected { fill: var(--accent); stroke: var(--text); }
+.segments-tab { display: flex; gap: 16px; align-items: flex-start; padding: 8px; }
+.segments-tab .stem-schematic { width: 220px; margin: 0; }
 .stem-schematic .seg-bf { fill: none; stroke: var(--text); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.8; }
 .stem-schematic .seg-limit { fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 1 3; }
 .stem-schematic .seg-name { fill: var(--text); font-size: 10px; font-weight: 600; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
@@ -216,6 +213,7 @@ const STYLE = `
 .stem-schematic .seg-axes text { fill: var(--muted); font-size: 9px; }
 .stem-schematic figcaption { font-variant-numeric: tabular-nums; }
 .layer-row.stem-detector { grid-template-columns: 16px 1fr 52px 52px 18px; }
+.layer-row.stem-range { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-top: 0; }
 .layer-row.stem-detector .layer-swatch { cursor: default; }
 .layer-row.stem-detector .stem-angle { padding: 0 4px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .cross-section-zoom { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -2085,6 +2083,8 @@ export function activate(appHost) {
   activateStem(host, { useProjectCtfs, ctfLabel });
   // Each Potential is an object of its own, as runs are (not a "Potential 2" group).
   host.addObjectLabel?.("Potential");
+  // A STEM run's detector images too, each with what is processed from it under it.
+  for (const label of ["BF", "ABF", "ADF", "MAADF", "HAADF", "Detector", "Segments"]) host.addObjectLabel?.(label);
 
   host.addBottomTab({
     id: "cross-section",

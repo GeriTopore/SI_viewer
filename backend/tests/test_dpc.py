@@ -257,6 +257,76 @@ def test_recorded_orientation_from_the_detector_record(tmp_path):
     assert abs((rot["theta"] - 120 + 180) % 360 - 180) < 1 and rot["mirror"]
 
 
+def test_dpc_from_the_frames_of_a_segment_stack(tmp_path):
+    """A segment stack (frames: the segments, along its last axis; a record of
+    each frame's segments) gives its frames as the inputs, ``<id>#<k>``; the
+    outputs are under the stack, with its other axes as theirs."""
+    import hyperspy.api as hs
+    from fastapi.testclient import TestClient
+
+    from si_viewer.app import create_app
+
+    fields = [_potential(32, seed=k)[1:] for k in range(2)]  # two combinations
+    folder = tmp_path / "sim"
+    folder.mkdir()
+    # Frames [combination, segment]; one ring of four, then one of two rings.
+    for name, rings in (("one", 1), ("rings", 2)):
+        frames = np.stack([np.stack([_segments(gx, gy, 120, True)[q] for q in range(4)] * rings) for gx, gy in fields])
+        s = hs.signals.Signal2D(frames.reshape(-1, 32, 32).astype(np.float32))
+        s.metadata.General.title = name
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.name", "Segmented (simulated)")
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.frame_segments", [[k] for k in range(4 * rings)])
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.frame_titles", [f"Segment {k}" for k in range(4 * rings)])
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.rotation", 120.0)
+        s.metadata.set_item("Acquisition_instrument.TEM.Detector.mirror", True)
+        s.save(folder / f"{name}.hspy")
+    client = TestClient(create_app())
+    r = client.post("/api/files/folder", json={"path": str(folder)}).json()
+    session = client.app.state.session
+    ids = {}
+    for p in r["paths"]:
+        f = client.post("/api/files", json={"path": p, "experiment_id": r["experiment"]["id"]}).json()
+        ids[f["datasets"][0]["title"]] = f["datasets"][0]["id"]
+    sweep = [{"param": "dose", "name": "Dose", "units": "e/Å²", "values": [1.0, 2.0]}]
+    stack = session.get_dataset(ids["rings"])
+    stack.plugin = {"id": "x", "settings": {}, "stack": {"sweep": [*sweep, {"param": "segment", "name": "Segment", "units": "", "values": list(range(8))}]}}
+
+    info = client.get(f"/api/datasets/{stack.id}/dpc").json()
+    assert [c["id"] for c in info["candidates"]] == [f"{stack.id}#{k}" for k in range(8)]
+    assert info["choice"] == {L: f"{stack.id}#{k}" for k, L in enumerate("ABCD")}  # the first ring
+    assert info["recorded"] == {"theta": 120, "mirror": True}
+    rot = client.post("/api/dpc/rotation", json={"inputs": info["choice"]}).json()
+    assert abs((rot["theta"] - 120 + 180) % 360 - 180) < 1 and rot["mirror"]
+    assert client.post("/api/dpc", json={"inputs": {**info["choice"], "A": f"{stack.id}#1"}}).status_code == 422
+
+    made = client.post("/api/dpc", json={"inputs": info["choice"], "theta": 120, "mirror": True}).json()["ids"]
+    colour, x, idpc = (session.get_dataset(made[k]) for k in ("colour", "x", "idpc"))
+    assert colour.parent_id == idpc.parent_id == stack.id and x.parent_id == colour.id
+    assert idpc.kind.value == "stack" and idpc.signal.data.shape == (2, 32, 32)
+    assert idpc.plugin["stack"]["sweep"] == sweep and idpc.plugin["stack"]["frame"] == "Dose"
+    for k, (gx, gy) in enumerate(fields):  # each combination its own
+        phi = _potential(32, seed=k)[0]
+        assert np.corrcoef(np.asarray(idpc.signal.data[k]).ravel(), phi.ravel())[0, 1] > 0.95
+    # Made again in place; the outputs lead back to the stack and its choice.
+    assert client.post("/api/dpc", json={"inputs": info["choice"], "theta": 10}).json()["ids"] == made
+    again = client.get(f"/api/datasets/{idpc.id}/dpc").json()
+    assert again["choice"] == info["choice"] and again["settings"]["theta"] == 10
+    # The second ring, chosen from its frame.
+    second = {L: f"{stack.id}#{k + 4}" for k, L in enumerate("ABCD")}
+    ring2 = client.post("/api/dpc", json={"inputs": second}).json()["ids"]
+    assert ring2["idpc"] != made["idpc"]
+    assert client.get(f"/api/datasets/{ring2['idpc']}/dpc").json()["choice"] == second
+
+    # Only the segment axis: images.
+    one = session.get_dataset(ids["one"])
+    one.signal = one.signal.inav[:4]
+    one.plugin = {"id": "x", "settings": {}, "stack": {"sweep": [{"param": "segment", "name": "Segment", "units": "", "values": [0, 1, 2, 3]}]}}
+    info = client.get(f"/api/datasets/{one.id}/dpc").json()
+    made = client.post("/api/dpc", json={"inputs": info["choice"], "theta": 120, "mirror": True}).json()["ids"]
+    idpc = session.get_dataset(made["idpc"])
+    assert idpc.kind.value == "image" and idpc.signal.data.shape == (32, 32) and idpc.plugin is None and idpc.parent_id == one.id
+
+
 # ---------- against Velox's iDPC ----------
 
 VELOX_IDPC = Path(__file__).resolve().parents[2] / "examples/STO/0025-20261112_1629_9.00_Mx_HAADF-DF.emd"

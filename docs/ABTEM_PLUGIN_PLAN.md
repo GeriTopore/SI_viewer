@@ -379,11 +379,54 @@ Each phase ends with something usable.
   HRTEM run gives an image stack with the same combinations (worker `images`),
   redone when the CTF changes. Stacks are flat (C order, last parameter
   fastest) with `plugin.stack.sweep` = [{param, name, units, values}]; the
-  viewer shows a slider per parameter. Not yet: STEM refuses a swept CTF;
-  profile/probe tabs use the base values.
-  Next: a grid view and extract (milestone 2), STEM sweeps (3), value vs
-  parameter plots and potential parameters (4). Code: `ctfs.py`, `plugin.py`,
-  `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
+  viewer shows a slider per parameter. Not yet: profile/probe tabs use the base
+  values (STEM: 4g).
+  Each frame is auto-contrasted as a slider moves.
+  Code: `ctfs.py`, `plugin.py`, `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
+- 4f (built, sweeps milestone 2): *Grid* on a sweep stack shows a panel per
+  value of one or two axes (Columns, Rows; the others stay on their sliders),
+  at most 64 panels, each auto-contrasted or with *Same contrast*. *Extract*
+  (and the image menu) makes the shown combination an image under the stack,
+  titled by its values (core: a sweep's one-frame crop is an image,
+  `session_reshape._crop_frames`; plain stacks keep a stack of one). Code:
+  `StackView.tsx`, `ViewerGrid` `columns`, `tests/test_ptycho.py`.
+  Next: value vs parameter plots and potential parameters (4).
+- 4g (built, sweeps milestone 3): STEM. A STEM run with a swept CTF scans once
+  per combination (worker `stem`, `lenses`; the scan sampling is the widest
+  probe's): `polar.npy` [combination, x, y, radial] and `segments.npy`
+  [combination, x, y, ring, segment] (without a sweep the old layouts), run
+  settings `sweep` = the CTF's axes, and every detector image (with the run,
+  Generate image, segments) a sweep stack over them; the size limit counts the
+  combinations. Not for a pixelated detector, nor a swept focal/angular spread
+  (a STEM probe doesn't use them). Generate image takes a range on `inner`
+  and/or `outer` (axes after the run's), post-processing a range on `source_size`
+  and/or `dose` (axes after the input's); post-processing a stack processes each
+  frame (noise seed + 7919 · frame). Code: `stem.py`, `worker/stem.py`,
+  `stem.js`, `tests/test_stem.py`.
+  **Segment stack:** a segmented run makes one *Segments* stack ("Segments
+  1 × 4, 0–20 mrad") instead of an image per segment: frames
+  [combination …, segment], the segment axis last (`param` "segment", with
+  `labels` "A", "B", … or "1A", "2B"; sliders, grid, Extract show the labels).
+  With 4 segments per ring its `Detector` record is the layout:
+  `frame_segments` (the segments of each frame, ring × 4 + k), `frame_titles`,
+  `rotation`, `mirror`. *Source size and noise* makes a Segments stack under
+  it (record and labels kept; its own sweep axes go before the segment axis;
+  not processed again); no *Apply to all* (the stack is one image). The core
+  DPC takes the stack's frames as inputs (`id#k`, `plan/phase-imaging.md`
+  4.26d). Segment images of older projects (label *Segment*) open and make
+  their DPC as before. A **Segments** tab under the viewer draws the detector
+  (the STEM form's schematic, the bright-field disc from the stack's
+  `segmented.semiangle`); clicking a segment shows its frame (other axes kept;
+  host `showFrame`, `useShownFrame`), the one shown highlighted, and a
+  *DPC / iDPC* button opens that process (host `openProcess`). Source size and
+  noise previews a stack's shown frame (Compare works on stacks).
+  *Source size and noise* applies only to images the simulation made: its
+  result (`result` "stem-image-processed", `from` its source) is a plain
+  image or stack under that image (badge Image/Stack; processing it again is
+  refused, as a second dose would add noise to counts). Detector images
+  (BF … HAADF, Detector) are objects of their own in the tree
+  (`addObjectLabel`), as is a Segments stack. (Older segment images' results
+  stay beside them under the run with their Segment badge, one set for DPC.)
 - Validation against a published or abTEM tutorial result.
 - Wavefunction (built): a *Wavefunction* process on Potentials sends a plane wave
   or probe (convergence, defocus, Cs, position) through the potential, tiled
@@ -471,15 +514,15 @@ Each phase ends with something usable.
   more rings; alternate tints), the bright-field disc (dashed) and the
   sampling's limit (dotted, when close; else in its caption), redrawn as the
   settings change. A segmented run keeps `segments.npy` ([x, y, ring,
-  segment]; no polar data, so no *Generate image*) and makes an image per
-  segment under the run, ring by ring ("Segment 1A 15–27.5 mrad, 30–90°",
-  badge *Segment*), blurred by the CTF's source size like annular images;
-  *Source size and noise* (and *Apply to all*) work on them. Checked: the
+  segment]; no polar data, so no *Generate image*) and makes one stack of its
+  segments under the run, ring by ring (4g, badge *Segments*; the frames'
+  titles "Segment 1A 15–27.5 mrad, 30–90°"), blurred by the CTF's source
+  size like annular images; *Source size and noise* works on it. Checked: the
   worker's segmented scan on Si [110] (1 × 4, 5–40 mrad at 20 mrad: 94 % of
   the beam in the four segments; each image = its segment). With 4 segments
-  per ring, each segment image carries the standard detector record
-  (`Detector.segments` = ring × 4 + k, `rotation` θ = −(rotation + 45°) mod
-  360, `mirror` true), so the core *DPC / iDPC* process takes them as it
+  per ring, the stack carries the detector record (`Detector.frame_segments`
+  = ring × 4 + k per frame, `rotation` θ = −(rotation + 45°) mod 360,
+  `mirror` true), so the core *DPC / iDPC* process takes its frames as it
   takes Velox quadrants (`plan/phase-imaging.md` 4.26d). Checked on Si STEM (1 × 4,
   0–44.5 mrad): least curl gave 315.6° mirrored against the recorded 315°.
   **Pixelated** (2026-12-09, `PixelatedDetector(max_angle)`; *Largest angle*,
@@ -552,8 +595,10 @@ Each phase ends with something usable.
   Effective* (the PSF image's form), the radial profiles of both, FWHM and
   d50 (coherent → effective). The PSF's contrast is redone each time it is
   redrawn (`plugin.recontrast`: the core's contrast version then includes
-  `data_rev`). New CTFs
-  open in the `phase` colormap. Grid: ~10
+  `data_rev`). The CTF image is complex (abTEM's `to_diffraction_patterns`)
+  and the coherent PSF is the probe's complex wave ψ (Σ|ψ|² = 1), both drawn
+  as the CTF walkthrough shows them: phase as colour (`phase`), magnitude as
+  brightness (core 4.26e); the effective PSF stays an intensity (`inferno`). Grid: ~10
   pixels across 0.51 λ/α, 4 × its radius wide (10–400 Å, ≤ 1024²); the
   image is the middle 3 × d50, binned to ≤ 256². Checked: 300 kV, 33 mrad,
   Δf 54.3 Å, Cs 10 µm gives FWHM 0.30 Å, d50 0.64 Å, the same on 20–80 Å

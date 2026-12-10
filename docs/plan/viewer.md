@@ -311,3 +311,13 @@ moved between processes and plots at every step. Now:
   for datasets the page has none for (`state/picks.ts`). They survive a
   reload and are saved with an analysis; the cell's columns are placed
   again on loading, so the Cell plot comes back by itself.
+
+### 4.26e Complex images (built, `abtem-plugin`)
+
+- A complex image or stack (HyperSpy `ComplexSignal2D`; summary `complex`) is
+  drawn as abTEM shows waves and CTFs: its phase as the colour (`phase`
+  colormap, −180°–180°) and its magnitude as the brightness, like a DPC image
+  (`GET …/frame?parts=true`: phase in degrees and magnitude, (2, h, w);
+  `fetchComplexFrame`). Every other tool (profiles, histograms, thumbnails,
+  crops) reads its magnitude (`processing/frames._numpy`). Filters are not
+  applied to the drawn phase.

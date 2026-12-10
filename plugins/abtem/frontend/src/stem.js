@@ -40,7 +40,7 @@ const SEGMENTED_DEFAULT = { inner: "", outer: "", rings: "1", segments: "4", rot
 // The STEM process's detector choices.
 const DETECTOR_KINDS = [
   { key: "annular", label: "Annular", title: "A flexible annular detector: the scattering kept, images of any annulus made afterwards" },
-  { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: an image per segment (e.g. for DPC)" },
+  { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: a stack of the segments (e.g. for DPC)" },
   { key: "pixelated", label: "Pixelated", title: "A diffraction pattern at every position: 4D-STEM data" },
 ];
 let detectorId = 0;
@@ -57,23 +57,56 @@ export const STEM_BADGES = {
   haadf: "#7c0899",
   detector: "#04470a",
   segment: "#1f6f8b",
+  segments: "#1f6f8b",
 };
 
-/** Detector rows with their angles: those typed, else their preset's at
- * convergence ``alpha`` (the outer cut to ``top``), and whether they can be used. */
+/** The number of values from ``from`` to ``to`` in ``step`` (null: fewer than two). */
+export const rangeCount = (from, to, step) => {
+  if (![from, to, step].every(Number.isFinite) || step <= 0) return null;
+  const n = Math.floor((to - from) / step + 1e-9) + 1;
+  return n >= 2 ? n : null;
+};
+/** The most combinations of a sweep (the backend's). */
+export const MAX_SWEEP = 100;
+/** The values of a range typed as text ({from, to, step}), or null if it isn't one. */
+const rangeValues = (r) => {
+  const [from, to, step] = [r.from, r.to, r.step].map((x) => (x.trim() === "" ? NaN : Number(x)));
+  const n = rangeCount(from, to, step);
+  return n === null ? null : Array.from({ length: n }, (_, i) => +(from + i * step).toFixed(6));
+};
+/** The ranges typed that are on, as the backend's sweep: {param: {start, stop, step}}. */
+const sweepOf = (ranges) => Object.fromEntries(Object.entries(ranges ?? {}).filter(([, r]) => r)
+  .map(([k, r]) => [k, { start: Number(r.from), stop: Number(r.to), step: Number(r.step) }]));
+/** A detector's angle, or its range if it is swept. */
+const angleText = (x, key) => (x.sweep?.[key] ? `${num(x.sweep[key].start, 2)}–${num(x.sweep[key].stop, 2)}` : num(x[key], 2));
+
+/** Detector rows with their angles: those typed (or a range's first value),
+ * else their preset's at convergence ``alpha`` (the outer cut to ``top``),
+ * and whether they can be used: every inner angle below every outer one. */
 const resolved = (rows, alpha, top) => rows.map((r) => {
   const preset = DETECTORS.find((p) => p.name === r.preset) ?? CUSTOM;
-  const inner = r.inner ?? num(alpha > 0 ? preset.inner(alpha) : 0, 2);
-  const outer = r.outer ?? num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2);
-  const ok = inner.trim() !== "" && outer.trim() !== "" && Number(inner) >= 0 && Number(inner) < Number(outer);
-  return { ...r, inner, outer, ok, beyond: Number(outer) > top };
+  const typed = (key, text) => (r.range?.[key] ? r.range[key].from : r[key] ?? text);
+  const inner = typed("inner", num(alpha > 0 ? preset.inner(alpha) : 0, 2));
+  const outer = typed("outer", num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2));
+  const values = (key, text) => (r.range?.[key] ? rangeValues(r.range[key]) : text.trim() !== "" ? [Number(text)] : null);
+  const lows = values("inner", inner);
+  const highs = values("outer", outer);
+  const ok = !!lows && !!highs && lows.length * highs.length <= MAX_SWEEP && Math.min(...lows) >= 0 && Math.max(...lows) < Math.min(...highs);
+  return { ...r, inner, outer, ok, beyond: !!highs && Math.max(...highs) > top, combinations: lows && highs ? lows.length * highs.length : 0 };
 });
-/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set. */
-const lensSummary = (s) => [
-  `${num(s.energy_kv)} kV`, `${num(s.semiangle, 1)} mrad`, `Δf ${num(s.defocus, 1)} Å`, `Cs ${num(s.cs_um, 2)} µm`,
-  s.c5_mm ? `C5 ${num(s.c5_mm, 2)} mm` : null,
-  s.astigmatism ? `A1 ${num(s.astigmatism, 1)} Å at ${num(s.astigmatism_angle, 1)}°` : null,
-].filter(Boolean).join(" · ");
+/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set; a swept setting by its range. */
+const lensSummary = (s) => {
+  const at = (key, label, units, text) => (s.sweep?.[key] ? `${label}${num(s.sweep[key].start, 2)} to ${num(s.sweep[key].stop, 2)}${units}` : text);
+  return [
+    `${num(s.energy_kv)} kV`,
+    at("semiangle", "", " mrad", `${num(s.semiangle, 1)} mrad`),
+    at("defocus", "Δf ", " Å", `Δf ${num(s.defocus, 1)} Å`),
+    at("cs_um", "Cs ", " µm", `Cs ${num(s.cs_um, 2)} µm`),
+    s.c5_mm || s.sweep?.c5_mm ? at("c5_mm", "C5 ", " mm", `C5 ${num(s.c5_mm, 2)} mm`) : null,
+    s.astigmatism || s.sweep?.astigmatism
+      ? at("astigmatism", "A1 ", " Å", `A1 ${num(s.astigmatism, 1)} Å`) + at("astigmatism_angle", " at ", "°", ` at ${num(s.astigmatism_angle, 1)}°`) : null,
+  ].filter(Boolean).join(" · ");
+};
 // A detector's badge colour: its name's own, or the generic one (as the run's images get).
 const badgeOf = (name) => STEM_BADGES[DETECTORS.some((p) => p.name === name) ? name.toLowerCase() : "detector"];
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
@@ -103,10 +136,32 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     h("dd", { key: `${key}-d` }, value),
   ];
 
+  const swept = (x) => Object.values(x.range ?? {}).some(Boolean);
   const detectorWarnings = (rows, upTo) => [
-    ...rows.filter((x) => !x.ok).map((x) => h("p", { key: `${x.id}-order`, className: "model-warning small" }, `${x.name}: inner below outer`)),
+    ...rows.filter((x) => !x.ok).map((x) => h("p", {
+      key: `${x.id}-order`, className: "model-warning small",
+    }, `${x.name}: ${swept(x) ? "check the values" : "inner below outer"}`)),
     ...rows.filter((x) => x.ok && x.beyond).map((x) => h("p", { key: `${x.id}-beyond`, className: "model-warning small" }, `${x.name}: outer up to ${upTo}`)),
+    ...rows.filter((x) => x.ok && swept(x)).map((x) => h("p", { key: `${x.id}-combinations`, className: "small" }, `${x.name}: ${x.combinations} combinations`)),
   ];
+
+  /** A setting as a range: its ``plain`` value box, or, with ``range`` ({from,
+   * to, step}, as typed), those three boxes and how many values they make
+   * (— if not a range); the Range button turns it on (``begin``) and off. */
+  function RangeCell({ name, label, range, setRange, begin, plain, disabled }) {
+    const edit = (field) => (e) => setRange({ ...range, [field]: e.target.value });
+    const values = range && rangeValues(range);
+    return h("span", { className: "model-zone", style: range ? { flexWrap: "wrap" } : undefined },
+      label && h("span", { className: "muted small" }, label),
+      range ? ["from", "to", "step"].map((field) => h("input", {
+        key: field, className: "cell-input", type: "text", inputMode: "decimal", value: range[field], "aria-label": `${name} ${field}`,
+        title: field, style: { width: 52 }, disabled, onChange: edit(field),
+      })) : plain,
+      range && h("span", { className: "muted small" }, values ? values.length : "—"),
+      h("button", {
+        className: "secondary", "aria-pressed": !!range, title: `Sweep ${name}`, disabled, onClick: () => setRange(range ? null : begin),
+      }, "Range"));
+  }
 
   /** The detectors: ``fixed`` ones already made (shown as they are), then
    * ``rows`` (``resolved``), renamed with a double-click and removed with ×,
@@ -137,32 +192,40 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         fixed.map((x, i) => h("li", { key: `fixed-${i}`, className: "layer-row stem-detector made", title: "Already made" },
           swatch(x.name),
           h("span", { className: "layer-label" }, x.name),
-          h("span", { className: "stem-angle" }, num(x.inner, 2)),
-          h("span", { className: "stem-angle" }, num(x.outer, 2)),
+          h("span", { className: "stem-angle" }, angleText(x, "inner")),
+          h("span", { className: "stem-angle" }, angleText(x, "outer")),
           h("span", null))),
-        rows.map((x) => h("li", { key: x.id, className: "layer-row stem-detector", title: "Double-click the name to rename" },
-          swatch(x.name),
-          renaming === x.id
-            ? h("input", {
-              className: "cell-input", autoFocus: true, defaultValue: x.name, maxLength: 24, "aria-label": "Detector name",
-              onFocus: (e) => e.target.select(),
-              onBlur: (e) => {
-                const name = e.target.value.trim();
-                if (name) edit(x.id, { name });
-                setRenaming(null);
-              },
-              onKeyDown: (e) => {
-                if (e.key === "Enter") e.target.blur();
-                if (e.key === "Escape") setRenaming(null);
-              },
-            })
-            : h("span", { className: "layer-label", onDoubleClick: () => !disabled && setRenaming(x.id) }, x.name),
-          angle(`${x.name} inner`, x.inner, (v) => edit(x.id, { inner: v })),
-          angle(`${x.name} outer`, x.outer, (v) => edit(x.id, { outer: v }), { max: top || undefined }),
-          h("button", {
-            className: "icon-button", title: `Remove ${x.name}`, disabled,
-            onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
-          }, "×")))),
+        rows.map((x) => h(React.Fragment, { key: x.id },
+          h("li", { className: "layer-row stem-detector", title: "Double-click the name to rename" },
+            swatch(x.name),
+            renaming === x.id
+              ? h("input", {
+                className: "cell-input", autoFocus: true, defaultValue: x.name, maxLength: 24, "aria-label": "Detector name",
+                onFocus: (e) => e.target.select(),
+                onBlur: (e) => {
+                  const name = e.target.value.trim();
+                  if (name) edit(x.id, { name });
+                  setRenaming(null);
+                },
+                onKeyDown: (e) => {
+                  if (e.key === "Enter") e.target.blur();
+                  if (e.key === "Escape") setRenaming(null);
+                },
+              })
+              : h("span", { className: "layer-label", onDoubleClick: () => !disabled && setRenaming(x.id) }, x.name),
+            angle(`${x.name} inner`, x.inner, (v) => edit(x.id, { inner: v }), { disabled: disabled || !!x.range?.inner }),
+            angle(`${x.name} outer`, x.outer, (v) => edit(x.id, { outer: v }), { max: top || undefined, disabled: disabled || !!x.range?.outer }),
+            h("button", {
+              className: "icon-button", title: `Remove ${x.name}`, disabled,
+              onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
+            }, "×")),
+          // Each angle can be a range instead: from the angle shown, in steps of 5 mrad.
+          h("li", { className: "layer-row stem-range" }, ["inner", "outer"].map((key) => h(RangeCell, {
+            key, name: `${x.name} ${key}`, label: key === "inner" ? "Inner" : "Outer", disabled,
+            range: x.range?.[key] ?? null,
+            setRange: (r) => edit(x.id, { range: { ...x.range, [key]: r } }),
+            begin: { from: x[key], to: num(Math.min(Number(x[key]) + 20, key === "outer" ? top : Infinity), 2), step: "5" },
+          })))))),
       h("div", { className: "virtual-row" },
         h("button", {
           className: "secondary",
@@ -190,7 +253,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
    * segment A from ``rotation``° counter-clockwise from +kx (ky up, as the
    * images show x and y); the probe's bright-field disc (``alpha``) dashed,
    * the sampling's limit (``top``) dotted. */
-  function SegmentSchematic({ inner, outer, rings, segments, rotation, alpha, top }) {
+  function SegmentSchematic({ inner, outer, rings, segments, rotation, alpha, top, selected, onPick }) {
     const size = 200;
     const c = size / 2;
     const R = 84;
@@ -233,7 +296,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     return h("figure", { className: "stem-schematic" },
       h("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": "Segmented detector" },
         showLimit && h("circle", { className: "seg-limit", cx: c, cy: c, r: rad(top) }),
-        regions.map((g) => h("path", { key: g.name, d: g.d, className: g.shade ? "seg-region alt" : "seg-region", fillRule: "evenodd" })),
+        // With ``onPick``, a click shows that segment (index ring by ring); ``selected`` is the one shown.
+        regions.map((g, i) => h("path", {
+          key: g.name, d: g.d, fillRule: "evenodd",
+          className: `seg-region${g.shade ? " alt" : ""}${i === selected ? " selected" : ""}${onPick ? " pick" : ""}`,
+          ...(onPick && { onClick: () => onPick(i), role: "button", "aria-label": `Segment ${g.name}` }),
+        }, onPick && h("title", null, `Segment ${g.name}`))),
         alpha > 0 && h("circle", { className: "seg-bf", cx: c, cy: c, r: rad(alpha) }),
         regions.filter((g) => g.big).map((g) => h("text", { key: `t${g.name}`, x: g.lx, y: g.ly, className: "seg-name" }, g.name)),
         // The axes, at the bottom left: +kx right, +ky up.
@@ -256,7 +324,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     // The probe: a CTF of the project, its lens (energy, aperture as the convergence, aberrations).
     const ctfs = useProjectCtfs(d.file_id, d.id);
     const [ctfId, setCtfId] = React.useState(() => probeChoice.get(d.id) ?? null);
-    const probeCtfs = (ctfs ?? []).filter((c) => c.settings.semiangle !== null);
+    const probeCtfs = (ctfs ?? []).filter((c) => c.settings.semiangle !== null || c.settings.sweep?.semiangle);
     React.useEffect(() => {
       if (ctfs && !probeCtfs.some((c) => c.id === ctfId)) setCtfId(probeCtfs[0]?.id ?? null);
     }, [ctfs]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -316,7 +384,13 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     }, [d.id, finish]);
 
     const kv = lens?.energy_kv ?? ENERGY.initial;
-    const alpha = lens?.semiangle ?? 0;
+    // A CTF's sweep: a scan for each combination, all at the sampling of the widest probe.
+    const lensSweep = lens?.sweep ?? {};
+    const sweeping = Object.keys(lensSweep).length > 0;
+    const combinations = Object.values(lensSweep).reduce((n, r) => n * (rangeCount(r.start, r.stop, r.step) ?? 1), 1);
+    const aperture = lensSweep.semiangle;
+    const widest = aperture ? aperture.start + ((rangeCount(aperture.start, aperture.stop, aperture.step) ?? 1) - 1) * aperture.step : null;
+    const alpha = widest ?? lens?.semiangle ?? 0;
     const energyOk = !!lens;
     const limit = (wavelength(kv) / (2 * s.potential.sampling)) * ANTIALIAS * 1000;
     const alphaOk = alpha > 0 && alpha <= limit;
@@ -384,7 +458,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       ? (segProblem ? null : segValue.rings * segValue.segments)
       : pixelated ? (patternSide ? patternSide * patternSide : null)
       : limit !== null && stepOk ? Math.floor(limit / stepValue) : null;
-    const polarBytes = positions && bins ? positions[0] * positions[1] * bins * 4 : null;
+    const polarBytes = positions && bins ? positions[0] * positions[1] * bins * 4 * combinations : null;
+    // A sweep is a scan for each combination (not for a pixelated detector, and not of a spread, which a probe here doesn't use).
+    const sweepProblem = !sweeping ? null
+      : pixelated ? "The CTF has a sweep: not for a pixelated detector"
+      : lensSweep.focal_spread || lensSweep.angular_spread ? "The CTF sweeps a spread: not used by STEM"
+      : null;
 
     const tiledX = s.gpts[0] * tiles[0];
     const tiledY = s.gpts[1] * tiles[1];
@@ -398,7 +477,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       memory = tiledX * tiledY * s.slices * 4 + polarBytes + waves;
     }
     const valid = energyOk && alphaOk && tileOk && regionOk && samplingOk && (!annular || stepOk) && !segProblem
-      && !pixProblem && !tooLarge && !tooMuchPolar;
+      && !pixProblem && !sweepProblem && !tooLarge && !tooMuchPolar;
 
     const run = async () => {
       setError(null);
@@ -491,9 +570,10 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         tileOk && row("Cell", `${(cellX * tiles[0]).toFixed(1)} × ${(cellY * tiles[1]).toFixed(1)} Å`),
         tileOk && row("Grid", `${tiledX} × ${tiledY}`),
         positions && row("Positions", `${positions[0]} × ${positions[1]} = ${positions[0] * positions[1]}`),
+        sweeping && row("Combinations", String(combinations), "A scan for each: its data and time are that many times as much"),
         pixelated && patternSide && row("Patterns", `≈ ${patternSide} × ${patternSide} · ${num(kStep, 3)} mrad`),
         polarBytes !== null && (segmented
-          ? row("Segment data", size(polarBytes), `${bins} segments: an image each`)
+          ? row("Segment data", size(polarBytes), `${bins} segments: a frame each`)
           : pixelated ? row("4D data", `≈ ${size(polarBytes)}`)
           : row("Polar data", size(polarBytes), `${bins} bins`)),
         memory !== null && row("Memory", `≈ ${size(memory)}`),
@@ -507,6 +587,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       annular && !stepOk && h("p", { className: "model-warning small" }, "Radial bin: 0.1–10 mrad"),
       segProblem && h("p", { className: "model-warning small" }, segProblem),
       pixProblem && h("p", { className: "model-warning small" }, pixProblem),
+      sweepProblem && h("p", { className: "model-warning small" }, sweepProblem),
       tooLarge && h("p", { className: "model-warning small" }, `Limit: ${STEM.maxGpts} pixels per side`),
       tooMuchPolar && h("p", { className: "model-warning small" }, `Limit: 2 GB of ${pixelated ? "4D" : "polar"} data`),
       small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
@@ -549,7 +630,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         let last = null;
         for (const x of pending) {
           last = await host.request(`${API}/stems/${d.id}/detectors`, {
-            method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer) }),
+            method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer), sweep: sweepOf(x.range) }),
           });
           host.updateFile(last.file);
           setRows((all) => all.filter((r) => r.id !== x.id));
@@ -605,6 +686,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     const [interpolate, setInterpolate] = React.useState("");
     const [dose, setDose] = React.useState("");
     const [seed, setSeed] = React.useState("");
+    // The source size and the dose as ranges ({from, to, step} as typed; null: off), a frame for each combination.
+    const [ranges, setRanges] = React.useState({ source_size: null, dose: null });
     const [compare, setCompare] = React.useState(false);
     // The noise drawn when no seed is given: the same for the preview and Apply.
     const [randomSeed] = React.useState(() => Math.floor(Math.random() * 2 ** 31));
@@ -614,19 +697,26 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
 
     const tile = [parsed(tileX) ?? 1, parsed(tileY) ?? 1];
     const values = { interpolate: parsed(interpolate), source: parsed(source), dose: parsed(dose), seed: parsed(seed) };
+    const sweep = sweepOf(ranges);
+    const rangeLists = Object.values(ranges).filter(Boolean).map(rangeValues);
+    const combinations = rangeLists.reduce((n, list) => n * (list?.length ?? 1), 1);
     const problem =
       !tile.every((n) => Number.isInteger(n) && n >= 1 && n <= TILE_MAX) ? `Tiling: whole numbers from 1 to ${TILE_MAX}`
       : [values.interpolate, values.source, values.dose].some((v) => v !== null && !(v >= 0)) ? "Values must be numbers, 0 or more"
       : values.seed !== null && !(Number.isInteger(values.seed) && values.seed >= 0) ? "Seed: a whole number, 0 or more"
+      : rangeLists.some((list) => !list || Math.min(...list) < 0) || combinations > MAX_SWEEP ? "Check the values"
+      // A dose of 0 is no noise: that frame would be an intensity among counts.
+      : ranges.dose && Math.min(...(rangeValues(ranges.dose) ?? [0])) <= 0 ? "Dose: start above 0"
       : null;
     const tiled = tile[0] !== 1 || tile[1] !== 1;
-    const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0;
+    const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0 || rangeLists.length > 0;
     const body = {
       tile,
       interpolate: values.interpolate > 0 ? values.interpolate : null,
       source_size: values.source > 0 ? values.source : 0,
       dose: values.dose > 0 ? values.dose : null,
       seed: values.seed ?? randomSeed,
+      sweep,
     };
     const bodyKey = JSON.stringify(body);
 
@@ -634,8 +724,11 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     // shown in the viewer in place of the image, or beside it.
     const latest = React.useRef(0);
     const [preview, setPreview] = React.useState(null);
+    // A stack's preview is of the frame its viewer shows.
+    const shown = host.useShownFrame?.(d.id) ?? 0;
+    const frame = d.kind === "stack" ? shown : null;
     React.useEffect(() => {
-      if (problem || !something) {
+      if (problem || !something || (d.kind !== "image" && d.kind !== "stack")) {
         setPreview(null);
         setPreviewError(null);
         return undefined;
@@ -644,7 +737,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       const controller = new AbortController();
       const timer = setTimeout(async () => {
         try {
-          const res = await fetch(`${API}/stem-images/${d.id}/preview`, {
+          const res = await fetch(`${API}/stem-images/${d.id}/preview${frame === null ? "" : `?frame=${frame}`}`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: bodyKey, signal: controller.signal,
           });
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? res.statusText);
@@ -662,7 +755,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         clearTimeout(timer);
         controller.abort();
       };
-    }, [bodyKey, problem, something, d.id]);
+    }, [bodyKey, problem, something, d.id, frame]);
     React.useEffect(() => {
       if (!preview) return host.setImagePreview(d.id, null);
       host.setImagePreview(d.id, {
@@ -706,6 +799,10 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       onChange: (e) => set(e.target.value),
     });
     const owned = d.plugin.settings?.source_size;
+    const setRange = (key) => (r) => setRanges((all) => ({ ...all, [key]: r }));
+    // A range starts at the value typed (else ``fallback``), five times it in as many steps.
+    const first = (value, fallback) => (value > 0 ? value : fallback);
+    const sci = (x) => Number(x.toPrecision(2)).toExponential().replace("e+", "e");
     return h("div", { className: "engine-form model-form" },
       h("dl", { className: "props" },
         row("Tiling x", h(SliderField, { label: "Tiling along x", value: tileX, setValue: setTileX, slider: tileSlider(tileX, setTileX), disabled: busy }),
@@ -721,30 +818,39 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
             onChange: (e) => { const v = Number(e.target.value); setInterpolate(v >= sampling ? "" : num(v, 3)); },
           },
         }), `A finer sampling than the image's ${num(sampling, 3)} Å, before the blur`),
-        row("Source size (Å)", h(SliderField, {
-          label: "Source size", value: source, setValue: setSource, disabled: busy, placeholder: "Off",
-          slider: {
-            min: 0, max: SOURCE_SLIDER, step: 0.01, value: Math.min(values.source > 0 ? values.source : 0, SOURCE_SLIDER),
-            onChange: (e) => { const v = Number(e.target.value); setSource(v > 0 ? String(v) : ""); },
-          },
-        }), owned ? `Gaussian σ of the blur; this image already has the probe's ${owned} Å` : "Gaussian σ of the blur"),
-        row("Dose (e⁻/Å²)", h(SliderField, {
-          label: "Dose", value: dose, setValue: setDose, disabled: busy, placeholder: "Off",
-          slider: {
-            min: DOSE_EXP[0] - 0.5, max: DOSE_EXP[1], step: 0.05, value: Math.min(doseExp, DOSE_EXP[1]),
-            onChange: (e) => {
-              const x = Number(e.target.value);
-              setDose(x < DOSE_EXP[0] ? "" : Number((10 ** x).toPrecision(2)).toExponential().replace("e+", "e"));
+        row("Source size (Å)", h(RangeCell, {
+          name: "Source size", range: ranges.source_size, setRange: setRange("source_size"), disabled: busy,
+          begin: { from: String(first(values.source, 0.2)), to: String(+(5 * first(values.source, 0.2)).toFixed(4)), step: String(first(values.source, 0.2)) },
+          plain: h(SliderField, {
+            label: "Source size", value: source, setValue: setSource, disabled: busy, placeholder: "Off",
+            slider: {
+              min: 0, max: SOURCE_SLIDER, step: 0.01, value: Math.min(values.source > 0 ? values.source : 0, SOURCE_SLIDER),
+              onChange: (e) => { const v = Number(e.target.value); setSource(v > 0 ? String(v) : ""); },
             },
-          },
+          }),
+        }), owned ? `Gaussian σ of the blur; this image already has the probe's ${owned} Å` : "Gaussian σ of the blur"),
+        row("Dose (e⁻/Å²)", h(RangeCell, {
+          name: "Dose", range: ranges.dose, setRange: setRange("dose"), disabled: busy,
+          begin: { from: sci(first(values.dose, 1e4)), to: sci(5 * first(values.dose, 1e4)), step: sci(first(values.dose, 1e4)) },
+          plain: h(SliderField, {
+            label: "Dose", value: dose, setValue: setDose, disabled: busy, placeholder: "Off",
+            slider: {
+              min: DOSE_EXP[0] - 0.5, max: DOSE_EXP[1], step: 0.05, value: Math.min(doseExp, DOSE_EXP[1]),
+              onChange: (e) => {
+                const x = Number(e.target.value);
+                setDose(x < DOSE_EXP[0] ? "" : sci(10 ** x));
+              },
+            },
+          }),
         }), "Poisson noise (e.g. 1e6): the image then counts electrons per pixel"),
-        values.dose > 0 && row("Seed", h(SliderField, {
+        (values.dose > 0 || ranges.dose) && row("Seed", h(SliderField, {
           label: "Noise seed", value: seed, setValue: setSeed, disabled: busy, placeholder: String(randomSeed), slider: null,
         }), "The noise drawn; the preview's and the image's are the same"),
         row("Compare", h("input", {
           type: "checkbox", checked: compare, onChange: (e) => setCompare(e.target.checked), "aria-label": "Compare",
         }), "The image and the preview side by side")),
       (problem || error || previewError) && h("p", { className: "model-warning small" }, problem ?? error ?? previewError),
+      !problem && rangeLists.length > 0 && h("p", { className: "small" }, `${combinations} combinations`),
       h("div", { className: "process-actions" },
         h("button", { className: "primary", disabled: busy || !!problem || !something, onClick: apply }, busy ? "Processing…" : "Apply"),
         siblings.length > 1 && h("button", {
@@ -764,14 +870,19 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       host.request(`${API}/stems/${d.id}/detectors`).then((r) => { if (!stale) setDetectors(r.detectors); }).catch(() => undefined);
       return () => { stale = true; };
     }, [d]);
+    // A CTF's sweep: a scan for each combination; those settings are shown as the ranges they are.
+    const sweep = s.sweep ?? [];
+    const swept = (param) => sweep.some((a) => a.param === param);
     return h("div", { className: "run-info" },
       h("dl", { className: "props" },
         row("Energy", `${s.energy_kv} kV`),
-        row("Convergence", `${s.semiangle} mrad`),
-        row("Defocus", `${s.defocus} Å`),
-        row("Cs", `${s.cs_um} µm`),
-        s.ctf_settings?.c5_mm ? row("C5", `${s.ctf_settings.c5_mm} mm`) : null,
-        s.ctf_settings?.astigmatism ? row("Astigmatism", `${s.ctf_settings.astigmatism} Å at ${s.ctf_settings.astigmatism_angle}°`) : null,
+        sweep.length > 0 && row("Sweep", sweep.map((a) => `${a.name} ${a.values[0]} to ${a.values[a.values.length - 1]} ${a.units}`).join(" × "),
+          `${sweep.reduce((n, a) => n * a.values.length, 1)} combinations`),
+        !swept("semiangle") && row("Convergence", `${s.semiangle} mrad`),
+        !swept("defocus") && row("Defocus", `${s.defocus} Å`),
+        !swept("cs_um") && row("Cs", `${s.cs_um} µm`),
+        s.ctf_settings?.c5_mm && !swept("c5_mm") ? row("C5", `${s.ctf_settings.c5_mm} mm`) : null,
+        s.ctf_settings?.astigmatism && !swept("astigmatism") ? row("Astigmatism", `${s.ctf_settings.astigmatism} Å at ${s.ctf_settings.astigmatism_angle}°`) : null,
         s.ctf_title && row("Probe", s.ctf_title, "The CTF it was formed by, as it was then"),
         s.source_size ? row("Source size", `${s.source_size} Å`, "Gaussian σ: every detector image is blurred by it") : null,
         row("Tiling", s.tile.join(" × ")),
@@ -785,7 +896,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
           ? row("Detector", `Segmented ${num(s.segmented.inner, 3)}–${num(s.segmented.outer, 3)} mrad, ${s.segmented.rings} × ${s.segmented.segments}, ${num(s.segmented.rotation, 3)}°`,
             "Rings × segments per ring; segment A from the rotation, counter-clockwise from +kx")
           : row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
-        (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${x.inner}–${x.outer}`).join(", ") : "None"),
+        (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${angleText(x, "inner")}–${angleText(x, "outer")}`).join(", ") : "None"),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
         row("abTEM", s.abtem),
         row("Folder", s.run)));
@@ -811,7 +922,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
 
   host.addProcess({
     id: "stem-post", title: "Source size and noise", tip: "Interpolate, blur by the source size and add shot noise to this STEM image", section: "Simulation",
-    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image",
+    // Only on what the simulation made: processed images (older ones have ``from``) are plain images.
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !d.plugin.settings.from,
     render: (d) => h(PostProcess, { key: d.id, d }),
   });
 
@@ -819,5 +931,31 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     item: "stem",
     label: "STEM",
     render: (d) => h(StemInfo, { key: d.id, d }),
+  });
+
+  /** A Segments stack's detector: click a segment to show its image (the
+   * other axes as they are), and the way to its DPC / iDPC. */
+  function SegmentsTab({ d }) {
+    // A processed stack made before it kept the layout: its source's.
+    const source = host.useDataset(d.plugin.settings.segmented ? undefined : d.plugin.settings.from);
+    const seg = d.plugin.settings.segmented ?? source?.plugin?.settings?.segmented;
+    const shown = host.useShownFrame(d.id);
+    if (!seg) return h("p", { className: "muted small" }, "No detector layout recorded");
+    const n = seg.rings * seg.segments;
+    const selected = shown % n;
+    return h("div", { className: "segments-tab" },
+      h(SegmentSchematic, {
+        ...seg, alpha: seg.semiangle ?? 0, top: 0, selected,
+        onPick: (i) => host.showFrame(d.id, shown - selected + i),
+      }),
+      h("div", null,
+        h("button", { className: "secondary", onClick: () => host.openProcess("dpc"), title: "DPC and iDPC from these segments" }, "DPC / iDPC")));
+  }
+
+  host.addBottomTab({
+    id: "segments",
+    label: "Segments",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Segments",
+    render: (d) => h(SegmentsTab, { key: d.id, d }),
   });
 }

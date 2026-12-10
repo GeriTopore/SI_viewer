@@ -21,7 +21,8 @@ def get_dpc(dataset_id: str, request: Request) -> dict:
     image) can be made from: ``candidates``, the images of the same size in
     its file or experiment with detector segments recorded (id, title,
     segments, quadrant, origin), and ``choice``, a letter -> id for each
-    quadrant found (the images made the same way as this one first), and
+    quadrant found (the images made the same way as this one first; a segment
+    stack's frames, ids ``<id>#<k>``, are the candidates of its own), and
     ``settings`` of the DPC images made from that choice, if any."""
     from ..processing.dpc import LETTERS, quadrant
 
@@ -32,15 +33,31 @@ def get_dpc(dataset_id: str, request: Request) -> dict:
         raise HTTPException(404, f"Unknown dataset id: {dataset_id}")
     if ds.origin == "dpc" and ds.dpc and ds.dpc.get("source") == "4d":
         raise HTTPException(409, f"{ds.title} was made from 4D-STEM data (its DPC / iCOM process)")
-    if ds.origin == "dpc" and ds.dpc and ds.dpc["inputs"].get("A") in session.datasets:
-        ds = session.datasets[ds.dpc["inputs"]["A"]]
+    # The input this image stands for: a DPC image's A (``<id>`` or ``<id>#<k>``).
+    own = ds.id
+    if ds.origin == "dpc" and ds.dpc and ds.dpc["inputs"].get("A", "").partition("#")[0] in session.datasets:
+        own = ds.dpc["inputs"]["A"]
+        ds = session.datasets[own.partition("#")[0]]
     entry = session.file_of(ds)
     files = [entry] if entry.experiment_id is None else [
         f for f in session.files.values() if f.experiment_id == entry.experiment_id
     ]
     shape = tuple(ds.signal.data.shape)
     candidates = []
-    for f in files:
+    own_det = _detector_info(ds.loaded_signal) or {}
+    frames = own_det.get("frames")
+    if frames:  # a segment stack: its frames along the segment axis
+        titles = own_det["frame_titles"]
+        for k, segments in enumerate(frames):
+            try:
+                q = quadrant(segments)
+            except ValueError:
+                continue
+            candidates.append({
+                "id": f"{ds.id}#{k}", "title": titles[k] if k < len(titles) else f"Segment {k + 1}", "segments": segments,
+                "quadrant": LETTERS[q], "origin": ds.origin, "set": made_alike(ds),
+            })
+    for f in [] if frames else files:
         for i in f.dataset_ids:
             d = session.datasets[i]
             # Images for an image, stacks (with the same frames) for a stack.
@@ -65,14 +82,14 @@ def get_dpc(dataset_id: str, request: Request) -> dict:
         options = [c for c in candidates if c["quadrant"] == letter]
         if not options:
             continue
-        own = [c for c in options if c["id"] == ds.id]
+        mine = [c for c in options if c["id"] == own]
         alike = [c for c in options if c["set"] == made_alike(ds)]
         # A detector of several rings: this image's ring (else the first).
         ring = min(ring_of(c) for c in (alike or options))
-        ring = next((ring_of(c) for c in candidates if c["id"] == ds.id), ring)
+        ring = next((ring_of(c) for c in candidates if c["id"] == own), ring)
         same = [c for c in options if c["origin"] == ds.origin]
         pool = alike or same or options
-        choice[letter] = (own or [c for c in pool if ring_of(c) == ring] or pool)[0]["id"]
+        choice[letter] = (mine or [c for c in pool if ring_of(c) == ring] or pool)[0]["id"]
     settings = None
     if len(choice) == 4:
         for d in session.datasets.values():

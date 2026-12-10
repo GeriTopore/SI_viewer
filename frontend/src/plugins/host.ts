@@ -12,6 +12,7 @@ import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
 import { useImagePreviews, type ImagePreview } from "./imagePreviews";
 import { ContextMenu } from "../components/ContextMenu";
 import { pluginIcons } from "../components/ProcessIcons";
+import { openProcess } from "../components/ProcessLink";
 
 /** A process a plugin adds to the Process tab. */
 export interface PluginProcess {
@@ -128,6 +129,15 @@ export interface PluginHost {
   /** Show ``preview`` in place of the image dataset ``id`` in the viewer
    * (or beside it, ``compare``); null: the image again. */
   setImagePreview: (id: string, preview: ImagePreview | null) => void;
+  /** The frame the viewer shows of stack ``id`` (a hook; 0 before it is shown):
+   * a stack's preview is of that frame. */
+  useShownFrame: (id: string) => number;
+  /** Show frame ``index`` of stack ``id`` in its viewer. */
+  showFrame: (id: string, index: number) => void;
+  /** Open process ``id`` (the core's, e.g. "dpc", or a plugin's full id) in the Process tab. */
+  openProcess: (id: string) => void;
+  /** A dataset by id (a hook; undefined if not open). */
+  useDataset: (id: string | undefined) => DatasetSummary | undefined;
 }
 
 const useLines = (view: string) => {
@@ -263,6 +273,10 @@ export async function loadPlugins() {
         getViewRect: (key) => useViewRects.getState().rects[key] ?? null,
         setViewRect: (key, rect) => useViewRects.getState().set(key, rect),
         setImagePreview: (id, preview) => useImagePreviews.getState().set(id, preview),
+        useShownFrame: (id) => useImagePreviews((s) => s.shownFrame[id] ?? 0),
+        showFrame: (id, index) => useImagePreviews.getState().requestFrame(id, index),
+        openProcess: (id) => openProcess(id),
+        useDataset: (id) => useDatasets((s) => (id ? allDatasets(s.files).find((d) => d.id === id) : undefined)),
       } satisfies PluginHost);
     } catch (e) {
       console.error(`Plugin ${plugin.id} failed to load`, e);

@@ -1566,8 +1566,9 @@ button.primary:disabled {
 /* Stack slider bar */
 .stack-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 2px 0;
 }
 
@@ -2111,6 +2112,12 @@ button.primary:disabled {
 
 .stack-bar button {
   white-space: nowrap;
+}
+
+/* A toggle that is on (Crop, Grid, Same contrast). */
+.stack-bar > button.active {
+  background: var(--selected);
+  color: var(--accent);
 }
 
 .editing-swatch {

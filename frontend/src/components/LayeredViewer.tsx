@@ -137,6 +137,8 @@ interface Props {
   /** Several images can be shown merged or as a grid; the choice is
    * remembered per kind of view. Without it they are always merged. */
   gridContext?: GridContext;
+  /** The grid's panels per row, fixed (default: the best fit). */
+  gridColumns?: number;
   /** Makes this layer the one being edited (``BASE_LAYER`` or an image's id)
    * when the object changes: lets the view link another control to the
    * layers (e.g. a window on the spectrum). */
@@ -241,7 +243,7 @@ export const FLAP_MIN_W = 220;
 export function LayeredViewer({
   viewKey, base, images: maps, items = [], implied = [], stacks = [], geometry, loading, error, children, empty, interaction, renderOverlay,
   gridOnly = false, blend, lineTool, fftTool, toolButtons = true, profilePick, onLineScan, imageMenu, footer, bottomTabs = [], focusCorner, overlays = true, gridContext, requestActive, onActiveChange,
-  histogramRegions,
+  histogramRegions, gridColumns,
   scanFactor = 1,
   layersSection,
   extraLayers,
@@ -402,6 +404,9 @@ export function LayeredViewer({
   useEffect(() => {
     if (!requestActive || !layerKeys.split(",").includes(requestActive.key)) return;
     setActive(requestActive.key);
+    // Not reported back: the view asked for it, and an echo one render late
+    // (after a fallback report) would make the two chase each other.
+    reported.current = requestActive.key;
     if (requestActive.key !== BASE) setFocus(entryOf(requestActive.key)?.dataset.id ?? requestActive.key);
   }, [requestActive]); // eslint-disable-line react-hooks/exhaustive-deps
   // The active item coloured by a value: the contrast toolbar and the
@@ -816,6 +821,7 @@ export function LayeredViewer({
               interaction={viewInteraction}
               fftView={viewKey}
               layoutKey={viewKey}
+              columns={gridColumns}
               renderOverlay={(t, p) => (
                 <>
                   {renderOverlay?.(t, p.layer.key)}

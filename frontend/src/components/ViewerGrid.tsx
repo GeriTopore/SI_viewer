@@ -46,6 +46,9 @@ interface Props {
   /** Key under which a hand-made arrangement of the panels is kept; without
    * it the panels can't be moved. */
   layoutKey?: string;
+  /** Panels per row, fixed (e.g. a sweep's grid: one column per value);
+   * default: the count giving the largest panels. */
+  columns?: number;
 }
 
 const GAP = 6;
@@ -143,7 +146,7 @@ export function bestColumns(aspects: number[], w: number, h: number): number {
 /** One panel per image, in a grid; panels of the same pixel size share
  * pan and zoom. Clicking a panel makes it the one being edited. */
 export function ViewerGrid({
-  panels, active, onActivate, interaction, renderOverlay, onRemove, empty, scanFactor, fftView, layoutKey,
+  panels, active, onActivate, interaction, renderOverlay, onRemove, empty, scanFactor, fftView, layoutKey, columns,
 }: Props) {
   const areaRef = useRef<HTMLDivElement>(null);
   const [area, setArea] = useState({ w: 0, h: 0 });
@@ -161,7 +164,7 @@ export function ViewerGrid({
   const swipes = shownSwipes(savedSwipes, new Set(keys));
   const swipeOf = new Map(swipes.flatMap((s) => s.keys.map((k) => [k, s] as const)));
   const cellKeys = keys.filter((k) => (swipeOf.get(k)?.keys[0] ?? k) === k);
-  const cols = bestColumns(
+  const cols = columns ?? bestColumns(
     cellKeys.map((k) => byKey.get(k)!).map((p) => p.width / Math.max(1, p.height)),
     area.w,
     area.h,

@@ -22,7 +22,8 @@ export function autoContrast(key: string, frame: Frame, version = "", colormap?:
   // that go negative (angles in ±π, a CTF in ±1), symmetric about 0 over all
   // of them. Diverging maps (strain): symmetric about 0.
   const extreme = sorted.length ? Math.max(Math.abs(sorted[0]), Math.abs(sorted[sorted.length - 1])) || 1 : 1;
-  const phaseRange: [number, number] = sorted.length && sorted[0] < 0 ? [-extreme, extreme] : [0, 2 * Math.PI];
+  // A CTF stays within ±1 even where it has no negative values (a frame of a sweep).
+  const phaseRange: [number, number] = sorted.length && (sorted[0] < 0 || extreme <= 1) ? [-extreme, extreme] : [0, 2 * Math.PI];
   let [lo, hi] = frame.shade ? [-180, 180] : cmap === "phase" ? phaseRange : autoRange(sorted);
   // Colours darkened by a value (an orientation map's IPF images, by the
   // correlation): from 0, so the shading is a fraction of the best.

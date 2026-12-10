@@ -583,6 +583,8 @@ class Dataset:
             "file_id": self.file_id,
             "title": self.title,
             "kind": self.kind.value,
+            # Complex values: drawn with their phase as the colour, magnitude as the brightness.
+            "complex": bool(np.issubdtype(s.data.dtype, np.complexfloating)),
             "line_scan": self.is_line_scan,
             "signal_type": s.metadata.Signal.get_item("signal_type", "") or "",
             "is_element_map": self.is_element_map,
@@ -692,16 +694,22 @@ def _beam_energy(signal) -> float | None:
 def _detector_info(signal) -> dict | None:
     """The detector segments an image was summed from, if recorded."""
     det = signal.metadata.get_item("Acquisition_instrument.TEM.Detector")
-    if det is None or not det.has_item("segments"):
+    if det is None or not (det.has_item("segments") or det.has_item("frame_segments")):
         return None
-    segments = [int(x) for x in det.segments]
+    segments = [int(x) for x in det.get_item("segments", [])]
     polarities = list(det.get_item("segment_polarities", [""] * len(segments)))
-    return {
+    info = {
         "name": str(det.get_item("name", "")),
         "segments": segments,
         "polarities": [str(x) for x in polarities],
         "label": signal.metadata.General.get_item("original_title"),
     }
+    # A segment stack (a simulation's): the segments of each frame along its
+    # last axis (every other axis is a combination) and their titles.
+    if det.has_item("frame_segments"):
+        info["frames"] = [[int(s) for s in f] for f in det.frame_segments]
+        info["frame_titles"] = [str(t) for t in det.get_item("frame_titles", [])]
+    return info
 
 
 def made_alike(d) -> str:

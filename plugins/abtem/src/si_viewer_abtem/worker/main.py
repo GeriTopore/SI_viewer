@@ -377,7 +377,8 @@ def ctf(request: dict) -> dict:
         # abTEM's to_diffraction_patterns ignores the gpts it is given (1.0.11): set the grid first.
         transfer.gpts = (n, n)
         image = transfer.to_diffraction_patterns(max_angle=max_angle)
-        array = np.asarray(image.array).imag.astype(np.float32)
+        # Complex, as abTEM shows it: the phase as colour, the magnitude (aperture, envelopes) as brightness.
+        array = np.asarray(image.array).astype(np.complex64)
         out = {
             "image": base64.b64encode(array.tobytes()).decode("ascii"),
             "image_shape": list(array.shape),
@@ -472,14 +473,21 @@ def probe(request: dict) -> dict:
     gpts += gpts % 2
     sampling = extent / gpts
 
-    def intensity(defocus: float):
+    def wave(defocus: float):
         coefficients = {"C10": -defocus, "C12": request["c12"], "phi12": request["phi12"], "C30": request["cs"], "C50": request["c5"]}
         waves = abtem.Probe(energy=request["energy"], semiangle_cutoff=alpha, extent=extent, gpts=gpts, aberrations=coefficients).build()
         waves = waves.compute() if hasattr(waves, "compute") else waves
-        image = np.abs(np.asarray(waves.array)) ** 2
+        return np.asarray(waves.array)
+
+    def intensity(defocus: float):
+        image = np.abs(wave(defocus)) ** 2
         return image / image.sum()
 
-    coherent = intensity(request["defocus"])
+    # The coherent probe's wave ψ (Σ|ψ|² = 1), as abTEM's to_point_spread_functions gives it.
+    psi = wave(request["defocus"])
+    coherent = np.abs(psi) ** 2
+    psi = psi / np.sqrt(coherent.sum())
+    coherent = coherent / coherent.sum()
     effective = coherent
     if spread > 0:
         focal = abtem.distributions.gaussian(
@@ -499,10 +507,10 @@ def probe(request: dict) -> dict:
     shown = max(1, across // factor)
     lo = gpts // 2 - (shown * factor) // 2
 
-    def encode(image):
+    def encode(image, dtype=np.float32):
         middle = image[lo : lo + shown * factor, lo : lo + shown * factor]
         binned = middle.reshape(shown, factor, shown, factor).sum(axis=(1, 3))
-        return base64.b64encode(np.ascontiguousarray(binned, np.float32).tobytes()).decode("ascii")
+        return base64.b64encode(np.ascontiguousarray(binned, dtype).tobytes()).decode("ascii")
 
     return {
         "shape": [shown, shown],
@@ -511,6 +519,7 @@ def probe(request: dict) -> dict:
         "wavelength": wavelength,
         "coherent": encode(coherent),
         "effective": encode(effective),
+        "wave": encode(psi, np.complex64),  # complex64
         "radial": {"coherent": _radial(coherent, sampling), "effective": _radial(effective, sampling)},
         "sizes": sizes,
         "extent": extent,

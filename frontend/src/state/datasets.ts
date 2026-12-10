@@ -866,6 +866,7 @@ export function initialColormap(d: DatasetSummary): string {
   if (d.plugin?.colormap) return d.plugin.colormap;
   if (isWindowMap(d)) return useDisplay.getState().ensureWindowColour(d.id);
   if (d.dpc?.output === "colour") return "hsv"; // a direction: a circular map
+  if (d.complex) return "phase"; // its phase, circular (the magnitude is the brightness)
   if (d.ptycho) return "inferno";
   // A phase map: each phase index in its phase's colour.
   if (d.orientation?.output === "phase" && d.orientation.phases?.length) return `stops:${d.orientation.phases.map((p) => p.colour).join(",")}`;

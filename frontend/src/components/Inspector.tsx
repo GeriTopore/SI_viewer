@@ -63,7 +63,8 @@ export function Inspector() {
           <>
             <dt>Detector</dt>
             <dd title="Segments summed into this image, as recorded at acquisition">
-              {d.detector.name} segments{" "}
+              {d.detector.name}
+              {d.detector.frames ? ` · ${d.detector.frames.length} segments` : " segments "}
               {d.detector.segments
                 .map((n, i) => `${d.detector!.polarities[i] === "Negative" ? "−" : ""}${n}`)
                 .join(" + ")}

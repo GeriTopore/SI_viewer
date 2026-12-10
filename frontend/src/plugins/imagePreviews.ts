@@ -22,9 +22,19 @@ interface ImagePreviews {
   /** By dataset id. */
   byId: Record<string, ImagePreview>;
   set: (id: string, preview: ImagePreview | null) => void;
+  /** The frame each stack's viewer shows (a stack's preview is of that frame). */
+  shownFrame: Record<string, number>;
+  setShownFrame: (id: string, index: number) => void;
+  /** A frame asked for (e.g. by a plugin's tab), for the stack's viewer to show. */
+  frameRequest: Record<string, { index: number; at: number }>;
+  requestFrame: (id: string, index: number) => void;
 }
 
 export const useImagePreviews = create<ImagePreviews>((set) => ({
+  shownFrame: {},
+  setShownFrame: (id, index) => set((s) => (s.shownFrame[id] === index ? s : { shownFrame: { ...s.shownFrame, [id]: index } })),
+  frameRequest: {},
+  requestFrame: (id, index) => set((s) => ({ frameRequest: { ...s.frameRequest, [id]: { index, at: performance.now() } } })),
   byId: {},
   set: (id, preview) =>
     set((s) => {

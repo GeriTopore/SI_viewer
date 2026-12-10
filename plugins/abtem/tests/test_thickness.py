@@ -48,7 +48,7 @@ if sys.argv[-1] == "serve":
         message = json.loads(line)
         request = message["request"]
         if message["command"] == "ctf":
-            array = np.zeros((4, 4), np.float32)
+            array = np.zeros((4, 4), np.complex64)
             out = {"image": base64.b64encode(array.tobytes()).decode(), "image_shape": [4, 4], "image_step": [0.1, 0.1]}
         elif message["command"] == "images":
             wave = np.load(request["wave"])

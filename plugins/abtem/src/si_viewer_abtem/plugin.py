@@ -430,7 +430,8 @@ def register(ctx: PluginContext) -> None:
         project unless ``save`` is false). Returns its file."""
         ds = ctf_object(dataset_id)
         signal, stack = ctf_image(body, ds.title)
-        if signal.data.shape != ds.signal.data.shape:  # an image becomes a stack or back, or has other combinations
+        # An image becomes a stack or back, has other combinations, or (saved before CTFs were complex) another type.
+        if signal.data.shape != ds.signal.data.shape or signal.data.dtype != ds.signal.data.dtype:
             ds.replace_signal(signal)
             ds.kind = classify(signal)
         else:
@@ -474,16 +475,22 @@ def register(ctx: PluginContext) -> None:
         title = f"PSF ({form})"
         settings = {"result": LABEL_PSF.lower(), "ctf": ctf.id, "form": form, "ctf_settings": s.model_dump(), "sizes": result["sizes"]}
         psf = psf_of(ctf)
+        signal = psf_signal(result, form, title)
+        # The coherent probe is a complex wave (phase as colour), the effective one an intensity.
+        colormap = CTF_COLORMAP if form == "coherent" else PSF_COLORMAP
         if psf is None:
             psf = ctx.add_dataset(
-                ctf, psf_signal(result, form, title), title, settings,
-                label=LABEL_PSF, hidden_processes=CTF_HIDDEN_PROCESSES, colormap=PSF_COLORMAP,
+                ctf, signal, title, settings,
+                label=LABEL_PSF, hidden_processes=CTF_HIDDEN_PROCESSES, colormap=colormap,
             )
+        elif signal.data.dtype != psf.signal.data.dtype:
+            # Another form (wave ↔ intensity): a new revision, so it is drawn afresh.
+            psf.replace_signal(signal)
         else:
             # Redrawn in place: its view is kept (a renamed title too).
-            psf.refresh_data(psf_signal(result, form, title))
+            psf.refresh_data(signal)
         # Its contrast is redone each time it is redrawn.
-        psf.plugin = {**psf.plugin, "settings": settings, "recontrast": True}
+        psf.plugin = {**psf.plugin, "settings": settings, "recontrast": True, "colormap": colormap}
         return psf, result
 
     @router.post("/ctfs/{dataset_id}/psf")

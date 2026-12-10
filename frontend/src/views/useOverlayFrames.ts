@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchDpcFrame, fetchFrame, fetchIpfFrame, type Frame } from "../api/arrays";
+import { fetchComplexFrame, fetchDpcFrame, fetchFrame, fetchIpfFrame, type Frame } from "../api/arrays";
 import { contrastVersion, dataVersion } from "../api/client";
 import { useLayers } from "../state/layers";
 
@@ -15,6 +15,8 @@ export interface ImageRef {
   data_rev?: number;
   /** DPC images: the colour one is drawn with its magnitude as brightness. */
   dpc?: { output: string } | null;
+  /** Complex data: drawn with its phase as colour, magnitude as brightness. */
+  complex?: boolean;
   /** Orientation maps' IPF images: drawn in their colours. */
   orientation?: { output: string } | null;
 }
@@ -31,7 +33,7 @@ export function useOverlayFrames(images: ImageRef[]): Record<string, Frame> {
       if (frames[d.id]?.key === k) continue;
       let p = cache.get(k);
       if (!p) {
-        p = d.dpc?.output === "colour" ? fetchDpcFrame(d.id) : d.orientation?.output === "ipf" ? fetchIpfFrame(d.id) : fetchFrame(d.id);
+        p = d.dpc?.output === "colour" ? fetchDpcFrame(d.id) : d.orientation?.output === "ipf" ? fetchIpfFrame(d.id) : d.complex ? fetchComplexFrame(d.id) : fetchFrame(d.id);
         cache.set(k, p);
       }
       const contrast = contrastVersion(d);

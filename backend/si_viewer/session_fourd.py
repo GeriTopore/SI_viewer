@@ -2,11 +2,42 @@
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import numpy as np
 
 # session.py imports this module once its own names are defined.
 from . import session as _session
 from .session import Dataset, DatasetKind, _detector_info, _new_id
+
+
+class DpcInput(NamedTuple):
+    """A quadrant's image for DPC: a dataset (an image, or a stack), or, as
+    ``<id>#<k>``, segment ``k`` of a segment stack (``n`` segments along its
+    last axis; its other axes are combinations): an image, or a stack of the
+    combinations."""
+
+    ds: Dataset
+    k: int | None = None
+    n: int = 1
+
+    @property
+    def ref(self) -> str:
+        return self.ds.id if self.k is None else f"{self.ds.id}#{self.k}"
+
+    @property
+    def shape(self) -> tuple:
+        shape = tuple(self.ds.signal.data.shape)
+        if self.k is None:
+            return shape
+        return shape[1:] if shape[0] == self.n else (shape[0] // self.n, *shape[1:])
+
+    def data(self) -> np.ndarray:
+        self.ds.materialise()
+        data = np.asarray(self.ds.signal.data, np.float64)
+        if self.k is None:
+            return data
+        return data[self.k] if len(data) == self.n else data[self.k::self.n]
 
 
 class FourDMixin:
@@ -34,42 +65,48 @@ class FourDMixin:
 
     # ---------- DPC and iDPC from the quadrants of a segmented detector ----------
 
-    def dpc_quadrants(self, inputs: dict[str, str]) -> dict[str, Dataset]:
-        """The four images ``inputs`` (letter -> dataset id) checked: 2D
-        images of one size, each summed from segments of the quadrant its
-        letter stands for (A: 0, B: 1, C: 2, D: 3, from the segment numbers
-        recorded at acquisition). ValueError otherwise."""
+    def dpc_quadrants(self, inputs: dict[str, str]) -> dict[str, DpcInput]:
+        """The four images ``inputs`` (letter -> dataset id, or ``<id>#<k>``
+        for a segment stack's segment k) checked: images (or stacks) of one
+        size, each summed from segments of the quadrant its letter stands for
+        (A: 0, B: 1, C: 2, D: 3, from the segment numbers recorded at
+        acquisition). ValueError otherwise."""
         from .processing.dpc import LETTERS, quadrant
 
         if sorted(inputs) != list(LETTERS):
             raise ValueError("Choose an image for each of A, B, C and D")
         out = {}
         for q, letter in enumerate(LETTERS):
-            ds = self.get_dataset(inputs[letter])
+            ident, _, k = inputs[letter].partition("#")
+            ds = self.get_dataset(ident)
             if ds.kind not in (DatasetKind.IMAGE, DatasetKind.STACK):
                 raise ValueError(f"{ds.title} is not an image or a stack")
             det = _detector_info(ds.loaded_signal)
             if det is None:
                 raise ValueError(f"{ds.title} has no detector segments recorded")
-            found = quadrant(det["segments"])
+            frames = det.get("frames") or []
+            if k:
+                if not 0 <= int(k) < len(frames) or ds.signal.data.shape[0] % len(frames):
+                    raise ValueError(f"{ds.title} has no segment {k}")
+                segments, item = frames[int(k)], DpcInput(ds, int(k), len(frames))
+            else:
+                segments, item = det["segments"], DpcInput(ds)
+            found = quadrant(segments)
             if found != q:
                 raise ValueError(
-                    f"{ds.title} is segments {', '.join(map(str, det['segments']))} (quadrant {LETTERS[found]}), not {letter}"
+                    f"{ds.title} is segments {', '.join(map(str, segments))} (quadrant {LETTERS[found]}), not {letter}"
                 )
-            out[letter] = ds
-        if len({d.kind for d in out.values()}) != 1:
+            out[letter] = item
+        if len({len(x.shape) for x in out.values()}) != 1:
             raise ValueError("The four must be all images or all stacks")
-        shapes = {tuple(d.signal.data.shape) for d in out.values()}
-        if len(shapes) != 1:
+        if len({x.shape for x in out.values()}) != 1:
             raise ValueError("The four must be of one size (stacks: the same frames, all aligned or none)")
         return out
 
     @staticmethod
-    def _dpc_arrays(q: dict[str, Dataset]) -> list[np.ndarray]:
+    def _dpc_arrays(q: dict[str, DpcInput]) -> list[np.ndarray]:
         """The data of the four quadrant images (or stacks), as shown."""
-        for d in q.values():
-            d.materialise()
-        return [np.asarray(q[k].signal.data, np.float64) for k in "ABCD"]
+        return [q[k].data() for k in "ABCD"]
 
     def dpc_rotation(self, inputs: dict[str, str], normalise: bool = True) -> dict:
         """The rotation (and mirror) of the detector found from the data."""
@@ -759,6 +796,34 @@ class FourDMixin:
         target.replace_signal(repair(target.signal, mask))
         return target
 
+    @staticmethod
+    def _dpc_template(a: DpcInput) -> tuple:
+        """What DPC data of the quadrant image ``a`` is made as: (a signal of
+        its shape, the dataset kind, the ``plugin`` record). A segment
+        stack's frames give an image, or a stack of the other axes' values
+        (those axes of its ``plugin.stack.sweep``, as sliders)."""
+        if a.k is None:
+            return a.ds.signal, a.ds.kind, None
+        if len(a.shape) == 2:
+            return a.ds.signal.inav[0], DatasetKind.IMAGE, None
+        signal = a.ds.signal.inav[::a.n]
+        stack = (a.ds.plugin or {}).get("stack") or {}
+        sweep = (stack.get("sweep") or [])[:-1]
+        axis = signal.axes_manager.navigation_axes[0]
+        if len(sweep) == 1:
+            values = sweep[0]["values"]
+            axis.name, axis.units, axis.scale, axis.offset = sweep[0]["name"], sweep[0]["units"], round(values[1] - values[0], 6), values[0]
+        else:
+            axis.name, axis.units, axis.scale, axis.offset = "Combination", "", 1.0, 0.0
+        plugin = None
+        if sweep:
+            names = {"frame": sweep[0]["name"], "frames": "values"} if len(sweep) == 1 else {"frame": "Combination", "frames": "combinations"}
+            plugin = {
+                "id": a.ds.plugin["id"], "settings": {}, "stack": {**stack, **names, "sweep": sweep},
+                **({"hidden_processes": a.ds.plugin["hidden_processes"]} if a.ds.plugin.get("hidden_processes") else {}),
+            }
+        return signal, DatasetKind.STACK, plugin
+
     def make_dpc(
         self, inputs: dict[str, str], normalise: bool = True, theta: float = 0.0, mirror: bool = False,
     ) -> list[Dataset]:
@@ -772,7 +837,8 @@ class FourDMixin:
         from .processing.dpc import differences, integrate, rotate
 
         q = self.dpc_quadrants(inputs)
-        a = q["A"]
+        a = q["A"].ds
+        template, kind, plugin = self._dpc_template(q["A"])
         gx, gy = rotate(*differences(*self._dpc_arrays(q), normalise=normalise), theta, mirror)
         # The mean deflection (segment gains, descan) is not the specimen's.
         gx = gx - gx.mean(axis=(-2, -1), keepdims=True)
@@ -780,7 +846,7 @@ class FourDMixin:
         phase = integrate(gx, gy)
         angle = np.degrees(np.arctan2(gy, gx))
         settings = {
-            "inputs": {k: q[k].id for k in "ABCD"}, "normalise": bool(normalise), "theta": float(theta),
+            "inputs": {k: q[k].ref for k in "ABCD"}, "normalise": bool(normalise), "theta": float(theta),
             "mirror": bool(mirror),
         }
         with self._lock:
@@ -793,16 +859,18 @@ class FourDMixin:
         # Under what the inputs were made from (a simulation's run), if all
         # four share it; named after how they were processed (the part of
         # their titles after " · ", if all share it).
-        parents = {x.parent_id for x in q.values()}
+        # A segment stack's frames: under the stack.
+        parents = {x.ds.id if x.k is not None else x.ds.parent_id for x in q.values()}
         top = parents.pop() if len(parents) == 1 else None
         if top is not None and (top not in self.datasets or self.datasets[top].file_id != a.file_id):
             top = None
-        tails = {x.title.split(" · ", 1)[1] if " · " in x.title else "" for x in q.values()}
+        titles = [x.ds.title for x in q.values()]
+        tails = {t.split(" · ", 1)[1] if " · " in t else "" for t in titles}
         tail = tails.pop() if len(tails) == 1 else ""
         for output, title, data in (
             ("colour", "DPC", angle), ("x", "DPC x", gx), ("y", "DPC y", gy), ("idpc", "iDPC", phase),
         ):
-            signal = a.signal._deepcopy_with_new_data(np.ascontiguousarray(data, dtype=np.float32))
+            signal = template._deepcopy_with_new_data(np.ascontiguousarray(data, dtype=np.float32))
             if tail and output in ("colour", "idpc"):
                 title = f"{title} · {tail}"
             signal.metadata.General.title = title
@@ -816,18 +884,18 @@ class FourDMixin:
             if ds is not None:
                 ds.replace_signal(signal)
                 ds.dpc = {**settings, "output": output}
-                ds.parent_id, ds.derived_from = parent, None
+                ds.parent_id, ds.derived_from, ds.plugin = parent, None, plugin
             else:
                 ds = Dataset(
-                    id=_new_id(), file_id=a.file_id, signal=signal, kind=a.kind, origin="dpc",
-                    parent_id=parent, dpc={**settings, "output": output},
+                    id=_new_id(), file_id=a.file_id, signal=signal, kind=kind, origin="dpc",
+                    parent_id=parent, dpc={**settings, "output": output}, plugin=plugin,
                 )
                 with self._lock:
                     self.datasets[ds.id] = ds
                     ids = self.files[a.file_id].dataset_ids
                     # After the inputs in this file, then each after the one before.
                     prev = [m.id for m in made if m.id in ids]
-                    at = ids.index(prev[-1]) if prev else max(ids.index(x.id) for x in q.values() if x.id in ids)
+                    at = ids.index(prev[-1]) if prev else max(ids.index(x.ds.id) for x in q.values() if x.ds.id in ids)
                     ids.insert(at + 1, ds.id)
             if output == "colour":
                 colour_id = ds.id

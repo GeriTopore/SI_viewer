@@ -41,7 +41,7 @@ if sys.argv[-1] == "serve":
         message = json.loads(line)
         request = message["request"]
         if message["command"] == "ctf":
-            array = np.full((4, 4), request["defocus"] + request["cs"] / 1e4, np.float32)
+            array = np.full((4, 4), request["defocus"] + request["cs"] / 1e4, np.complex64)
             out = {"image": base64.b64encode(array.tobytes()).decode(), "image_shape": [4, 4], "image_step": [0.1, 0.1]}
         elif message["command"] == "images":
             wave = np.load(request["wave"])
@@ -299,8 +299,10 @@ def test_what_cannot_use_a_sweep_refuses(setup):
     potential = _potential(client, model)
     run = _hrtem(client, potential)
     ctf = _ctf(client, file_id, semiangle=20, sweep=ONE)
-    stem = client.post(f"/api/plugins/abtem/potentials/{potential}/stem", json={"ctf": ctf})
-    assert stem.status_code == 422 and stem.json()["detail"] == "CTF 300 kV has a sweep: not yet for STEM"
+    stem = client.post(
+        f"/api/plugins/abtem/potentials/{potential}/stem", json={"ctf": ctf, "detector": "pixelated", "pixelated": {"max_angle": 100}},
+    )
+    assert stem.status_code == 422 and stem.json()["detail"] == "CTF 300 kV has a sweep: not yet for a pixelated detector"
     # Nothing was made, and no run is left behind.
     assert len([p for p in (client.app.state.session.file_of(client.app.state.session.datasets[run]).path / "runs").iterdir()]) == 1
 

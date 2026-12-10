@@ -23,7 +23,18 @@ standard detector record on each image:
   segment images made alike (origin, a plugin's post-processing without the
   seed) are linked in the Datasets pane, and the DPC choice prefers the
   clicked image's set. Post-processed abTEM images keep the detector record.
-- Test: `test_recorded_orientation_from_the_detector_record`.
+- A segment stack (the abTEM plugin's "Segments": frames along its last axis
+  are the segments, any other axes combinations) records
+  `Detector.frame_segments` (the segments of each frame) and `frame_titles`
+  instead of `segments`. Its frames are the inputs, written `<id>#<k>`
+  (`k` = index along the segment axis): `get_dpc` on the stack (or a DPC made
+  from it) lists them as candidates and chooses A–D by quadrant (first ring
+  by default). The data of segment k is its frames over all the other axes:
+  an image, or a stack over the combinations. The outputs go under the stack;
+  for a stack the core copies `plugin.stack` minus the segment axis onto them,
+  so the sliders stay. Axes may carry `labels`.
+- Test: `test_recorded_orientation_from_the_detector_record`,
+  `test_dpc_from_the_frames_of_a_segment_stack`.
 
 ### 4.27 Ideas from ptycho-quant-analysis (not planned yet)
 

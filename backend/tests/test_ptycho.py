@@ -123,6 +123,23 @@ def test_crop_a_stack_to_frames(tiffs):
     assert image.kind is DatasetKind.STACK  # one frame stays a stack of one
 
 
+def test_one_combination_of_a_sweep_is_an_image(tiffs):
+    client = TestClient(create_app())
+    session = client.app.state.session
+    d = _open(session, tiffs / "plain.tif")
+    # 6 frames as a 2 × 3 sweep (C order: the last axis fastest).
+    d.plugin = {"id": "test", "stack": {"sweep": [
+        {"param": "a", "name": "t", "units": "Å", "values": [1.0, 2.0]},
+        {"param": "b", "name": "Δf", "units": "Å", "values": [-10.0, 0.0, 10.0]},
+    ]}}
+    r = client.post(f"/api/datasets/{d.id}/crop", json={"frames": [5, 5]})
+    assert r.status_code == 200, r.text
+    made = session.get_dataset(r.json()["id"])
+    assert made.kind is DatasetKind.IMAGE
+    np.testing.assert_array_equal(np.asarray(made.signal.data), np.asarray(d.signal.data)[5])
+    assert made.title.endswith("(t 2 Å · Δf 10 Å)")
+
+
 def test_ptycho_is_kept_in_a_project(tiffs, tmp_path):
     from si_viewer.project import open_project, save_project
 

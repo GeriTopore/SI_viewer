@@ -86,7 +86,7 @@ def si_companion_image(si: Dataset, siblings: list[Dataset]) -> Dataset | None:
 def _to_numpy(data) -> np.ndarray:
     if hasattr(data, "compute"):
         data = data.compute()
-    return np.asarray(data, dtype=np.float32)
+    return np.asarray(np.abs(data) if np.iscomplexobj(data) else data, dtype=np.float32)
 
 
 def _gray_image(arr: np.ndarray, size: int) -> Image.Image:

@@ -8,7 +8,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 
-from ..processing.frames import NotApplicable, bin2d, get_frame, get_spectrum, navigator_sources
+from ..processing.frames import NotApplicable, bin2d, complex_frame, get_frame, get_spectrum, navigator_sources
 from ..session import NotAvailable
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -54,12 +54,17 @@ def load_dataset(dataset_id: str, request: Request) -> dict:
 @router.get("/{dataset_id}/frame")
 def frame(
     dataset_id: str, request: Request, index: int = 0, projection: str | None = None,
-    bin: int = 1,
+    bin: int = 1, parts: bool = False,
 ) -> Response:
+    """The 2D array shown for ``ds``; ``parts``: of complex data, its phase
+    (degrees) and magnitude, (2, h, w), as drawn."""
     ds = _dataset(request, dataset_id)
     bin = 1 if ds.is_line_scan else max(1, min(bin, 64))
     try:
-        arr = get_frame(ds, index=index, projection=projection, bin=bin)
+        if parts:
+            arr = complex_frame(ds, index=index, projection=projection, bin=bin)
+        else:
+            arr = get_frame(ds, index=index, projection=projection, bin=bin)
     except NotApplicable as e:
         raise HTTPException(400, str(e))
     except IndexError as e:

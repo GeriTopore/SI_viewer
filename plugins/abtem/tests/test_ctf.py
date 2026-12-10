@@ -36,7 +36,7 @@ for line in sys.stdin:
         import base64
         import numpy as np
         # [kx, ky], each value its defocus, so a redraw shows.
-        array = np.full((4, 4), request["defocus"], np.float32)
+        array = np.full((4, 4), request["defocus"], np.complex64)
         out.update(image=base64.b64encode(array.tobytes()).decode(), image_shape=[4, 4], image_step=[0.1, 0.1])
     print(json.dumps({{"result": out}}), flush=True)
 """
@@ -69,15 +69,16 @@ def test_image_matches_kx_and_ky():
 
     from si_viewer_abtem.ctfs import to_signal
 
-    array = np.zeros((4, 4), np.float32)
-    array[3, 0] = 1  # largest kx, smallest ky
+    array = np.zeros((4, 4), np.complex64)
+    array[3, 0] = 1j  # largest kx, smallest ky
     result = {"image": base64.b64encode(array.tobytes()).decode(), "image_shape": [4, 4], "image_step": [0.5, 0.25]}
     signal = to_signal(result, "t")
     kx, ky = signal.axes_manager.signal_axes
     assert (kx.name, kx.units, kx.scale, kx.offset) == ("kx", "1/Å", 0.5, -1.0)
     assert (ky.name, ky.scale, ky.offset) == ("ky", 0.25, -0.5)
     # Rows are ky from the top (most negative first), columns kx.
-    assert signal.data[0, 3] == 1 and signal.data.sum() == 1
+    assert signal.data[0, 3] == 1j and signal.data.sum() == 1j
+    assert np.iscomplexobj(signal.data)  # drawn by phase and magnitude
 
 
 def test_made_changed_and_kept(setup):

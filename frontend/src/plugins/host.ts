@@ -2,7 +2,7 @@ import React, { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
-import { allDatasets, initialColormap, objectLabels, useDatasets } from "../state/datasets";
+import { allDatasets, initialColormap, objectLabels, useDatasets, useUnlisted } from "../state/datasets";
 import { logShown, useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
 import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
@@ -74,6 +74,15 @@ export interface PluginInfo {
   frontend: string | null;
 }
 
+/** A section of the Info tab for some datasets, after the dataset's own rows. */
+export interface PluginInfoSection {
+  id: string;
+  applies: (d: DatasetSummary) => boolean;
+  render: (d: DatasetSummary) => ReactNode;
+  /** What the section is about (default ``d.id``): kept open while another dataset of it is in view (a CTF's PSF). */
+  key?: (d: DatasetSummary) => string;
+}
+
 /** What a plugin's ``activate(host)`` is given. */
 export interface PluginHost {
   /** The app's React: a plugin must not bundle its own. */
@@ -86,13 +95,16 @@ export interface PluginHost {
   addCommand: (command: PluginCommand) => void;
   addProjectPanel: (panel: PluginProjectPanel) => void;
   addItemView: (view: PluginItemView) => void;
+  addInfoSection: (section: PluginInfoSection) => void;
+  /** Keep the datasets ``test`` picks out of the dataset pane (shown through another, e.g. a CTF's PSF). */
+  addUnlisted: (test: (d: DatasetSummary) => boolean) => void;
   /** List this plugin's datasets with ``label`` each as an object of its own
    * in the Datasets pane (with its badge), never grouped by type. */
   addObjectLabel: (label: string) => void;
   /** Ask for a file or a new folder in the file browser (null: cancelled). */
   pickPath: (pick: Omit<BrowserPick, "resolve">) => Promise<string | null>;
   /** Show ``file`` (added if new) and, if given, one of its datasets. */
-  showFile: (file: FileSummary, datasetId?: string) => void;
+  showFile: (file: FileSummary, datasetId?: string, tab?: "process" | "info") => void;
   /** Show these datasets together in the viewer (images of different
    * sizes side by side), the first focused. */
   showDatasets: (ids: string[]) => void;
@@ -126,6 +138,10 @@ export interface PluginHost {
   useViewRect: (key: string) => ViewRect | null;
   getViewRect: (key: string) => ViewRect | null;
   setViewRect: (key: string, rect: ViewRect | null) => void;
+  /** Place point ``key`` (a ``point`` view rect) by clicks on its view; null: stop. */
+  pickViewPoint: (key: string | null) => void;
+  /** The point being placed by clicks (a hook), or null. */
+  useViewPick: () => string | null;
   /** Show ``preview`` in place of the image dataset ``id`` in the viewer
    * (or beside it, ``compare``); null: the image again. */
   setImagePreview: (id: string, preview: ImagePreview | null) => void;
@@ -164,10 +180,12 @@ interface PluginsState {
   projectPanels: (PluginProjectPanel & { plugin: string })[];
   itemViews: (PluginItemView & { plugin: string })[];
   viewRects: PluginViewRect[];
+  infoSections: PluginInfoSection[];
 }
 
 export const usePlugins = create<PluginsState>(() => ({
   plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [],
+  infoSections: [],
 }));
 
 const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
@@ -175,14 +193,14 @@ const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
     useUi.setState({ browserOpen: true, browserMode: "pick", browserPick: { ...pick, resolve } });
   });
 
-function showFile(file: FileSummary, datasetId?: string) {
+function showFile(file: FileSummary, datasetId?: string, tab: "process" | "info" = "process") {
   const store = useDatasets.getState();
   const known = store.files.some((f) => f.id === file.id);
   store.adoptFiles(known ? store.files.map((f) => (f.id === file.id ? file : f)) : [...store.files, file]);
   useDatasets.getState().enterWorkspace(file.id);
   const d = datasetId ? file.datasets.find((x) => x.id === datasetId) : undefined;
   if (d) useDatasets.getState().showOnly(d);
-  useUi.getState().setRightTab("process");
+  useUi.getState().setRightTab(tab);
 }
 
 function showDatasets(ids: string[]) {
@@ -235,6 +253,7 @@ export async function loadPlugins() {
     const commands: PluginCommand[] = [];
     const projectPanels: PluginsState["projectPanels"] = [];
     const itemViews: PluginsState["itemViews"] = [];
+    const infoSections: PluginInfoSection[] = [];
     const viewRects: PluginViewRect[] = [];
     try {
       const module = await import(/* @vite-ignore */ plugin.frontend);
@@ -251,6 +270,8 @@ export async function loadPlugins() {
         addCommand: (c: PluginCommand) => commands.push({ ...c, id: `plugin:${plugin.id}:${c.id}` }),
         addProjectPanel: (p: PluginProjectPanel) => projectPanels.push({ ...p, plugin: plugin.id }),
         addItemView: (v: PluginItemView) => itemViews.push({ ...v, plugin: plugin.id }),
+        addInfoSection: (s: PluginInfoSection) => infoSections.push({ ...s, id: `plugin:${plugin.id}:${s.id}` }),
+        addUnlisted: (test) => useUnlisted.setState((s) => ({ tests: [...s.tests, test] })),
         addObjectLabel: (label: string) => objectLabels.add(label),
         pickPath,
         showFile,
@@ -277,6 +298,8 @@ export async function loadPlugins() {
         useViewRect: (key) => useViewRects((s) => s.rects[key] ?? null),
         getViewRect: (key) => useViewRects.getState().rects[key] ?? null,
         setViewRect: (key, rect) => useViewRects.getState().set(key, rect),
+        pickViewPoint: (key) => useViewRects.getState().pick(key),
+        useViewPick: () => useViewRects((s) => s.picking),
         setImagePreview: (id, preview) => useImagePreviews.getState().set(id, preview),
         useShownFrame: (id) => useImagePreviews((s) => s.shownFrame[id] ?? 0),
         showFrame: (id, index) => useImagePreviews.getState().requestFrame(id, index),
@@ -303,6 +326,7 @@ export async function loadPlugins() {
       projectPanels: [...s.projectPanels, ...projectPanels],
       itemViews: [...s.itemViews, ...itemViews],
       viewRects: [...s.viewRects, ...viewRects],
+      infoSections: [...s.infoSections, ...infoSections],
     }));
   }
 }

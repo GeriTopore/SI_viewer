@@ -28,13 +28,11 @@ from .potentials import MAX_GPTS, MAX_STACK_BYTES, configs_of, normalized
 from .runs import ANGSTROM_PER_UM, clear_unfinished, exit_planes_of, finish_run, max_semiangle, new_run, thickness_axis
 from .stem import MAX_TILE, QUANTITY, RESULT_PATTERNS, add_signal, pattern_shape, set_k_axes
 
-CBED_KIND = "cbed"
-ITEM_CBED = "cbed"
+CBED_KIND = "cbed"  # also the result of a CBED pattern (before: a "cbed" run item, its pattern "cbed-pattern")
 LABEL_CBED = "CBED"
 LABEL_SAED = "SAED"
 LABEL_PACBED = "PACBED"
 RESULT_SAED = "saed"
-RESULT_CBED = "cbed-pattern"
 RESULT_PACBED = "pacbed"
 PATTERNS_NPY = "patterns.npy"
 # The patterns of every plane of a thickness range are one request to the long-running worker.
@@ -284,20 +282,21 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
                 },
                 **{k: settings[k] for k in ("gpts", "pattern_shape", "configs", "slices", "abtem")},
             })
-            run = ctx.add_item(entry, ITEM_CBED, LABEL_CBED, title, settings, f"{lens.energy_kv:g} kV", parent=current)
+            # One object: the pattern itself holds the run's settings and folder (a run made
+            # nothing else). Projects from before keep a CBED run item with the pattern under it.
+            made = None
             try:
                 signal = pattern_signal(
                     np.load(final / PATTERNS_NPY), result["k_sampling"], lens.energy_kv,
-                    angle_title(LABEL_CBED, max_angle, result["angular_sampling"]), lens.semiangle,
+                    f"{title} · 0–{max_angle:g} mrad", lens.semiangle,
                 )
                 if axes:
                     set_sweep_axis(signal, axes)
-                made = as_log(add_signal(
-                    ctx, run, signal, signal.metadata.General.title, {"result": RESULT_CBED, "run": run.id}, LABEL_CBED, axes,
-                ))
+                made = as_log(add_signal(ctx, current, signal, signal.metadata.General.title, settings, LABEL_CBED, axes))
                 ctx.save_project(entry)
             except Exception:
-                ctx.session._remove_tree(run)
+                if made is not None:
+                    ctx.session._remove(made)
                 shutil.rmtree(final, ignore_errors=True)
                 raise
             return {"file": entry.summary(ctx.session), "dataset_id": made.id}

@@ -45,6 +45,7 @@ from .ctfs import (
     title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request,
 )
 from .diffraction import CBED_KIND, register as register_diffraction
+from .replace import swap
 from .sections import SectionLine, section
 from .structures import StructureError, read_structure, structure_atoms
 
@@ -265,6 +266,21 @@ def register(ctx: PluginContext) -> None:
             return model_atoms(path) if ds.plugin["item"] == ITEM_MODEL else structure_atoms(path)
         except StructureError as e:
             raise HTTPException(422, str(e))
+
+    @router.post("/items/{dataset_id}/replace")
+    def post_replace(dataset_id: str, by: str) -> dict:
+        """Update in place: ``by``, a copy just made with other parameters,
+        takes ``dataset_id``'s place (``replace.swap``). Returns the file."""
+        old, new = ctx.session.datasets.get(dataset_id), ctx.session.datasets.get(by)
+        if old is None or new is None:
+            raise HTTPException(404, "Not open")
+        try:
+            swap(ctx.session, old, new)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        entry = ctx.session.file_of(old)
+        ctx.save_project(entry)
+        return {"file": entry.summary(ctx.session), "dataset_id": old.id}
 
     def potentials_of(model) -> list:
         return [

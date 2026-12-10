@@ -195,6 +195,54 @@ tab, and the highlighted item decides what is offered, as it does now:
 Tunable steps stay guided: settings, a live preview in the viewer, and the heavy
 part as a cancellable job with its estimated memory and size shown first.
 
+### Parameters on the Info tab (planned 2026-12-10)
+
+The Process tab makes new objects; the **Info** tab shows and edits the one
+selected. User's decisions: abTEM objects only (core datasets unchanged);
+children of an updated object are marked out of date (redone with the
+existing propagate step, nothing starts by itself); Potentials and Models
+show their parameters read-only (a different potential is a new one).
+
+- Core: `host.addInfoSection({id, applies, render})`, drawn in the Inspector
+  after the dataset's own rows, before Axes.
+- Plugin: one *Parameters* section component, locked by default (values as
+  text); *Edit* turns them into the same inputs the creating form uses;
+  *Update* sends them and redoes the object **in place** (same dataset id,
+  new revision, so whatever was made from it is out of date); *Cancel*
+  restores them. A job shows its progress and can be cancelled (the old
+  data is kept until the new is complete).
+- CTF: its form moves from the Process tab to the Info tab (it already
+  edits in place, `PUT /ctfs/{id}`); the Process tab keeps *New CTF*.
+- *Create copy* (user, 2026-12-10): beside Update, a new object of the
+  edited parameters, the original unchanged; on objects without Update
+  (Potential, Model) the only way to change one.
+- Phase A (built 2026-12-10): core `addInfoSection`; plugin `ParamsSection`
+  and `editButtons`; the CTF's form on its Info tab (live preview while
+  edited, not saved; Update saves; Create copy is a new CTF; Cancel or
+  leaving draws it as it was); Potential (`PotentialSection` with
+  `initial`) and Model (`CreateModel` with `initial`): rows, Create copy.
+  An old CTF saved before CTFs were complex becomes complex on its first
+  redraw, a new revision: its PSF goes out of date even after Cancel.
+- Update is **copy then swap** (user, 2026-12-10, replacing per-object
+  redos): the creating form makes a copy by its usual route (a job for
+  runs), then `POST /items/{id}/replace?by={copy}` (`replace.swap`) moves
+  the copy's data, settings, title and backing into the original (same id,
+  new revision); the copy's own children replace the original's of the same
+  kind and label when there is exactly one (a run's pattern), else are added
+  under it (several: e.g. images of other CTFs); swapped ones are restamped,
+  the rest of the original's children are out of date. The copy is removed,
+  and the original's run folder deleted unless a run or a backing file still
+  uses it. The frontend swaps in the job's promise, so an Update finishing
+  after the user moved on still lands.
+- Forms with Update and Create copy (`initial`, `done`, `target` props, an
+  Info section each): HRTEM runs, Wavefunctions, Apply-CTF images (index.js);
+  STEM runs, detector images (one per Update), *Source size and noise*
+  results (stem.js); SAED, CBED runs (diffraction.js). No section: PACBED,
+  CBED patterns, Segments stacks.
+- Still to do: registered redos so that *Propagate* acts on an out-of-date
+  child (until then a child is remade with its own Edit); the middle-column
+  item views that only list a run's settings (Run, CBED) could go.
+
 ## 4. Structure viewer (.cif)
 
 A **Structure** tab in the bottom pane of the middle column, with the usual
@@ -492,9 +540,18 @@ Each phase ends with something usable.
   a CTF of the project (energy, aperture, defocus, Cs, C5, C12; a CTF with a
   sweep or no aperture is refused) at a position (default the cell's centre)
   through the potential (optionally tiled), the pattern at the exit or after
-  every n slices, out to a largest angle; frozen phonons averaged. A *CBED*
-  run item (`patterns.npy`, `settings.json`, `manifest.json` in `runs/<id>`)
-  with the pattern under it (label *CBED*), a stack along t with a range.
+  every n slices, out to a largest angle; frozen phonons averaged. One *CBED*
+  object under the potential (since 2026-12-10, user: a run made nothing
+  else): the pattern itself, a stack along t with a range, holding the run's
+  settings and its folder (`patterns.npy`, `settings.json`, `manifest.json`
+  in `runs/<id>`). Projects from before keep a CBED run item with the
+  pattern under it (not converted; Update on such a run is refused as
+  another kind, Create copy makes the new form).
+  The position is also a *Probe* marker on the potential's view (one cell:
+  the position modulo the cell; a core `point` view rect): *Pick* places it
+  by clicks (or a drag) there, in the middle tile; *Site* puts it on the
+  model's atom column of a kind ("Mo", "2 S", from `/structures/{model}/atoms`)
+  nearest the tiled cell's centre.
 - *PACBED* on a pixelated run's 4D-STEM data (`POST /patterns/{id}/pacbed`):
   the mean over every scan position, computed in the plugin from the lazily
   loaded patterns, an image under it (label *PACBED*) with the same calibration.
@@ -620,7 +677,10 @@ Each phase ends with something usable.
   CTF or its PSF focused, a bar under the viewer (where a stack's slider
   is) has *CTF / PSF / Both* (what it shows; Both is the grid, side by
   side: host `showDatasets`, `useSelection`, `addViewerControl`); it draws
-  the PSF. The **Probe** tab (on the CTF and on its PSF) has *Coherent /
+  the PSF. The PSF has no row of its own in the dataset pane (user,
+  2026-12-10: one line per CTF; core `host.addUnlisted`, the CTF's row is
+  highlighted while its PSF is shown, and the PSF's Info tab shows the CTF's
+  parameters). The **Probe** tab (on the CTF and on its PSF) has *Coherent /
   Effective* (the PSF image's form), the radial profiles of both, FWHM and
   d50 (coherent → effective). The PSF's contrast is redone each time it is
   redrawn (`plugin.recontrast`: the core's contrast version then includes

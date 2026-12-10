@@ -237,12 +237,12 @@ def test_a_cbed_run_makes_a_pattern(setup):
     done = _wait(client, job.json())
     assert done["status"] == "done", done["error"]
     datasets = _by_id(done)
-    shown = datasets[done["result"]["dataset_id"]]
-    run = datasets[shown["parent_id"]]
-    assert run["kind"] == "item" and run["parent_id"] == potential and run["plugin"]["item"] == "cbed" and run["plugin"]["label"] == "CBED"
-    assert run["title"] == "CBED 200 kV, 20 mrad, Δf 30 Å"
-    assert shown["plugin"]["log"] is True
-    assert shown["plugin"]["label"] == "CBED" and shown["kind"] == "image" and shown["title"] == f"CBED 0–{default_angle(200, 0.05):g} mrad, 1 mrad/px"
+    # One object: the pattern, under the potential, holding the run's settings.
+    shown = run = datasets[done["result"]["dataset_id"]]
+    assert shown["parent_id"] == potential and not any(d["parent_id"] == shown["id"] for d in datasets.values())
+    assert shown["plugin"]["log"] is True and shown["plugin"].get("item") is None
+    assert shown["plugin"]["label"] == "CBED" and shown["kind"] == "image"
+    assert shown["title"] == f"CBED 200 kV, 20 mrad, Δf 30 Å · 0–{default_angle(200, 0.05):g} mrad"
     assert client.get(f"/api/plugins/abtem/potentials/{potential}/cbed").json()["job"] is None
 
     request = json.loads(seen.read_text())
@@ -284,8 +284,7 @@ def test_a_cbed_thickness_range_is_a_stack(setup):
     assert shown["kind"] == "stack" and shown["plugin"]["stack"]["start"] == "last" and shown["plugin"]["stack"]["frame"] == "t"
     signal = client.app.state.session.datasets[shown["id"]].signal
     assert signal.data.shape == (3, 7, 5) and signal.data[2, 6, 0] == 2000
-    run = _by_id(done)[shown["parent_id"]]
-    assert run["plugin"]["settings"]["sweep"][0]["values"] == [2.0, 4.0, 6.0] and run["plugin"]["settings"]["gpts"] == [8, 3]
+    assert shown["plugin"]["settings"]["sweep"][0]["values"] == [2.0, 4.0, 6.0] and shown["plugin"]["settings"]["gpts"] == [8, 3]
 
 
 @pytest.mark.parametrize("bad", [
@@ -323,7 +322,7 @@ def test_one_cbed_run_at_a_time_and_a_failed_one_adds_nothing(setup, tmp_path, m
     first = _cbed(client, potential, ctf)
     assert first.status_code == 200
     _wait(client, first.json())
-    assert len(client.get("/api/files").json()[0]["datasets"]) == before + 2
+    assert len(client.get("/api/files").json()[0]["datasets"]) == before + 1
     monkeypatch.setenv(engine.ENV_VAR, str(tmp_path / "none"))
     assert _cbed(client, potential, ctf).status_code == 409
 

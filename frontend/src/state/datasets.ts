@@ -348,8 +348,13 @@ export async function cropDataset(
   }
 }
 
-/** Shown in the dataset pane: not a PCA's factors (its window shows them). */
-export const listed = (d: DatasetSummary) => d.origin !== "pca-factors";
+/** Tests of the datasets plugins keep out of the dataset pane (shown through
+ * another, e.g. a CTF's PSF through the CTF's viewer toggle). */
+export const useUnlisted = create<{ tests: ((d: DatasetSummary) => boolean)[] }>(() => ({ tests: [] }));
+
+/** Shown in the dataset pane: not a PCA's factors (its window shows them), nor what a plugin keeps out. */
+export const listed = (d: DatasetSummary) =>
+  d.origin !== "pca-factors" && !useUnlisted.getState().tests.some((test) => test(d));
 
 export function layoutTree(f: FileSummary, colourOf: Map<string, number>): FileTree {
   const ids = new Set(f.datasets.map((d) => d.id));

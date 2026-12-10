@@ -4,7 +4,7 @@ import {
 import { api, thumbnailUrl, type DatasetSummary, type EelsPartner, type FileSummary } from "../api/client";
 import {
   allDatasets, canDelete, elementOf, isColourMap, layoutPane, layoutTree, listed, paneFiles, paneKey, setMapColour,
-  useDatasets, workspaceOf, type FileTree, type PaneItem, type RowItem,
+  useDatasets, useUnlisted, workspaceOf, type FileTree, type PaneItem, type RowItem,
 } from "../state/datasets";
 import { useLayers } from "../state/layers";
 import { useDisplay } from "../state/display";
@@ -51,6 +51,7 @@ const deleteTitle = (d: DatasetSummary) =>
 
 export function DatasetList() {
   const { files, selection, focusId, clickDataset, toggleSelect, showOnly, closeFile, deleteDataset, enterWorkspace } = useDatasets();
+  useUnlisted((s) => s.tests); // laid out again once a plugin keeps some out
   // The workspace being viewed (a top-level entry); the others are entered first.
   const active = useDatasets((s) => s.active);
   const activeKey = active ? (workspaceOf(files, active)?.key ?? null) : null;
@@ -126,7 +127,12 @@ export function DatasetList() {
   // A linked EELS group in the viewer is highlighted as a whole; of several
   // highlighted, the one Info and Process show is marked "focused".
   const byIdAll = new Map(allDatasets(files).map((d) => [d.id, d]));
-  const highlighted = new Set(selection.flatMap((id) => [id, ...(byIdAll.get(id)?.eels?.linked ?? [])]));
+  // A dataset without a row of its own (a CTF's PSF) is highlighted as the one it is shown through, its parent.
+  const rowOf = (id: string) => {
+    const d = byIdAll.get(id);
+    return d && !listed(d) && d.parent_id ? d.parent_id : id;
+  };
+  const highlighted = new Set(selection.flatMap((id) => [rowOf(id), ...(byIdAll.get(id)?.eels?.linked ?? [])]));
 
   // Rows are div[role=button] (not <button>) so the colour picker can sit inside.
   // Click: the view shows just this one (what the processes then work on).
@@ -599,6 +605,7 @@ function ColourDot({ d }: { d: DatasetSummary }) {
 export function DatasetListHeader() {
   const { files, closeAll } = useDatasets();
   const { listMode, setListMode } = useUi();
+  useUnlisted((s) => s.tests);
   const count = files.reduce((n, f) => n + f.datasets.filter(listed).length, 0);
 
   return (

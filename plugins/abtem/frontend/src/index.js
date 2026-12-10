@@ -53,7 +53,6 @@ const SECTION_DELAY_MS = 120;
 // CTF: drawn soon after a change, saved a little after the last one.
 const CTF_DRAW_MS = 60;
 const CTF_IMAGE_MS = 200;
-const CTF_SAVE_MS = 1500;
 const CTF_DEFAULTS = {
   energy_kv: 300, defocus: 54.3, cs_um: 10, c5_mm: 0, astigmatism: 0, astigmatism_angle: 0,
   semiangle: null, focal_spread: 0, angular_spread: 0, max_angle: 40, profile_angle: 0,
@@ -175,6 +174,8 @@ const STYLE = `
 .model-form .model-zone { display: inline-flex; align-items: center; gap: 4px; }
 .model-form .model-zone button { padding: 1px 6px; font-size: 11px; white-space: nowrap; }
 .model-form .primary { margin-top: 6px; }
+.model-form .edit-buttons { margin-top: 6px; }
+.model-form .edit-buttons .primary { margin-top: 0; border: 1px solid var(--accent); }
 .model-form .model-warning, .engine-form .model-warning { color: var(--danger, #e5484d); }
 .project-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .ctf-view { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -600,12 +601,13 @@ export function activate(appHost) {
 
   /** Settings of a model along a zone axis (*From view* copies the view's),
    * what it would be, and the button that makes it. */
-  function CreateModel({ d }) {
+  /** A model of structure ``d``; ``initial`` (a model's settings) and ``done``: a copy of that model, from its Info tab. */
+  function CreateModel({ d, initial, done }) {
     const hexagonal = isHexagonal(d.plugin.settings.cell);
     const viewZone = React.useSyncExternalStore(subscribeViewZone, () => viewZones.get(d.id) ?? null);
-    const [zoneText, setZoneText] = React.useState("0 0 1");
-    const [repeatText, setRepeatText] = React.useState(null);
-    const [seed, setSeed] = React.useState("0");
+    const [zoneText, setZoneText] = React.useState(initial ? initial.uvw.join(" ") : "0 0 1");
+    const [repeatText, setRepeatText] = React.useState(initial ? initial.repeats.map(String) : null);
+    const [seed, setSeed] = React.useState(String(initial?.seed ?? 0));
     const [info, setInfo] = React.useState(null);
     const [error, setError] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
@@ -715,7 +717,24 @@ export function activate(appHost) {
       !repeatsValid && h("p", { className: "model-warning small" }, `Repeats: 1 to ${MODEL_MAX_REPEAT}`),
       tooMany && h("p", { className: "model-warning small" }, `Limit: ${info.max_atoms.toLocaleString()} atoms`),
       error && h("p", { className: "model-warning small" }, error),
-      h("button", { className: "primary", disabled: !canCreate, onClick: create }, busy ? "Creating…" : "Create model"));
+      done
+        ? editButtons({ copy: create, cancel: done, valid: !!canCreate, busy })
+        : h("button", { className: "primary", disabled: !canCreate, onClick: create }, busy ? "Creating…" : "Create model"));
+  }
+
+  /** A model's settings as Info rows. */
+  const modelRows = (s) => [
+    infoRow("Zone axis", formatZone(s.uvw)),
+    infoRow("Repeat", s.repeats.join(" × ")),
+    s.strain_percent > 0 && infoRow("Strain", `${num(s.strain_percent, 3)}%`),
+    s.seed !== null && s.seed !== undefined && infoRow("Seed", s.seed),
+  ];
+
+  /** A copy of model ``d`` with other settings, made from its structure. */
+  function ModelCopy({ d, done }) {
+    const structure = host.useDataset(d.plugin.settings.structure);
+    if (!structure) return h("p", { className: "model-warning small" }, "Its structure isn't open");
+    return h(CreateModel, { d: structure, initial: d.plugin.settings, done });
   }
 
   /** Whether abTEM is installed, and installing it (a job that can be
@@ -790,16 +809,17 @@ export function activate(appHost) {
 
   /** A model's potential: its settings, the grid they give, and computing the
    * projected potential as an image under the model. */
-  function PotentialSection({ d }) {
+  /** A potential of model ``d``; ``initial`` (a potential's settings) and ``done``: a copy of that potential, from its Info tab. */
+  function PotentialSection({ d, initial, done }) {
     const [engine, setEngine] = React.useState(null);
     const [saved, setSaved] = React.useState(null);
-    const [sampling, setSampling] = React.useState(String(POTENTIAL.sampling));
-    const [slice, setSlice] = React.useState(String(POTENTIAL.slice));
-    const [parametrization, setParametrization] = React.useState("lobato");
-    const [projection, setProjection] = React.useState("infinite");
-    const [phonons, setPhonons] = React.useState("0");
-    const [sigma, setSigma] = React.useState(String(POTENTIAL.sigma));
-    const [seed, setSeed] = React.useState("0");
+    const [sampling, setSampling] = React.useState(String(initial?.sampling ?? POTENTIAL.sampling));
+    const [slice, setSlice] = React.useState(String(initial?.slice_thickness ?? POTENTIAL.slice));
+    const [parametrization, setParametrization] = React.useState(initial?.parametrization ?? "lobato");
+    const [projection, setProjection] = React.useState(initial?.projection ?? "infinite");
+    const [phonons, setPhonons] = React.useState(String(initial?.phonon_configs ?? 0));
+    const [sigma, setSigma] = React.useState(String(initial?.phonon_sigma ?? POTENTIAL.sigma));
+    const [seed, setSeed] = React.useState(String(initial?.phonon_seed ?? 0));
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
     const mounted = React.useRef(true);
@@ -821,7 +841,7 @@ export function activate(appHost) {
           if (stale) return;
           setSaved(p);
           const last = p.results.at(-1)?.settings;
-          if (last) {
+          if (last && !initial) {
             setSampling(String(last.sampling));
             setSlice(String(last.slice_thickness));
             setParametrization(last.parametrization);
@@ -910,11 +930,34 @@ export function activate(appHost) {
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", {
-          className: "primary",
-          disabled: !valid || !phononsOk || tooLarge || tooMuchMemory || !engine?.installed,
-          onClick: compute,
-        }, "Build potential"));
+        : done
+          ? editButtons({ copy: compute, cancel: done, valid: valid && phononsOk && !tooLarge && !tooMuchMemory && !!engine?.installed })
+          : h("button", {
+            className: "primary",
+            disabled: !valid || !phononsOk || tooLarge || tooMuchMemory || !engine?.installed,
+            onClick: compute,
+          }, "Build potential"));
+  }
+
+  /** A potential's settings as Info rows. */
+  const potentialRows = (s) => {
+    const p = s.potential;
+    return [
+      infoRow("Sampling", `${num(p.sampling)} Å`),
+      infoRow("Slice", `${num(p.slice_thickness)} Å`),
+      infoRow("Parametrisation", p.parametrization === "kirkland" ? "Kirkland" : "Lobato"),
+      infoRow("Projection", p.projection === "finite" ? "Finite" : "Infinite"),
+      infoRow("Frozen phonons", (p.phonon_configs ?? 0) >= 2 ? `${p.phonon_configs}, σ ${num(p.phonon_sigma)} Å, seed ${p.phonon_seed}` : "Off"),
+      s.gpts && infoRow("Grid", s.gpts.join(" × ")),
+      s.slices && infoRow("Slices", s.slices),
+    ];
+  };
+
+  /** A copy of potential ``d`` with other settings, built from its model. */
+  function PotentialCopy({ d, done }) {
+    const model = host.useDataset(d.plugin.settings.model);
+    if (!model) return h("p", { className: "model-warning small" }, "Its model isn't open");
+    return h(PotentialSection, { d: model, initial: d.plugin.settings.potential, done });
   }
 
   /** The project's CTFs, for choosing one (refetched when ``version`` changes). */
@@ -964,12 +1007,14 @@ export function activate(appHost) {
 
   /** An HRTEM run of a Potential: a plane wave through it, and the image a
    * CTF of the project forms of its exit wave. */
-  function HrtemSection({ d }) {
+  /** An HRTEM run of Potential ``d``; ``initial`` (a run's settings), ``done`` and ``target``: that run, edited from its Info tab
+   * (Update replaces it, Create copy adds a run). The CTF and its focal spread aren't in a run's settings: it starts without a CTF. */
+  function HrtemSection({ d, initial, done, target }) {
     const [engine, setEngine] = React.useState(null);
     const ctfs = useProjectCtfs(d.file_id, d.id);
-    const [ctfId, setCtfId] = React.useState(undefined);
+    const [ctfId, setCtfId] = React.useState(initial ? null : undefined);
     const [coherence, setCoherence] = React.useState("envelope");
-    const [energy, setEnergy] = React.useState(String(HRTEM.energy));
+    const [energy, setEnergy] = React.useState(String(initial?.energy_kv ?? HRTEM.energy));
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
     const mounted = React.useRef(true);
@@ -979,18 +1024,28 @@ export function activate(appHost) {
       if (ctfId === undefined && ctfs) setCtfId(ctfs[0]?.id ?? null);
     }, [ctfs, ctfId]);
 
-    const finish = React.useCallback((done) => {
+    // ``replace``: the run an Update swaps the new one into (``made`` runs before the mounted guard, so it lands after the user moved on).
+    const finish = React.useCallback(async (j, replace) => {
+      const result = j.status === "done" && j.result?.file ? j.result : null;
+      if (result && replace) {
+        try {
+          await made(result.file, copyRunId(result), replace);
+          if (mounted.current) done?.();
+        } catch (e) {
+          if (mounted.current) setError(e.message);
+        }
+      }
       if (!mounted.current) return;
-      setJob(done);
-      if (done.status === "failed") setError(done.error);
-      if (done.status === "done" && done.result?.file) host.showFile(done.result.file, done.result.dataset_id);
+      setJob(j);
+      if (j.status === "failed") setError(j.error);
+      if (result && !replace) host.showFile(result.file, result.dataset_id);
     }, []);
 
     React.useEffect(() => {
       mounted.current = true;
       let stale = false;
       host.request(`${API}/engine`).then((e) => { if (!stale) setEngine(e); }).catch((e) => { if (!stale) setError(e.message); });
-      host.request(`${API}/potentials/${d.id}/hrtem`)
+      if (!done) host.request(`${API}/potentials/${d.id}/hrtem`)
         .then((r) => {
           if (!stale && r.job) host.followJob(r.job, (j) => { if (mounted.current) setJob(j); }).then(finish).catch((e) => setError(e.message));
         })
@@ -1009,19 +1064,19 @@ export function activate(appHost) {
     const apertureOk = !chosen || chosen.settings.semiangle === null || (limit !== null && chosen.settings.semiangle <= limit);
     // Thickness as a range: the exit wave kept every ``every`` slices (null: the exit wave only).
     const { slices, gpts: [nx, ny] } = d.plugin.settings;
-    const [every, setEvery] = React.useState(null);
+    const [every, setEvery] = React.useState(initial?.thickness_step ? String(initial.thickness_step) : null);
     const everyN = Number(every);
     const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
     const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
     // Complex values: two floats per pixel of every plane (and configuration).
     const tooMuchMemory = planes !== null && 8 * nx * ny * planes * (Number(potential.phonon_configs) || 1) > POTENTIAL.maxBytes;
     const valid = energyOk && apertureOk && ctfId !== undefined && everyOk && !tooMuchMemory;
-    const run = async () => {
+    const run = async (replace) => {
       setError(null);
       try {
-        finish(await host.runJob(`${API}/potentials/${d.id}/hrtem`, {
+        await finish(await host.runJob(`${API}/potentials/${d.id}/hrtem`, {
           energy_kv: kv, ctf: ctfId ?? null, coherence, thickness_step: every === null ? null : everyN,
-        }, (j) => { if (mounted.current) setJob(j); }));
+        }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
         if (mounted.current) setError(e.message);
       }
@@ -1061,29 +1116,49 @@ export function activate(appHost) {
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: run }, "Run HRTEM"));
+        : done
+          ? editButtons({ update: () => run(target.id), copy: () => run(null), cancel: done, valid: valid && !!engine?.installed })
+          : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: () => run() }, "Run HRTEM"));
+  }
+
+  /** What an HRTEM run's Info tab shows and sets. */
+  const hrtemRows = (s) => [
+    infoRow("Energy", `${s.energy_kv} kV`),
+    infoRow("Thickness", s.thickness_step ? `every ${s.thickness_step} slices` : "Exit wave"),
+    infoRow("Potential", potentialLabel(s.potential)),
+  ];
+
+  /** HRTEM run ``d``, edited from its Info tab: its potential's form with the run's settings. */
+  function HrtemEdit({ d, done }) {
+    const potential = host.useDataset(d.parent_id);
+    if (!potential) return h("p", { className: "model-warning small" }, "Its potential isn't open");
+    return h(HrtemSection, { d: potential, initial: d.plugin.settings, done, target: d });
   }
 
   /** A CTF applied to a finished HRTEM run's exit wave: a new image under the run. */
-  function ApplyCtf({ d }) {
+  /** A CTF applied to HRTEM run ``d``; ``initial`` (an image's settings), ``done`` and ``target``: that image, edited from its Info tab
+   * (Update replaces it, Create copy adds an image). */
+  function ApplyCtf({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const ctfs = useProjectCtfs(d.file_id, d.id);
     const usable = (ctfs ?? []).filter((c) => Math.abs(c.settings.energy_kv - s.energy_kv) < 1e-6);
     const [ctfId, setCtfId] = React.useState(undefined);
-    const [coherence, setCoherence] = React.useState("envelope");
+    const [coherence, setCoherence] = React.useState(initial?.coherence ?? "envelope");
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
     React.useEffect(() => {
-      if (ctfId === undefined && ctfs) setCtfId(usable[0]?.id ?? null);
+      if (ctfId === undefined && ctfs) setCtfId((usable.find((c) => c.id === initial?.ctf) ?? usable[0])?.id ?? null);
     }, [ctfs]); // eslint-disable-line react-hooks/exhaustive-deps
-    const apply = async () => {
+    const apply = async (replace) => {
       setBusy(true);
       setError(null);
       try {
         const { file, dataset_id } = await host.request(`${API}/runs/${d.id}/images`, {
           method: "POST", body: JSON.stringify({ ctf: ctfId, coherence }),
         });
-        host.showFile(file, dataset_id);
+        if (done) await made(file, dataset_id, replace);
+        else host.showFile(file, dataset_id);
+        if (replace) done?.();
       } catch (e) {
         setError(e.message);
       } finally {
@@ -1094,42 +1169,76 @@ export function activate(appHost) {
       h("dl", { className: "props" },
         CtfChoice({ ctfs, ctfId, setCtfId, coherence, setCoherence, energy: s.energy_kv, disabled: busy, allowNone: false })),
       ctfs && !usable.length && h("p", { className: "model-warning small" }, `No CTF at ${s.energy_kv} kV in the project`),
+      initial && ctfs && !usable.some((c) => c.id === initial.ctf) && ctfId !== initial.ctf
+        && h("p", { className: "model-warning small" }, "Its CTF was deleted: choose one"),
       error && h("p", { className: "model-warning small" }, error),
-      h("button", { className: "primary", disabled: busy || !ctfId, onClick: apply }, busy ? "Applying…" : "Apply CTF"));
+      done
+        ? editButtons({ update: () => apply(target.id), copy: () => apply(null), cancel: done, valid: !!ctfId, busy })
+        : h("button", { className: "primary", disabled: busy || !ctfId, onClick: () => apply() }, busy ? "Applying…" : "Apply CTF"));
+  }
+
+  /** An HRTEM image's settings as Info rows (``ctf``: its CTF, if still open). */
+  const imageRows = (s, ctf) => [
+    infoRow("CTF", ctf?.title ?? "Removed"),
+    s.ctf_settings.focal_spread > 0 && infoRow("Focal spread", s.coherence === "focal-series" ? "Focal series (7)" : "Envelope"),
+  ];
+
+  /** HRTEM image ``d``, edited from its Info tab: its run's form with the image's settings. */
+  function ImageEdit({ d, done }) {
+    const run = host.useDataset(d.parent_id);
+    if (!run) return h("p", { className: "model-warning small" }, "Its HRTEM run isn't open");
+    return h(ApplyCtf, { d: run, initial: d.plugin.settings, done, target: d });
+  }
+
+  function ImageParams({ d }) {
+    const ctf = host.useDataset(d.plugin.settings.ctf);
+    return h(ParamsSection, { locked: imageRows(d.plugin.settings, ctf), form: (done) => h(ImageEdit, { d, done }) });
   }
 
   /** A plane wave or probe sent through a Potential, kept at every depth. */
-  function WaveSection({ d }) {
+  /** A wavefunction of Potential ``d``; ``initial`` (a wavefunction's settings), ``done`` and ``target``: that wavefunction, edited
+   * from its Info tab (Update replaces it, Create copy adds one). A probe's stored position is where it was placed, the centre included. */
+  function WaveSection({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const [cellX, cellY] = s.gpts.map((n, i) => n * s.sampling_xy[i]);
     const probeTile = [Math.ceil(WAVE.probeExtent / cellX), Math.ceil(WAVE.probeExtent / cellY)];
     const [engine, setEngine] = React.useState(null);
-    const [beam, setBeam] = React.useState("plane");
-    const [energy, setEnergy] = React.useState(String(HRTEM.energy));
-    const [semiangle, setSemiangle] = React.useState(String(WAVE.semiangle));
-    const [defocus, setDefocus] = React.useState("0");
-    const [cs, setCs] = React.useState("0");
-    const [tileX, setTileX] = React.useState("1");
-    const [tileY, setTileY] = React.useState("1");
-    const [posX, setPosX] = React.useState("");
-    const [posY, setPosY] = React.useState("");
+    const [beam, setBeam] = React.useState(initial?.beam ?? "plane");
+    const [energy, setEnergy] = React.useState(String(initial?.energy_kv ?? HRTEM.energy));
+    const [semiangle, setSemiangle] = React.useState(String(initial?.semiangle ?? WAVE.semiangle));
+    const [defocus, setDefocus] = React.useState(String(initial?.defocus ?? 0));
+    const [cs, setCs] = React.useState(String(initial?.cs_um ?? 0));
+    const [tileX, setTileX] = React.useState(String(initial?.tile[0] ?? 1));
+    const [tileY, setTileY] = React.useState(String(initial?.tile[1] ?? 1));
+    const [posX, setPosX] = React.useState(initial?.beam === "probe" && initial.position ? String(initial.position[0]) : "");
+    const [posY, setPosY] = React.useState(initial?.beam === "probe" && initial.position ? String(initial.position[1]) : "");
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
     const mounted = React.useRef(true);
     const active = job?.status === "queued" || job?.status === "running";
 
-    const finish = React.useCallback((done) => {
+    // ``replace``: the wavefunction an Update swaps the new one into (``made`` runs before the mounted guard, so it lands after the user moved on).
+    const finish = React.useCallback(async (j, replace) => {
+      const result = j.status === "done" && j.result?.file ? j.result : null;
+      if (result && replace) {
+        try {
+          await made(result.file, copyRunId(result), replace);
+          if (mounted.current) done?.();
+        } catch (e) {
+          if (mounted.current) setError(e.message);
+        }
+      }
       if (!mounted.current) return;
-      setJob(done);
-      if (done.status === "failed") setError(done.error);
-      if (done.status === "done" && done.result?.file) host.showFile(done.result.file, done.result.dataset_id);
+      setJob(j);
+      if (j.status === "failed") setError(j.error);
+      if (result && !replace) host.showFile(result.file, result.dataset_id);
     }, []);
 
     React.useEffect(() => {
       mounted.current = true;
       let stale = false;
       host.request(`${API}/engine`).then((e) => { if (!stale) setEngine(e); }).catch((e) => { if (!stale) setError(e.message); });
-      host.request(`${API}/potentials/${d.id}/wavefunction`)
+      if (!done) host.request(`${API}/potentials/${d.id}/wavefunction`)
         .then((r) => {
           if (!stale && r.job) host.followJob(r.job, (j) => { if (mounted.current) setJob(j); }).then(finish).catch((e) => setError(e.message));
         })
@@ -1174,10 +1283,10 @@ export function activate(appHost) {
     const tooMuchMemory = tileOk && nx * ny * planes * 8 * phononConfigs > POTENTIAL.maxBytes;
     const small = probe && tileOk && Math.min(extentX, extentY) < WAVE.probeExtent;
     const valid = energyOk && alphaOk && lensOk && tileOk && positionOk && !tooLarge && !tooMuchMemory;
-    const run = async () => {
+    const run = async (replace) => {
       setError(null);
       try {
-        finish(await host.runJob(`${API}/potentials/${d.id}/wavefunction`, {
+        await finish(await host.runJob(`${API}/potentials/${d.id}/wavefunction`, {
           beam,
           energy_kv: kv,
           semiangle: probe ? alpha : WAVE.semiangle,
@@ -1185,7 +1294,7 @@ export function activate(appHost) {
           cs_um: probe ? csUm : 0,
           tile: [tx, ty],
           position: probe && placed ? [px, py] : null,
-        }, (j) => { if (mounted.current) setJob(j); }));
+        }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
         if (mounted.current) setError(e.message);
       }
@@ -1238,7 +1347,30 @@ export function activate(appHost) {
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: run }, "Propagate"));
+        : done
+          ? editButtons({ update: () => run(target.id), copy: () => run(null), cancel: done, valid: valid && !!engine?.installed })
+          : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: () => run() }, "Propagate"));
+  }
+
+  /** A wavefunction's settings as Info rows. */
+  const waveRows = (s) => {
+    const probe = s.beam === "probe";
+    return [
+      infoRow("Beam", probe ? "Probe" : "Plane wave"),
+      infoRow("Energy", `${s.energy_kv} kV`),
+      probe && infoRow("Convergence", `${s.semiangle} mrad`),
+      probe && infoRow("Defocus", `${s.defocus} Å`),
+      probe && infoRow("Cs", `${s.cs_um} µm`),
+      probe && s.position && infoRow("Position", s.position.map((x) => `${num(x, 3)} Å`).join(", ")),
+      infoRow("Tiling", s.tile.join(" × ")),
+    ];
+  };
+
+  /** Wavefunction ``d``, edited from its Info tab: its potential's form with the wavefunction's settings. */
+  function WaveEdit({ d, done }) {
+    const potential = host.useDataset(d.parent_id);
+    if (!potential) return h("p", { className: "model-warning small" }, "Its potential isn't open");
+    return h(WaveSection, { d: potential, initial: d.plugin.settings, done, target: d });
   }
 
   /** A stack cut through its depth along a profile line on its image. While
@@ -1474,7 +1606,7 @@ export function activate(appHost) {
   }
 
   /** Makes a CTF in the project and shows it. */
-  function NewCtf({ fileId, settings }) {
+  function NewCtf({ fileId }) {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
     const run = async () => {
@@ -1483,9 +1615,9 @@ export function activate(appHost) {
       try {
         const { file, dataset_id } = await host.request(`${API}/projects/${fileId}/ctfs`, {
           method: "POST",
-          body: JSON.stringify(settings ?? CTF_DEFAULTS),
+          body: JSON.stringify(CTF_DEFAULTS),
         });
-        host.showFile(file, dataset_id);
+        host.showFile(file, dataset_id, "info"); // a CTF is edited on its Info tab
       } catch (e) {
         setError(e.message);
       } finally {
@@ -1493,9 +1625,50 @@ export function activate(appHost) {
       }
     };
     return h("div", null,
-      h("button", { className: settings ? "secondary" : "primary", onClick: run, disabled: busy }, settings ? "Copy as new CTF" : "New CTF"),
+      h("button", { className: "primary", onClick: run, disabled: busy }, "New CTF"),
       error && h("p", { className: "error small" }, error));
   }
+
+  /** An object's parameters on the Info tab: ``locked`` (rows) until Edit,
+   * then ``form(done)``, which has its own buttons; ``done`` locks them again. */
+  function ParamsSection({ locked, form }) {
+    const [editing, setEditing] = React.useState(false);
+    return h("section", null,
+      h("div", { className: "section-header" },
+        h("h3", null, "Parameters"),
+        form && !editing && h("button", { className: "link-button", onClick: () => setEditing(true) }, "Edit")),
+      editing ? form(() => setEditing(false)) : h("dl", { className: "props" }, locked));
+  }
+
+  /** The buttons under an edited object's form (each given: shown). */
+  const editButtons = ({ update, copy, cancel, valid = true, busy = false }) => h("span", { className: "model-zone edit-buttons" },
+    update && h("button", { className: "primary", disabled: !valid || busy, onClick: update }, "Update"),
+    copy && h("button", { className: update ? "secondary" : "primary", disabled: !valid || busy, onClick: copy }, "Create copy"),
+    h("button", { className: "secondary", disabled: busy, onClick: cancel }, "Cancel"));
+
+  /** A form's result ``dataset_id`` (with its ``file``): shown, or, with
+   * ``replace`` (Update), swapped into that object's place and it shown. Call
+   * it whether or not the form is still open, so that an Update finishing
+   * after the user moved on still lands. */
+  async function made(file, datasetId, replace) {
+    if (!replace) return host.showFile(file, datasetId, "info");
+    let swapped;
+    try {
+      swapped = await host.request(`${API}/items/${replace}/replace?by=${datasetId}`, { method: "POST" });
+    } catch (e) {
+      host.showFile(file, datasetId, "info"); // the copy stays: shown, not left unseen
+      throw new Error(`Made as a copy: ${e.message}`);
+    }
+    host.showFile(swapped.file, replace, "info");
+  }
+
+  /** The run a job's last-made dataset is under (a run's job result names one of its outputs): what an Update swaps in. */
+  const copyRunId = (result) => result.file.datasets.find((x) => x.id === result.dataset_id)?.parent_id ?? result.dataset_id;
+
+  const infoRow = (label, value) => [
+    h("dt", { key: `${label}-t` }, label),
+    h("dd", { key: `${label}-d` }, value),
+  ];
 
   // (A CTF with a sweep is a stack.)
   const isCtf = (d) => d.plugin?.id === "abtem" && d.plugin.label === "CTF" && (d.kind === "image" || d.kind === "stack");
@@ -1513,10 +1686,11 @@ export function activate(appHost) {
     return draft ?? savedCtf(d);
   }
 
-  /** A CTF's settings: its profile follows at once, its image a moment later,
-   * and they are saved with the project after the last change. */
-  function CtfForm({ d }) {
-    const saved = savedCtf(d);
+  /** A CTF's settings, edited on the Info tab: its profile follows at once, its
+   * image a moment later (not saved). Update saves them; Create copy makes a new
+   * CTF of them; Cancel, or leaving, draws this one as it was. ``done``: locked again. */
+  function CtfForm({ d, done }) {
+    const [saved] = React.useState(() => savedCtf(d));
     const [fields, setFields] = React.useState(() => Object.fromEntries(
       Object.entries(saved).filter(([k]) => k !== "sweep").map(([k, v]) => [k, v === null ? "" : String(v)]),
     ));
@@ -1525,8 +1699,20 @@ export function activate(appHost) {
       Object.entries(saved.sweep).map(([k, r]) => [k, { from: String(r.start), to: String(r.stop), step: String(r.step) }]),
     ));
     const [error, setError] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
     const drawTimer = React.useRef(null);
-    const saveTimer = React.useRef(null);
+    const finished = React.useRef(false);
+    // One request at a time, in order: a slow preview can't land after Cancel or Update and leave the draft in place.
+    const queue = React.useRef(Promise.resolve());
+    const putCtf = (settings, save) => {
+      const next = queue.current.catch(() => {}).then(() => host.request(`${API}/ctfs/${d.id}?save=${save}`, { method: "PUT", body: JSON.stringify(settings) }))
+        .then(({ file }) => {
+          host.updateFile(file);
+          return file;
+        });
+      queue.current = next;
+      return next;
+    };
 
     const parsed = {};
     let valid = true;
@@ -1560,27 +1746,42 @@ export function activate(appHost) {
     React.useEffect(() => {
       if (!inRange) return undefined;
       setCtfDraft(d.id, parsed);
-      const put = (save) => host.request(`${API}/ctfs/${d.id}?save=${save}`, { method: "PUT", body: JSON.stringify(parsed) })
-        .then(({ file }) => {
-          host.updateFile(file);
-          setError(null);
-        })
-        .catch((e) => setError(e.message));
       clearTimeout(drawTimer.current);
-      clearTimeout(saveTimer.current);
-      drawTimer.current = setTimeout(() => put(false), CTF_IMAGE_MS);
-      saveTimer.current = setTimeout(() => put(true), CTF_SAVE_MS);
+      drawTimer.current = setTimeout(() => putCtf(parsed, false).then(() => setError(null)).catch((e) => setError(e.message)), CTF_IMAGE_MS);
       return undefined;
     }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
-    // Leaving the form: the saved settings are shown again (the last change is still saved).
+    // Leaving the form: the saved settings are shown again, and drawn again unless Update or Create copy ended it.
     React.useEffect(() => () => {
+      clearTimeout(drawTimer.current);
       ctfDrafts.delete(d.id);
       ctfDraftListeners.forEach((listener) => listener());
-    }, [d.id]);
+      if (!finished.current) putCtf(saved, false).catch(() => {});
+    }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    const end = async (work) => {
+      clearTimeout(drawTimer.current);
+      setBusy(true);
+      setError(null);
+      // Finished from the start: leaving while it runs must not queue a restore after it.
+      finished.current = true;
+      try {
+        await work();
+        done();
+      } catch (e) {
+        finished.current = false;
+        setError(e.message);
+        setBusy(false);
+      }
+    };
+    const update = () => end(() => putCtf(parsed, true));
+    const cancel = () => end(() => putCtf(saved, false));
+    const copy = () => end(async () => {
+      const { dataset_id } = await host.request(`${API}/projects/${d.file_id}/ctfs`, { method: "POST", body: JSON.stringify(parsed) });
+      host.showFile(await putCtf(saved, false), dataset_id, "info");
+    });
 
     const set = (k) => (e) => setFields((f) => ({ ...f, [k]: e.target.value }));
     const number = (k, label, extra = {}) => h("input", {
-      className: "cell-input", type: "number", value: fields[k], "aria-label": label, onChange: set(k), ...extra,
+      className: "cell-input", type: "number", value: fields[k], "aria-label": label, onChange: set(k), disabled: busy, ...extra,
     });
     const row = (label, value, title) => [
       h("dt", { key: `${label}-t`, title }, label),
@@ -1604,11 +1805,11 @@ export function activate(appHost) {
       return h("span", { className: "model-zone", style: r ? { flexWrap: "wrap" } : undefined },
         r ? [["from", "from"], ["to", "to"], ["step", "step"]].map(([field, word]) => h("input", {
           key: field, className: "cell-input", type: "number", value: r[field], "aria-label": `${name} ${word}`,
-          title: word, style: { width: 52 }, onChange: setRange(field),
+          title: word, style: { width: 52 }, onChange: setRange(field), disabled: busy,
         })) : plain,
         r && h("span", { className: "muted small" }, count ?? "—"),
         h("button", {
-          className: "secondary", "aria-pressed": !!r, title: `Sweep ${name}`, onClick: toggle,
+          className: "secondary", "aria-pressed": !!r, title: `Sweep ${name}`, onClick: toggle, disabled: busy,
         }, "Range"));
     };
     const kv = parsed.energy_kv;
@@ -1671,8 +1872,29 @@ export function activate(appHost) {
       !inRange && h("p", { className: "model-warning small" }, "Check the values"),
       inRange && sweeping && h("p", { className: "small" }, `${combinations} combinations`),
       error && h("p", { className: "model-warning small" }, error),
-      h(NewCtf, { fileId: d.file_id, settings: inRange ? parsed : null }));
+      editButtons({ update, copy, cancel, valid: inRange, busy }));
   }
+
+  /** A CTF's settings as Info rows. */
+  const ctfRows = (s) => {
+    const value = (k, digits = 4) => {
+      const r = s.sweep?.[k];
+      return r ? `${num(r.start, digits)} to ${num(r.stop, digits)}, step ${num(r.step, digits)}` : num(s[k], digits);
+    };
+    return [
+      infoRow("Energy", `${num(s.energy_kv)} kV`),
+      infoRow("Defocus", `${value("defocus", 1)} Å`),
+      infoRow("Cs", `${value("cs_um")} µm`),
+      infoRow("C5", `${value("c5_mm")} mm`),
+      infoRow("Astigmatism", `${value("astigmatism")} Å, ${value("astigmatism_angle")}°`),
+      infoRow("Aperture", s.semiangle === null && !s.sweep?.semiangle ? "None" : `${value("semiangle")} mrad`),
+      infoRow("Focal spread", `${value("focal_spread")} Å`),
+      infoRow("Cc, ΔE", `${num(s.cc_mm)} mm, ${num(s.energy_spread)} eV`),
+      infoRow("Angular spread", `${value("angular_spread")} mrad`),
+      infoRow("Source size", `${num(s.source_size)} Å`),
+      infoRow("Range", `${num(s.max_angle)} mrad`),
+    ];
+  };
 
   /** A CTF's radial profiles (the CTF, its envelopes and aperture) and landmarks:
    * the bottom tab under its 2D image. */
@@ -2021,10 +2243,53 @@ export function activate(appHost) {
     render: (d) => h(NewCtf, { fileId: d.file_id }),
   });
 
-  host.addProcess({
-    id: "ctf", title: "CTF", tip: "The objective lens: aberrations, aperture and partial coherence", section: "Simulation",
-    applies: isCtf,
-    render: (d) => h(CtfForm, { key: d.id, d }),
+  /** A CTF's parameters, also shown while its PSF is the image in view. */
+  function CtfParams({ d }) {
+    const parent = host.useDataset(isPsf(d) ? d.parent_id : undefined);
+    const ctf = isPsf(d) ? parent : d;
+    if (!ctf) return null;
+    return h(ParamsSection, { locked: ctfRows(savedCtf(ctf)), form: (done) => h(CtfForm, { d: ctf, done }) });
+  }
+
+  host.addInfoSection({
+    id: "ctf",
+    applies: (d) => isCtf(d) || isPsf(d),
+    // One section for the CTF and its PSF: an edit stays open when the toggle shows the PSF.
+    key: (d) => (isPsf(d) ? d.parent_id : d.id),
+    render: (d) => h(CtfParams, { d }),
+  });
+
+  // One line per CTF: its PSF is shown through the CTF / PSF / Both toggle, not as a row of its own.
+  host.addUnlisted(isPsf);
+
+  host.addInfoSection({
+    id: "potential",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
+    render: (d) => h(ParamsSection, { locked: potentialRows(d.plugin.settings), form: (done) => h(PotentialCopy, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "model",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "model",
+    render: (d) => h(ParamsSection, { locked: modelRows(d.plugin.settings), form: (done) => h(ModelCopy, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "hrtem",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "run" && d.plugin.settings?.result === "hrtem",
+    render: (d) => h(ParamsSection, { locked: hrtemRows(d.plugin.settings), form: (done) => h(HrtemEdit, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "wavefunction",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "wavefunction",
+    render: (d) => h(ParamsSection, { locked: waveRows(d.plugin.settings), form: (done) => h(WaveEdit, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "hrtem-image",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "hrtem-image",
+    render: (d) => h(ImageParams, { d }),
   });
 
   host.addBottomTab({
@@ -2083,8 +2348,9 @@ export function activate(appHost) {
     render: (d) => h(WaveSection, { key: d.id, d }),
   });
 
-  activateStem(host, { useProjectCtfs, ctfLabel });
-  activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel });
+  const edit = { ParamsSection, editButtons, infoRow, made };
+  activateStem(host, { useProjectCtfs, ctfLabel, ...edit });
+  activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel, ...edit });
   // Each Potential is an object of its own, as runs are (not a "Potential 2" group).
   host.addObjectLabel?.("Potential");
   // A STEM run's detector images too, each with what is processed from it under it.

@@ -18,8 +18,44 @@ const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
 /** The largest angle (mrad) a sampling holds, rounded down (the backend's ``default_angle``). */
 const limitOf = (kv, sampling) => Math.floor((wavelength(kv) / (2 * sampling)) * ANTIALIAS * 1000 * 100) / 100;
 const num = (x, digits = 4) => String(+Number(x).toFixed(digits));
+const probeKey = (d) => `abtem-cbed-probe:${d.id}`;
+const mod = (x, m) => ((x % m) + m) % m;
 
-export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel }) {
+/** A model's atom columns along the beam (z), by what they hold: label
+ * ("Mo", "2 S") → the columns' fractional x, y in the cell. */
+export function columnsOf(atoms) {
+  const columns = new Map();
+  atoms.frac.forEach((f, i) => {
+    const [fx, fy] = [mod(f[0], 1), mod(f[1], 1)].map((v) => Math.round(v * 1000) / 1000 % 1);
+    const key = `${fx},${fy}`;
+    const c = columns.get(key) ?? { at: [fx, fy], symbols: {} };
+    c.symbols[atoms.symbol[i]] = (c.symbols[atoms.symbol[i]] ?? 0) + 1;
+    columns.set(key, c);
+  });
+  const sites = {};
+  for (const c of columns.values()) {
+    const label = Object.keys(c.symbols).sort().map((e) => (c.symbols[e] > 1 ? `${c.symbols[e]} ${e}` : e)).join(" + ");
+    (sites[label] ??= []).push(c.at);
+  }
+  return sites;
+}
+
+/** Of columns ``at`` (fractions of a ``cell`` [x, y] Å), repeated ``tile``
+ * times, the position (Å) nearest the tiled cell's centre. */
+export function nearestCentre(at, cell, tile) {
+  const centre = cell.map((c, i) => (c * tile[i]) / 2);
+  let best = null;
+  for (const [fx, fy] of at)
+    for (let i = 0; i < tile[0]; i++)
+      for (let j = 0; j < tile[1]; j++) {
+        const p = [(fx + i) * cell[0], (fy + j) * cell[1]];
+        const r = Math.hypot(p[0] - centre[0], p[1] - centre[1]);
+        if (!best || r < best.r - 1e-9) best = { p, r };
+      }
+  return best.p;
+}
+
+export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel, ParamsSection, editButtons, infoRow, made }) {
   const { React } = host;
   const h = React.createElement;
 
@@ -32,14 +68,18 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
   function useRequest(make) {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
-    const go = async () => {
+    // ``replace``: editing only (the Edit form): the id of the object an Update swaps the result into, or null (Create copy).
+    const go = async (replace) => {
       setBusy(true);
       setError(null);
       try {
         const { file, dataset_id } = await make();
-        host.showFile(file, dataset_id);
+        if (replace === undefined) host.showFile(file, dataset_id);
+        else await made(file, dataset_id, replace);
+        return true;
       } catch (e) {
         setError(e.message);
+        return false;
       } finally {
         setBusy(false);
       }
@@ -48,11 +88,11 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
   }
 
   /** The patterns of an HRTEM run's exit wave: a new SAED image (a stack through its thickness range) under the run. */
-  function SaedSection({ d }) {
+  function SaedSection({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const limit = limitOf(s.energy_kv, s.potential.sampling);
-    const [angle, setAngle] = React.useState(String(limit));
-    const [block, setBlock] = React.useState(false);
+    const [angle, setAngle] = React.useState(String(initial ? initial.max_angle : limit));
+    const [block, setBlock] = React.useState(initial?.block_direct ?? false);
     const max = Number(angle);
     const valid = angle.trim() !== "" && max > 0 && max <= limit;
     const { busy, error, go } = useRequest(() => host.request(`${API}/runs/${d.id}/diffraction`, {
@@ -69,20 +109,34 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
         }), "Mask the undeflected beam")),
       !valid && h("p", { className: "model-warning small" }, `Largest angle: up to ${limit} mrad`),
       error && h("p", { className: "model-warning small" }, error),
-      h("button", { className: "primary", disabled: busy || !valid, onClick: go }, busy ? "Computing…" : "Diffract"));
+      done
+        ? editButtons({ update: () => go(target.id).then((ok) => ok && done()), copy: () => go(null), cancel: done, valid, busy })
+        : h("button", { className: "primary", disabled: busy || !valid, onClick: () => go() }, busy ? "Computing…" : "Diffract"));
   }
 
+  /** The SAED of an edited image: the form on its HRTEM run, with its settings. */
+  function SaedEdit({ d, done }) {
+    const run = host.useDataset(d.parent_id);
+    if (!run) return h("p", { className: "model-warning small" }, "Its run isn't open");
+    return h(SaedSection, { d: run, initial: d.plugin.settings, done, target: d });
+  }
+
+  const saedRows = (s) => [
+    infoRow("Largest angle", `${num(s.max_angle, 3)} mrad`),
+    infoRow("Direct beam", s.block_direct ? "Blocked" : "Kept"),
+  ];
+
   /** A probe formed by a CTF of the project, through a Potential: a CBED run. */
-  function CbedSection({ d }) {
+  function CbedSection({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const ctfs = useProjectCtfs(d.file_id, d.id);
     const [ctfId, setCtfId] = React.useState(undefined);
-    const [angle, setAngle] = React.useState("");
-    const [tileX, setTileX] = React.useState("1");
-    const [tileY, setTileY] = React.useState("1");
-    const [posX, setPosX] = React.useState("");
-    const [posY, setPosY] = React.useState("");
-    const [every, setEvery] = React.useState(null);
+    const [angle, setAngle] = React.useState(initial ? String(initial.max_angle) : "");
+    const [tileX, setTileX] = React.useState(String(initial?.tile[0] ?? 1));
+    const [tileY, setTileY] = React.useState(String(initial?.tile[1] ?? 1));
+    const [posX, setPosX] = React.useState(initial ? num(initial.position[0], 3) : "");
+    const [posY, setPosY] = React.useState(initial ? num(initial.position[1], 3) : "");
+    const [every, setEvery] = React.useState(initial?.thickness_step ? String(initial.thickness_step) : null);
     const [engine, setEngine] = React.useState(null);
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
@@ -90,14 +144,26 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const active = job?.status === "queued" || job?.status === "running";
 
     React.useEffect(() => {
-      if (ctfId === undefined && ctfs) setCtfId(ctfs[0]?.id ?? null);
-    }, [ctfs, ctfId]);
+      if (ctfId === undefined && ctfs) setCtfId((ctfs.find((c) => c.id === initial?.ctf) ?? ctfs[0])?.id ?? null);
+    }, [ctfs, ctfId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const finish = React.useCallback((done) => {
-      if (!mounted.current) return;
-      setJob(done);
-      if (done.status === "failed") setError(done.error);
-      if (done.status === "done" && done.result?.file) host.showFile(done.result.file, done.result.dataset_id);
+    // ``replace`` is set when editing: ``made`` then runs outside the mounted guard, so an Update finishing after the user moved away still lands.
+    const finish = React.useCallback(async (job, replace) => {
+      if (mounted.current) {
+        setJob(job);
+        if (job.status === "failed") setError(job.error);
+      }
+      if (job.status !== "done" || !job.result?.file) return;
+      if (replace === undefined) {
+        if (mounted.current) host.showFile(job.result.file, job.result.dataset_id);
+        return;
+      }
+      try {
+        await made(job.result.file, job.result.dataset_id, replace);
+        if (replace && mounted.current) done?.();
+      } catch (e) {
+        if (mounted.current) setError(e.message);
+      }
     }, []);
 
     React.useEffect(() => {
@@ -106,7 +172,13 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       host.request(`${API}/engine`).then((e) => { if (!stale) setEngine(e); }).catch((e) => { if (!stale) setError(e.message); });
       host.request(`${API}/potentials/${d.id}/cbed`)
         .then((r) => {
-          if (!stale && r.job) host.followJob(r.job, (j) => { if (mounted.current) setJob(j); }).then(finish).catch((e) => setError(e.message));
+          if (!stale && r.job) host.followJob(r.job, (j) => { if (mounted.current) setJob(j); })
+            .then((j) => { // only follows: nothing to show or swap
+              if (!mounted.current) return;
+              setJob(j);
+              if (j.status === "failed") setError(j.error);
+            })
+            .catch((e) => { if (mounted.current) setError(e.message); });
         })
         .catch((e) => { if (!stale) setError(e.message); });
       return () => {
@@ -128,6 +200,49 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const placed = posX.trim() !== "" || posY.trim() !== "";
     const [px, py] = [Number(posX), Number(posY)];
     const positionOk = !placed || (tileOk && posX.trim() !== "" && posY.trim() !== "" && px >= 0 && px <= extentX && py >= 0 && py <= extentY);
+
+    // The probe is also a marker on the potential's view (one cell: the position modulo the cell),
+    // placed there by clicks while Pick is on; a placed marker sets the fields, in the middle tile.
+    const key = probeKey(d);
+    const marker = host.useViewRect(key);
+    const picking = host.useViewPick() === key;
+    const [width, height] = s.gpts;
+    const [sx, sy] = s.sampling_xy;
+    const cell = [width * sx, height * sy];
+    // Sample i (at i × sampling Å) is pixel i's centre; rows run down from the top (y up).
+    const markerAt = (x, y) => {
+      const mx = mod(x, cell[0]) / sx + 0.5;
+      const my = height - mod(y, cell[1]) / sy - 0.5;
+      return { x0: mx, x1: mx, y0: my, y1: my };
+    };
+    const near = (r, q) => !!r && !!q && Math.abs(r.x0 - q.x0) < 1e-3 && Math.abs(r.y0 - q.y0) < 1e-3;
+    const shownAt = tileOk && positionOk ? (placed ? [px, py] : [extentX / 2, extentY / 2]) : null;
+    React.useEffect(() => {
+      if (!shownAt) return;
+      const r = markerAt(...shownAt);
+      if (!near(r, host.getViewRect(key))) host.setViewRect(key, r);
+    }, [shownAt?.join(), key]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => {
+      if (!picking || !marker || !tileOk || (shownAt && near(marker, markerAt(...shownAt)))) return;
+      const middle = [tx, ty].map((t, i) => Math.floor(t / 2) * cell[i]);
+      // Rounded down: rounding to nearest can pass the extent at the cell edge.
+      const down = (v) => String(Math.floor(v * 100) / 100);
+      setPosX(down(mod((marker.x0 - 0.5) * sx, cell[0]) + middle[0]));
+      setPosY(down(mod((height - marker.y0 - 0.5) * sy, cell[1]) + middle[1]));
+    }, [marker]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => () => host.pickViewPoint(null), [key]);
+    React.useEffect(() => { if (active && picking) host.pickViewPoint(null); }, [active, picking, key]);
+
+    // Atom columns of the model: a site puts the probe on the one nearest the tiled cell's centre.
+    const [sites, setSites] = React.useState(null);
+    React.useEffect(() => {
+      let stale = false;
+      host.request(`${API}/structures/${s.model}/atoms`).then((a) => { if (!stale) setSites(columnsOf(a.atoms)); }).catch(() => {});
+      return () => { stale = true; };
+    }, [s.model]);
+    const siteAt = (label) => nearestCentre(sites[label], cell, [tx, ty]);
+    const site = sites && tileOk && placed
+      ? Object.keys(sites).find((l) => siteAt(l).every((v, i) => Math.abs(v - [px, py][i]) < 0.006)) ?? "" : "";
     const max = Number(angle);
     const angleOk = angle.trim() === "" || (max > 0 && (limit === null || max <= limit));
     const { slices } = s;
@@ -135,13 +250,13 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
     const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
     const valid = !!chosen && !why && tileOk && positionOk && angleOk && everyOk;
-    const run = async () => {
+    const run = async (replace) => {
       setError(null);
       try {
-        finish(await host.runJob(`${API}/potentials/${d.id}/cbed`, {
+        await finish(await host.runJob(`${API}/potentials/${d.id}/cbed`, {
           ctf: ctfId, tile: [tx, ty], position: placed ? [px, py] : null, thickness_step: every === null ? null : everyN,
           max_angle: angle.trim() === "" ? null : max,
-        }, (j) => { if (mounted.current) setJob(j); }));
+        }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
         if (mounted.current) setError(e.message);
       }
@@ -158,7 +273,23 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
           number("Tiling y", tileY, setTileY, { min: 1, max: MAX_TILE, step: 1 })), "Repeats of the potential along x and y"),
         rows("Position (Å)", h("span", { className: "model-zone" },
           number("Probe x", posX, setPosX, { min: 0, max: extentX, step: 0.1, placeholder: "Centre" }),
-          number("Probe y", posY, setPosY, { min: 0, max: extentY, step: 0.1, placeholder: "Centre" })), "Measured from the lower left of the tiled cell"),
+          number("Probe y", posY, setPosY, { min: 0, max: extentY, step: 0.1, placeholder: "Centre" }),
+          // Picking works only with the Process form open on the potential's view.
+          !done && h("button", {
+            className: "secondary", "aria-pressed": picking, disabled: active || !tileOk, title: "Click on the potential to place the probe",
+            onClick: () => host.pickViewPoint(picking ? null : key),
+          }, "Pick")), "Measured from the lower left of the tiled cell"),
+        sites && rows("Site", h("select", {
+          className: "cell-input", style: { width: 170 }, value: site, disabled: active || !tileOk, "aria-label": "Site",
+          onChange: (e) => {
+            if (!e.target.value) return;
+            const [x, y] = siteAt(e.target.value);
+            setPosX(num(x, 2));
+            setPosY(num(y, 2));
+          },
+        },
+        h("option", { value: "" }, "—"),
+        Object.keys(sites).sort().map((l) => h("option", { key: l, value: l }, l))), "The atom column nearest the centre"),
         rows("Thickness", h("span", { className: "model-zone" },
           every === null && h("span", { className: "muted small" }, "Exit"),
           h("button", {
@@ -171,6 +302,8 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
           "Up to the sampling's limit"),
         rows("Potential", potentialLabel(s.potential), "The potential this run is made from"),
         active && rows("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
+      done && initial?.ctf && ctfs && !ctfs.some((c) => c.id === initial.ctf) && ctfId !== initial.ctf &&
+        h("p", { className: "model-warning small" }, "Its CTF was deleted: choose one"),
       why && h("p", { className: "model-warning small" }, why),
       !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${MAX_TILE}`),
       !positionOk && h("p", { className: "model-warning small" }, `Position: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
@@ -181,15 +314,33 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: run }, "Run CBED"));
+        : done
+          // An older project's CBED run item: only a copy (the new one-object form can't be swapped in).
+          ? editButtons({ update: target.plugin.item === "cbed" ? undefined : () => run(target.id), copy: () => run(null), cancel: done, valid: valid && !!engine?.installed })
+          : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: () => run() }, "Run CBED"));
   }
+
+  /** The CBED run of an edited object: the form on its potential, with the run's settings. */
+  function CbedEdit({ d, done }) {
+    const potential = host.useDataset(d.parent_id);
+    if (!potential) return h("p", { className: "model-warning small" }, "Its potential isn't open");
+    return h(CbedSection, { d: potential, initial: d.plugin.settings, done, target: d });
+  }
+
+  const cbedRows = (s) => [
+    s.ctf_title && infoRow("Probe", s.ctf_title),
+    infoRow("Tiling", s.tile.join(" × ")),
+    infoRow("Position", s.position.map((x) => num(x, 3)).join(", ") + " Å"),
+    infoRow("Largest angle", `${num(s.max_angle, 3)} mrad`),
+    infoRow("Thickness", s.thickness_step ? `Every ${s.thickness_step} slices` : "Exit"),
+  ];
 
   /** The mean pattern of a pixelated run's 4D-STEM data: an image under it. */
   function PacbedSection({ d }) {
     const { busy, error, go } = useRequest(() => host.request(`${API}/patterns/${d.id}/pacbed`, { method: "POST" }));
     return h("div", { className: "engine-form model-form" },
       error && h("p", { className: "model-warning small" }, error),
-      h("button", { className: "primary", disabled: busy, onClick: go }, busy ? "Averaging…" : "Compute PACBED"));
+      h("button", { className: "primary", disabled: busy, onClick: () => go() }, busy ? "Averaging…" : "Compute PACBED"));
   }
 
   /** What a CBED run was made with. */
@@ -229,12 +380,31 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     render: (d) => h(CbedSection, { key: d.id, d }),
   });
 
+  host.addViewRect({
+    id: "cbed-probe", process: "cbed", label: "Probe", key: probeKey, point: true,
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
+  });
+
   host.addProcess({
     id: "pacbed", title: "PACBED", tip: "The mean of this run's patterns over every scan position", section: "Simulation",
     applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "4D-STEM",
     render: (d) => h(PacbedSection, { key: d.id, d }),
   });
 
+  host.addInfoSection({
+    id: "saed",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "saed",
+    render: (d) => h(ParamsSection, { locked: saedRows(d.plugin.settings), form: (done) => h(SaedEdit, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "cbed",
+    // A CBED pattern (since 2026-12-10 the run itself), or an older project's CBED run item.
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "cbed",
+    render: (d) => h(ParamsSection, { locked: cbedRows(d.plugin.settings), form: (done) => h(CbedEdit, { d, done }) }),
+  });
+
+  // Older projects only: a CBED run item above its pattern.
   host.addItemView({
     item: "cbed",
     label: "CBED",

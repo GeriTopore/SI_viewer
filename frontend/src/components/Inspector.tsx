@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { usePlugins } from "../plugins/host";
 import { CurveModelInfo } from "./CurveModelInfo";
 import { FourDCalibrationInfo } from "./FourDCalibrationInfo";
 import { StructureInfo } from "./StructureInfo";
@@ -15,6 +16,7 @@ import { bytesLabel, filterLabel, formatValue, hasTechnique, isLineScan, isThick
 export function Inspector() {
   const d = useFocusedDataset();
   const region = useSelectedRegion();
+  const pluginSections = usePlugins((s) => s.infoSections);
   if (region) return <RegionInfo {...region} dataset={d} />;
   if (!d) return <p className="muted">Select a dataset to see its details.</p>;
 
@@ -122,6 +124,7 @@ export function Inspector() {
           </>
         )}
       </dl>
+      {pluginSections.filter((s) => s.applies(d)).map((s) => <Fragment key={`${s.id}:${s.key?.(d) ?? d.id}`}>{s.render(d)}</Fragment>)}
       {/* 4D-STEM data, and what was made from it (Bragg vectors, maps): its calibration. */}
       <FourDCalibrationInfo d={d} />
       {d.insitu?.view && <SeriesInfo d={d} />}

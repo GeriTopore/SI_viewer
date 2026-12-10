@@ -77,6 +77,25 @@ export function processIcons(React) {
       h("path", { d: "M10 14H38M10 22H38M10 30H38", strokeDasharray: "2 3", strokeWidth: 1.5 }),
       h("path", { d: "M24 4C30 9 18 13 24 18S18 27 24 32S30 39 24 44", stroke: ACCENT }),
     ),
+    // A pattern of spots: the direct beam and the reflections round it.
+    diffraction: g(
+      atom(24, 24, 4),
+      ...[[24, 10], [24, 38], [10, 24], [38, 24]].map(([x, y]) => atom(x, y, 2.6, false)),
+      ...[[14, 14], [34, 14], [14, 34], [34, 34]].map(([x, y]) => atom(x, y, 1.8, false)),
+      h("circle", { cx: 24, cy: 24, r: 19, strokeDasharray: "2 3", strokeWidth: 1.5 }),
+    ),
+    // A probe's overlapping discs: the central beam and its neighbours.
+    cbed: g(
+      h("circle", { cx: 24, cy: 24, r: 10, stroke: ACCENT }),
+      ...[[10, 24], [38, 24], [24, 10], [24, 38]].map(([x, y]) => h("circle", { cx: x, cy: y, r: 7, strokeWidth: 1.5 })),
+    ),
+    // Patterns of a scan averaged into one disc.
+    pacbed: g(
+      ...[6, 16].flatMap((x) => [6, 16].map((y) => h("circle", { cx: x, cy: y, r: 3.5 }))),
+      h("path", { d: "M22 22L28 28M22 29H28V23" }),
+      h("circle", { cx: 34, cy: 34, r: 11, stroke: ACCENT }),
+      h("circle", { cx: 34, cy: 34, r: 5, strokeWidth: 1.5 }),
+    ),
     // A probe converging onto the specimen, scanned; an annular detector below.
     stem: g(
       h("path", { d: "M12 4L24 18L36 4" }),

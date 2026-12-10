@@ -473,7 +473,36 @@ Each phase ends with something usable.
 
 ### Phase 5: diffraction
 
-- SAED and CBED, with calibrated reciprocal axes, then PACBED.
+- Built. Patterns are images in 1/Å from the undeflected beam, oriented and
+  calibrated as the pixelated detector's 4D-STEM patterns (`stem.set_k_axes`:
+  kx to the right, ky up, zero at the centre pixel; the beam energy recorded,
+  and the convergence angle for CBED); intensities are the share of the beam.
+  Titles carry the angular range and mrad per pixel. They open on a log scale
+  (core `plugin.log`, a Linear/Log switch in the viewer): log10, contrast from
+  the frame's brightest down 4 decades, each frame of a t stack on its own; a
+  frame with nothing above 10⁻¹⁰ (a vacuum slice) shows black.
+- *Diffraction* (SAED) on an HRTEM run (`POST /runs/{id}/diffraction`): the
+  patterns of the saved exit wave(s) as abTEM's `diffraction_patterns`
+  (|FFT|², served worker command `diffraction`), out to a largest angle
+  (default and limit: the sampling's, rounded down), the direct beam blocked
+  or not; intensities averaged over frozen phonon configurations. An image
+  under the run (label *SAED*); with a thickness range a stack along t
+  (the run's sweep axes, opening on the last plane).
+- *CBED* on a Potential (job, `POST /potentials/{id}/cbed`): a probe formed by
+  a CTF of the project (energy, aperture, defocus, Cs, C5, C12; a CTF with a
+  sweep or no aperture is refused) at a position (default the cell's centre)
+  through the potential (optionally tiled), the pattern at the exit or after
+  every n slices, out to a largest angle; frozen phonons averaged. A *CBED*
+  run item (`patterns.npy`, `settings.json`, `manifest.json` in `runs/<id>`)
+  with the pattern under it (label *CBED*), a stack along t with a range.
+- *PACBED* on a pixelated run's 4D-STEM data (`POST /patterns/{id}/pacbed`):
+  the mean over every scan position, computed in the plugin from the lazily
+  loaded patterns, an image under it (label *PACBED*) with the same calibration.
+- Checked: SAED equals abTEM's own patterns of the same exit wave; the
+  brightest spots of Si [001] with the direct beam blocked sit at 220,
+  |g| = 2√2/a.
+- Later: a non-square cell keeps its two k samplings (no `interpolate("uniform")`);
+  CBED with a swept CTF.
 
 ### Phase 6: STEM imaging and quantification
 

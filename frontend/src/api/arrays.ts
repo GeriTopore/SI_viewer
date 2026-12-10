@@ -36,6 +36,8 @@ export interface Frame {
   shadeHi?: number;
   /** Colours (r, g, b interleaved, 0–1), e.g. an IPF map's. */
   rgb?: Float32Array;
+  /** log10 of an image's values (``shownFrame``): its contrast reaches the maximum. */
+  log?: boolean;
 }
 
 export async function fetchFrame(

@@ -553,21 +553,28 @@ COMMANDS = {
 }
 
 
-def _stem():
-    """``stem.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
+def _sibling(name: str):
+    """``<name>.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
     import importlib.util
     from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location("abtem_worker_stem", Path(__file__).with_name("stem.py"))
+    spec = importlib.util.spec_from_file_location(f"abtem_worker_{name}", Path(__file__).with_name(f"{name}.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _stem():
+    return _sibling("stem")
 
 
 # STEM imaging (see ``stem.py``): a job, and two quick commands.
 COMMANDS["stem"] = (lambda request: _stem().stem(request, sys.modules[__name__]), True)
 SERVED["stem-integrate"] = lambda request: _stem().integrate(request)
 SERVED["stem-post"] = lambda request: _stem().post(request)
+# Diffraction (see ``diffraction.py``): a convergent-beam job, and the patterns of saved exit waves.
+COMMANDS["cbed"] = (lambda request: _sibling("diffraction").cbed(request, sys.modules[__name__]), True)
+SERVED["diffraction"] = lambda request: _sibling("diffraction").saed(request, sys.modules[__name__])
 
 
 def main(argv: list[str]) -> int:

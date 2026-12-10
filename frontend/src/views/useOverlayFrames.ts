@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { fetchComplexFrame, fetchDpcFrame, fetchFrame, fetchIpfFrame, type Frame } from "../api/arrays";
-import { contrastVersion, dataVersion } from "../api/client";
+import { contrastVersion, dataVersion, type DatasetPlugin } from "../api/client";
 import { useLayers } from "../state/layers";
+import { logShown, useDisplay } from "../state/display";
+import { shownFrame } from "./LineScanView";
 
 // Image data only changes when a map is recomputed or filtered (new
 // version), so each (dataset, version) is fetched once.
@@ -19,6 +21,8 @@ export interface ImageRef {
   complex?: boolean;
   /** Orientation maps' IPF images: drawn in their colours. */
   orientation?: { output: string } | null;
+  /** ``log``: shown as log10 (``logShown``). */
+  plugin?: DatasetPlugin | null;
 }
 
 /** Frames of the given image datasets (by id), filled in as they arrive. */
@@ -49,10 +53,11 @@ export function useOverlayFrames(images: ImageRef[]): Record<string, Frame> {
 
   // Only frames of the current versions; the next frame of a series (same
   // contrast version) is waited for with the last one still shown.
+  const imageLog = useDisplay((s) => s.imageLog);
   const current: Record<string, Frame> = {};
   for (const d of images) {
     const f = frames[d.id];
-    if (f && (f.key === keyOf(d) || f.contrast === contrastVersion(d))) current[d.id] = f.frame;
+    if (f && (f.key === keyOf(d) || f.contrast === contrastVersion(d))) current[d.id] = shownFrame(f.frame, logShown(imageLog, d))!;
   }
   return current;
 }

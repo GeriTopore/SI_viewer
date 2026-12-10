@@ -15,6 +15,8 @@ export interface DatasetPlugin {
   /** Contrast redone whenever its data is redrawn in place (a new
    * ``data_rev``), not only on a new revision. */
   recontrast?: boolean;
+  /** Shown as log10 of its values unless switched (e.g. a diffraction pattern). */
+  log?: boolean;
   /** What a stack's frames and projections are called. */
   stack?: {
     frame: string;

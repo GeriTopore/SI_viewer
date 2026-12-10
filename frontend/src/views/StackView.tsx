@@ -15,6 +15,8 @@ import { keptOf, usePca } from "../state/pca";
 import { imageGeometry, isAbort } from "./geometry";
 import { isTyping } from "../keyboard";
 import { useImagePreviews } from "../plugins/imagePreviews";
+import { shownFrame } from "./LineScanView";
+import { logShown } from "../state/display";
 
 type Projection = "frame" | "mean" | "sum";
 
@@ -402,7 +404,9 @@ export function StackView({ ds, images, others = [] }: {
   // used (e.g. to auto-contrast the new projection).
   // Frames are also kept with the filters they were made with.
   const [shown, setShown] = useState<{ projection: Projection; filterRev: number; index: number; frame: Frame } | null>(null);
-  const frame = shown && shown.projection === projection && shown.filterRev === ds.filter_rev ? shown.frame : null;
+  // As shown: log10 when switched so, or as its plugin asks (a diffraction pattern).
+  const logOn = useDisplay((s) => logShown(s.imageLog, ds));
+  const frame = shownFrame(shown && shown.projection === projection && shown.filterRev === ds.filter_rev ? shown.frame : null, logOn);
   const filterRev = useRef(ds.filter_rev);
 
   // At most one request in flight; when it lands, fetch whatever is wanted now.
@@ -549,7 +553,7 @@ export function StackView({ ds, images, others = [] }: {
   // A sweep's panels can share one contrast (redone when the other axes move).
   const panelDisplayKey = (i: number) => (isPca ? `${ds.id}:pc${i}` : sameContrast ? `${ds.id}:sweep` : `${ds.id}:sw${i}`);
   const panelVersion = sameContrast && !isPca ? `${ds.filter_rev}:${components[0]}` : String(ds.filter_rev);
-  const panelFrame = usePanelFrames(
+  const fetchedPanel = usePanelFrames(
     [
       ...others.map((d) => ({ key: d.id, dataset: d, index })),
       ...components.map((i, p) => ({ key: `${ds.id}#${p}`, dataset: ds, index: i })),
@@ -557,6 +561,8 @@ export function StackView({ ds, images, others = [] }: {
     projection,
     scrubbing,
   );
+  // This stack's panels as shown (log10 too, as its frame).
+  const panelFrame = (key: string) => shownFrame(fetchedPanel(key), logOn && key.startsWith(`${ds.id}#`));
   const stacks: StackLayer[] = showGrid
     ? components.slice(1).map((i, q) => ({
         dataset: ds,

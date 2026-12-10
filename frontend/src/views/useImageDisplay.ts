@@ -10,6 +10,12 @@ const contrastedFor = new Map<string, string>();
 /** Auto contrast for ``key`` from ``frame``: the first time, and again when
  * the data's ``version`` changes (e.g. a filter was applied), keeping the
  * colormap and gamma. */
+// Decades a log10 image shows below its brightest at first.
+const LOG_DECADES = 4;
+// The lowest top of a log10 window: a frame with nothing above float32 round-off (a vacuum slice)
+// shows black, not its noise stretched over LOG_DECADES.
+const LOG_FLOOR = -10;
+
 export function autoContrast(key: string, frame: Frame, version = "", colormap?: () => string) {
   const { display, initDisplay, setDisplay } = useDisplay.getState();
   const seen = contrastedFor.get(key);
@@ -25,6 +31,12 @@ export function autoContrast(key: string, frame: Frame, version = "", colormap?:
   // A CTF stays within ±1 even where it has no negative values (a frame of a sweep).
   const phaseRange: [number, number] = sorted.length && (sorted[0] < 0 || extreme <= 1) ? [-extreme, extreme] : [0, 2 * Math.PI];
   let [lo, hi] = frame.shade ? [-180, 180] : cmap === "phase" ? phaseRange : autoRange(sorted);
+  // A log10 frame (a diffraction pattern): up to its brightest, so the strongest spots aren't clipped,
+  // and down LOG_DECADES (the numerical floor between spots is ~10 decades lower and would fill it).
+  if (frame.log && sorted.length) {
+    hi = Math.max(sorted[sorted.length - 1], LOG_FLOOR);
+    lo = Math.max(lo, hi - LOG_DECADES);
+  }
   // Colours darkened by a value (an orientation map's IPF images, by the
   // correlation): from 0, so the shading is a fraction of the best.
   if (frame.rgb) lo = 0;

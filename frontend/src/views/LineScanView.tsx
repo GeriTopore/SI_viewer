@@ -31,6 +31,17 @@ import { normaliseSeries, useNormSettings } from "../state/normalise";
 
 const scaled = (data: Float32Array, k: number) => (k === 1 ? data : data.map((v) => v * k));
 
+// Each frame's log, made once (a stack's grid asks for it on every render).
+const logged = new WeakMap<Frame, Frame>();
+
+/** ``f`` as shown: its log10 when ``log`` (once per frame), else itself. */
+export const shownFrame = (f: Frame | null, log: boolean): Frame | null => {
+  if (!f || !log) return f;
+  let out = logged.get(f);
+  if (!out) logged.set(f, (out = { ...logFrame(f), log: true }));
+  return out;
+};
+
 /** log10 of the positive values; zeros and negatives take the smallest. */
 export function logFrame(f: Frame): Frame {
   const data = f.data.map((v) => (v > 0 ? Math.log10(v) : NaN));

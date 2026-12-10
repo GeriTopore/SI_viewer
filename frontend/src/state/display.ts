@@ -13,7 +13,8 @@ interface DisplayState {
   spectrumLog: boolean;
   /** Linear/Log of the low-loss spectra of a linked group (linear by default). */
   lowLossLog: boolean;
-  /** Linear/Log of a line-scan image, by dataset id (unset: the view's default). */
+  /** Linear/Log of a line-scan image, by dataset id (unset: the view's default;
+   * an image or stack: its plugin's ``log``, see ``logShown``). */
   imageLog: Record<string, boolean>;
   setDisplay: (key: string, patch: Partial<DisplayParams>) => void;
   /** Forget the display settings and pan/zoom of datasets whose data changed
@@ -114,3 +115,8 @@ export const useDisplay = create<DisplayState>((set, get) => ({
   setLowLossLog: (lowLossLog) => set({ lowLossLog }),
   setImageLog: (id, log) => set((s) => ({ imageLog: { ...s.imageLog, [id]: log } })),
 }));
+
+/** Whether image or stack ``d`` is shown as log10: as switched, else as its
+ * plugin asks (``plugin.log``, e.g. a diffraction pattern). */
+export const logShown = (imageLog: Record<string, boolean>, d: { id: string; plugin?: { log?: boolean } | null }) =>
+  imageLog[d.id] ?? !!d.plugin?.log;

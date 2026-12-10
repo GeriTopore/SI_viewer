@@ -3,6 +3,7 @@
 import { MAX_ATOMS, MAX_REPEAT, countAtoms, distinctColors, expandAtoms, findBonds } from "./structure.js";
 import { ON_AXIS, formatZone, isHexagonal, parseZone, toFourIndex, zoneFinder, zoneVector } from "./zone.js";
 import { MAX_SWEEP, STEM_BADGES, activateStem, rangeCount } from "./stem.js";
+import { DIFFRACTION_BADGES, activateDiffraction } from "./diffraction.js";
 import { processIcons } from "./icons.js";
 
 const API = "/api/plugins/abtem";
@@ -43,6 +44,7 @@ const BADGES = {
   psf: "#c7792a",
   image: "#e90cae",
   ...STEM_BADGES,
+  ...DIFFRACTION_BADGES,
   // Projects saved with the removed Thickness and Defocus series.
   "thickness-series": "#067418",
   "defocus-series": "#1c3a9c",
@@ -932,7 +934,8 @@ export function activate(appHost) {
   };
 
   /** A CTF and how its focal spread is treated: the choice shared by HRTEM
-   * runs and Apply CTF. ``energy``: only CTFs at it can be chosen. */
+   * runs and Apply CTF (CBED has no ``setCoherence``: a probe has no focal series).
+   * ``energy``: only CTFs at it can be chosen. */
   function CtfChoice({ ctfs, ctfId, setCtfId, coherence, setCoherence, energy, disabled, allowNone }) {
     const row = (label, value, title) => [
       h("dt", { key: `${label}-t`, title }, label),
@@ -949,7 +952,7 @@ export function activate(appHost) {
         const other = energy !== undefined && Math.abs(c.settings.energy_kv - energy) > 1e-6;
         return h("option", { key: c.id, value: c.id, disabled: other }, other ? `${ctfLabel(c)} (${c.settings.energy_kv} kV)` : ctfLabel(c));
       })), "The objective lens that forms the image"),
-      chosen?.settings.focal_spread > 0 && row("Focal spread", h("select", {
+      chosen?.settings.focal_spread > 0 && setCoherence && row("Focal spread", h("select", {
         className: "cell-input", style: { width: 170 }, value: coherence, disabled, "aria-label": "Focal spread",
         onChange: (e) => setCoherence(e.target.value),
       },
@@ -2081,6 +2084,7 @@ export function activate(appHost) {
   });
 
   activateStem(host, { useProjectCtfs, ctfLabel });
+  activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel });
   // Each Potential is an object of its own, as runs are (not a "Potential 2" group).
   host.addObjectLabel?.("Potential");
   // A STEM run's detector images too, each with what is processed from it under it.

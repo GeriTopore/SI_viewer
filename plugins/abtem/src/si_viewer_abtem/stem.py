@@ -288,6 +288,16 @@ def nyquist_sampling(energy_kv: float, semiangle: float) -> float:
     return wavelength(energy_kv) * 1000 / (4 * semiangle)
 
 
+def set_k_axes(kx, ky, shape, k_sampling) -> None:
+    """Calibrate the signal axes of patterns of ``shape`` (rows ky, columns
+    kx) in 1/Å from the undeflected beam, abTEM's zero (index n // 2 of each
+    k axis) with the ky rows flipped (see ``patterns_signal``)."""
+    nky, nkx = shape
+    kx.name, kx.units, kx.scale, kx.offset = "kx", "1/Å", float(k_sampling[0]), -(nkx // 2) * float(k_sampling[0])
+    # Rows flipped: abTEM's zero (index n // 2) is now row n - 1 - n // 2.
+    ky.name, ky.units, ky.scale, ky.offset = "ky", "1/Å", float(k_sampling[1]), -(nky - 1 - nky // 2) * float(k_sampling[1])
+
+
 def patterns_signal(array, scan_sampling, k_sampling, energy_kv: float, semiangle: float):
     """4D-STEM data from abTEM's patterns (``array``: [x, y, kx, ky], zero
     angle at index n // 2 of each k axis): [y, x | ky, kx] as the run's images
@@ -299,13 +309,10 @@ def patterns_signal(array, scan_sampling, k_sampling, energy_kv: float, semiangl
 
     data = np.ascontiguousarray(np.asarray(array, np.float32).transpose(1, 0, 3, 2)[::-1, :, ::-1, :])
     signal = hs.signals.Signal2D(data)
-    nky, nkx = data.shape[2:]
     (x, y), (kx, ky) = signal.axes_manager.navigation_axes, signal.axes_manager.signal_axes
     x.name, x.units, x.scale, x.offset = "x", "Å", float(scan_sampling[0]), 0.0
     y.name, y.units, y.scale, y.offset = "y", "Å", float(scan_sampling[1]), 0.0
-    kx.name, kx.units, kx.scale, kx.offset = "kx", "1/Å", float(k_sampling[0]), -(nkx // 2) * float(k_sampling[0])
-    # Rows flipped: abTEM's zero (index n // 2) is now row n - 1 - n // 2.
-    ky.name, ky.units, ky.scale, ky.offset = "ky", "1/Å", float(k_sampling[1]), -(nky - 1 - nky // 2) * float(k_sampling[1])
+    set_k_axes(kx, ky, data.shape[2:], k_sampling)
     signal.metadata.set_item("Signal.quantity", QUANTITY)
     signal.metadata.set_item("Acquisition_instrument.TEM.beam_energy", float(energy_kv))
     signal.metadata.set_item("Acquisition_instrument.TEM.convergence_angle", float(semiangle))

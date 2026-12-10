@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
 import { allDatasets, initialColormap, objectLabels, useDatasets } from "../state/datasets";
-import { useDisplay } from "../state/display";
+import { logShown, useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
 import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
 import { colormapLut } from "../viewer/colormaps";
@@ -138,6 +138,11 @@ export interface PluginHost {
   openProcess: (id: string) => void;
   /** A dataset by id (a hook; undefined if not open). */
   useDataset: (id: string | undefined) => DatasetSummary | undefined;
+  /** Whether image or stack ``d`` is shown as log10 (a hook): as switched,
+   * else its ``plugin.log``. */
+  useImageLog: (d: DatasetSummary) => boolean;
+  /** Show ``id`` as log10 or linear; its contrast is redone. */
+  setImageLog: (id: string, log: boolean) => void;
 }
 
 const useLines = (view: string) => {
@@ -277,6 +282,14 @@ export async function loadPlugins() {
         showFrame: (id, index) => useImagePreviews.getState().requestFrame(id, index),
         openProcess: (id) => openProcess(id),
         useDataset: (id) => useDatasets((s) => (id ? allDatasets(s.files).find((d) => d.id === id) : undefined)),
+        useImageLog: (d) => useDisplay((s) => logShown(s.imageLog, d)),
+        setImageLog: (id, log) => {
+          useDisplay.getState().setImageLog(id, log);
+          // Its display starts afresh for the new values (contrast redone; its first colormap).
+          useDisplay.setState((s) => ({
+            display: Object.fromEntries(Object.entries(s.display).filter(([k]) => k !== id && !k.startsWith(`${id}:`))),
+          }));
+        },
       } satisfies PluginHost);
     } catch (e) {
       console.error(`Plugin ${plugin.id} failed to load`, e);

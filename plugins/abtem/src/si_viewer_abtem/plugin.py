@@ -44,6 +44,7 @@ from .ctfs import (
     PSF_POINTS, CtfSettings, combinations, psf_signal, set_sweep_axis, stack_of, sweep_axes, sweep_stack,
     title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request,
 )
+from .diffraction import CBED_KIND, register as register_diffraction
 from .sections import SectionLine, section
 from .structures import StructureError, read_structure, structure_atoms
 
@@ -560,7 +561,7 @@ def register(ctx: PluginContext) -> None:
 
     def run_under_way() -> bool:
         """Whether any run is writing to a temporary run folder."""
-        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem"))
+        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem", CBED_KIND))
         return any(j.active and j.kind.startswith(kinds) for j in ctx.app.state.jobs.jobs.values())
 
     def wave_job(potential):
@@ -1036,4 +1037,5 @@ def register(ctx: PluginContext) -> None:
 
     from .stem import register as register_stem  # noqa: E402
     register_stem(ctx, router, service, potential_object, item, item_file, run_under_way, ctf_object, ctf_settings_of)
+    register_diffraction(ctx, router, service, potential_object, item, item_file, run_under_way, ctf_object, ctf_settings_of)
     ctx.add_router(router)

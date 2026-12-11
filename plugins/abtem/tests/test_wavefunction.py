@@ -34,6 +34,12 @@ if request["energy"] == 98e3:
     time.sleep(30)
 nx, ny = 4 * request["tile"][0], 3 * request["tile"][1]
 wave = np.ones((3, nx, ny), np.complex64) * (1 + 1j)
+if request.get("positions"):
+    # [position, plane, x, y]; position k has |ψ|² = 2 (k + 1)².
+    wave = np.stack([wave * (k + 1) for k in range(len(request["positions"]))]).astype(np.complex64)
+    # A mark at each probe's own pixel (sampling 0.1, 0.2 Å), to tell where it is shown.
+    for k, (x, y) in enumerate(request["positions"]):
+        wave[k, :, round(x / 0.1) % nx, round(y / 0.2) % ny] = 10
 configs = request.get("phonon_configs", 0)
 if configs:
     # [config, plane, x, y]; configuration i has |ψ|² = 2 (i + 1).
@@ -222,3 +228,45 @@ def test_a_run_keeps_the_folder_of_one_under_way(setup):
     client.post(f"/api/jobs/{r.json()['id']}/cancel")
     client.post(f"/api/jobs/{job['id']}/cancel")
     assert _wait(client, job)["status"] == "cancelled"
+
+
+def test_a_probe_along_a_line_is_a_stack_over_position_and_depth(setup):
+    client, potential, project = setup
+    line = {"start": [0.1, 0.2], "end": [0.7, 0.2], "step": 0.2}  # 4 positions: s 0, 0.2, 0.4, 0.6
+    body = {"beam": "probe", "energy_kv": 200, "semiangle": 25, "tile": [2, 1], "line": line}
+    done = _wait(client, client.post(_url(potential), json=body).json())
+    assert done["status"] == "done", done["error"]
+    datasets = {d["id"]: d for d in done["result"]["file"]["datasets"]}
+    shown = datasets[done["result"]["dataset_id"]]
+    wave = datasets[shown["parent_id"]]
+    settings = wave["plugin"]["settings"]
+    assert settings["positions"] == 4 and settings["line"] == line and wave["title"] == "Probe 200 kV, 25 mrad, Δf 0 Å, s 0–0.6 Å"
+    sent = json.loads((project / settings["run"] / "settings.json").read_text())
+    assert sent["line"] == line
+    children = {d["plugin"]["label"]: d for d in datasets.values() if d["parent_id"] == wave["id"]}
+    sweep = children["Intensity"]["plugin"]["stack"]["sweep"]
+    assert [(a["param"], a["name"]) for a in sweep] == [("position", "s"), ("depth", "z")]
+    assert sweep[0]["values"] == pytest.approx([0, 0.2, 0.4, 0.6]) and sweep[1]["values"] == [0, 1, 2]
+    assert children["Intensity"]["plugin"]["stack"]["start"] == "last"
+    data = client.app.state.session.datasets[children["Intensity"]["id"]].signal.data
+    # Frames [s, z] in C order: frame 3 · 3 + 2 is position 4's exit plane, |ψ|² = 2 · 16, × 0.25.
+    assert data.shape == (12, 3, 8)
+    assert np.median(data[3 * 3 + 2]) == pytest.approx(8.0) and np.median(data[0]) == pytest.approx(0.5)
+    # Every position is shown with its probe (the mark, |10|² × 0.25) at the centre of the 8 × 3 cell,
+    # the same pixel in every frame: column 4 (x 0.4 Å; y's centre falls between rows, either is right).
+    marks = {tuple(np.argwhere(np.isclose(frame, 25.0))[0]) for frame in data}
+    assert len(marks) == 1 and next(iter(marks))[1] == 4
+    manifest = json.loads((project / settings["run"] / "manifest.json").read_text())
+    assert manifest["axes"]["order"] == ["position", "plane", "x", "y"]
+
+
+@pytest.mark.parametrize("body", [
+    {"line": {"start": [0, 0], "end": [0.5, 0], "step": 0.2}},  # a plane wave has no positions
+    {"beam": "probe", "line": {"start": [0, 0], "end": [0.1, 0], "step": 0.2}},  # under one step
+    {"beam": "probe", "line": {"start": [0, 0], "end": [0.7, 0], "step": 0.001}},  # too many positions
+    {"beam": "probe", "line": {"start": [0, 0], "end": [9, 0], "step": 1}},  # beyond the tiled cell
+])
+def test_a_bad_line_is_refused(setup, body):
+    client, potential, project = setup
+    assert client.post(_url(potential), json=body).status_code == 422
+    assert list((project / "runs").iterdir()) == []

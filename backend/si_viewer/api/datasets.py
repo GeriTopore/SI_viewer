@@ -72,15 +72,8 @@ def frame(
     return array_response(arr, bin=bin, index=index, projection=projection)
 
 
-@router.get("/{dataset_id}/volume")
-def volume(
-    dataset_id: str, request: Request, max_size: int = 256,
-    x0: int | None = None, y0: int | None = None, x1: int | None = None, y1: int | None = None,
-) -> Response:
-    """A stack's frames as shown (filters applied), cut to [y0:y1, x0:x1] (px;
-    default the whole frame) and binned so neither side is over ``max_size``:
-    (frames, height, width), for a 3D view."""
-    ds = _dataset(request, dataset_id)
+def _region(ds, x0, y0, x1, y1) -> tuple[int, int, int, int]:
+    """A stack's region [y0:y1, x0:x1] (px), clipped to its frames (default all of them)."""
     if ds.kind.value != "stack":
         raise HTTPException(400, "Only a stack has a volume")
     height, width = ds.signal.axes_manager.signal_shape[::-1]
@@ -88,13 +81,77 @@ def volume(
     y0, y1 = max(0, y0 or 0), min(height, height if y1 is None else y1)
     if x1 - x0 < 2 or y1 - y0 < 2:
         raise HTTPException(422, "The region is too small")
-    bin = max(1, -(-max(x1 - x0, y1 - y0) // max(16, min(max_size, 1024))))
+    return x0, y0, x1, y1
+
+
+def _region_frames(ds, x0, y0, x1, y1) -> np.ndarray:
+    """The stack's frames as shown (filters applied) cut to the region: [frame, row, column]."""
+    if not ds.filter_spec.has_spatial:
+        get_frame(ds, index=0)  # loads a lazy stack that fits in memory
+        return np.asarray(ds.signal.data[:, y0:y1, x0:x1], np.float32)
     n = ds.signal.axes_manager.navigation_size
+    return np.stack([get_frame(ds, index=i)[y0:y1, x0:x1] for i in range(n)])
+
+
+@router.get("/{dataset_id}/volume")
+def volume(
+    dataset_id: str, request: Request, max_size: int = 256, max_depth: int = 512,
+    x0: int | None = None, y0: int | None = None, x1: int | None = None, y1: int | None = None,
+) -> Response:
+    """A stack's frames as shown (filters applied), cut to [y0:y1, x0:x1] (px;
+    default the whole frame) and binned so neither side is over ``max_size``
+    and there are at most ``max_depth`` frames (``zbin`` consecutive frames
+    averaged): (frames, height, width), for a 3D view."""
+    ds = _dataset(request, dataset_id)
+    x0, y0, x1, y1 = _region(ds, x0, y0, x1, y1)
+    bin = max(1, -(-max(x1 - x0, y1 - y0) // max(16, min(max_size, 1024))))
+    n = int(ds.signal.axes_manager.navigation_size)
+    zbin = max(1, -(-n // max(1, max_depth)))
     # Whole bins from the region's corner: frames are binned from their own
     # corner, so a region not on the bin grid is cut first, then binned.
     frames = (get_frame(ds, index=i)[y0:y1, x0:x1] for i in range(n))
     arr = np.stack([bin2d(f, bin) for f in frames])
-    return array_response(arr, bin=bin, x0=x0, y0=y0)
+    if zbin > 1:
+        # shortcut: the last few frames (n % zbin) are dropped, as a region's remainder is.
+        arr = arr[: n // zbin * zbin].reshape(n // zbin, zbin, *arr.shape[1:]).mean(axis=1)
+    return array_response(arr, bin=bin, zbin=zbin, x0=x0, y0=y0)
+
+
+class SectionSlab(BaseModel):
+    """Pixels with lo ≤ n·r ≤ hi kept: ``normal`` (along columns, along rows),
+    r from the region's centre, in the axes' units."""
+
+    normal: tuple[float, float]
+    lo: float
+    hi: float
+
+
+class DepthSectionBody(BaseModel):
+    x0: int | None = None
+    y0: int | None = None
+    x1: int | None = None
+    y1: int | None = None
+    # The section's direction across, a unit vector (along columns, along rows).
+    across: tuple[float, float]
+    slab: SectionSlab | None = None
+
+
+@router.post("/{dataset_id}/depth-section")
+def depth_section_route(dataset_id: str, body: DepthSectionBody, request: Request) -> Response:
+    """A depth stack's region (in its slab) averaged along the direction
+    perpendicular to ``across``: (frames, positions), at full resolution;
+    ``step`` is the distance between positions."""
+    from ..processing.depth_section import depth_section
+
+    ds = _dataset(request, dataset_id)
+    x0, y0, x1, y1 = _region(ds, body.x0, body.y0, body.x1, body.y1)
+    sx, sy = (float(a.scale) for a in ds.signal.axes_manager.signal_axes)
+    slab = body.slab and (*body.slab.normal, body.slab.lo, body.slab.hi)
+    try:
+        arr, step = depth_section(_region_frames(ds, x0, y0, x1, y1), (sx, sy), body.across, slab)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    return array_response(arr, step=step)
 
 
 @router.get("/{dataset_id}/spectrum")

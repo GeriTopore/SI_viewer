@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchStackFrame, fetchVolume, type Frame } from "../api/arrays";
 import { VolumeView, type Volume } from "../components/VolumeView";
+import { DepthSection } from "../components/DepthSection";
+import { useVolume3d } from "../state/volume3d";
 import { useDisplay } from "../state/display";
 import { shapeBounds, useSiState } from "../state/si";
 import { api, dataVersion, type DatasetSummary } from "../api/client";
@@ -110,7 +112,7 @@ function usePanelFrames(panels: FramePanel[], projection: Projection, scrubbing:
 
 // The last volume fetched (one at a time: they are large), by dataset, data
 // version and region.
-type Fetched = { id: string; key: string; volume: Volume; bin: number; x0: number; y0: number };
+type Fetched = { id: string; key: string; volume: Volume; bin: number; zbin: number; x0: number; y0: number };
 /** A slab of the 3D view in slice pixels (x, y): the part of the region
  * between its planes, and where each plane crosses the region. */
 type SlabBounds = { band: [number, number][]; lines: [number, number][][] };
@@ -158,36 +160,44 @@ function VolumeTab({ ds, displayKey, slice, onSlab }: {
   const [fetched, setFetched] = useState<Fetched | null>(volumeCache?.id === ds.id ? volumeCache : null);
   const [error, setError] = useState<string | null>(null);
   const display = useDisplay((s) => s.display[displayKey]);
+  // The volume is fetched for the 3D view only; the 2D one asks for its section.
+  const three = useVolume3d((s) => s.byId[ds.id]?.dims === "3d");
+  const [width, height] = ds.signal_shape;
+  const box = (region ? region.split(",").map(Number) : [0, 0, width, height]) as [number, number, number, number];
   useEffect(() => {
+    if (!three) return;
     if (volumeCache?.key === key) return setFetched(volumeCache);
     const abort = new AbortController();
     const [x0, y0, x1, y1] = region ? region.split(",").map(Number) : [];
     fetchVolume(ds.id, VOLUME_MAX_SIZE, abort.signal, region ? { x0, y0, x1, y1 } : undefined)
-      .then(({ bin, ...volume }) => {
-        volumeCache = { id: ds.id, key, volume, bin, x0: x0 ?? 0, y0: y0 ?? 0 };
+      .then(({ bin, zbin, ...volume }) => {
+        volumeCache = { id: ds.id, key, volume, bin, zbin, x0: x0 ?? 0, y0: y0 ?? 0 };
         setFetched(volumeCache);
         setError(null);
       })
       .catch((e) => !isAbort(e) && setError((e as Error).message));
     return () => abort.abort();
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, three]); // eslint-disable-line react-hooks/exhaustive-deps
   const [depthAxis, yAxis, xAxis] = ds.axes;
   // The previous region stays on screen while the next one loads.
   const current = fetched?.id === ds.id ? fetched : null;
   const bin = current?.bin ?? 1;
-  // The slab (distances along its normal from the volume's centre, in axis
-  // units) back in slice pixels: the volume is the region binned, the
-  // remainder dropped.
+  const zbin = current?.zbin ?? 1;
+  const sx = xAxis?.scale || 1;
+  const sy = yAxis?.scale || 1;
+  // The slab (distances along its normal from the box's centre, in axis
+  // units) back in slice pixels: in 3D the box is the region binned (the
+  // remainder dropped), in 2D the region.
   const [slab, setSlab] = useState<Slab | null>(null);
   useEffect(() => {
     const v = current?.volume;
-    if (!slab || !v || !current) return onSlab(null);
-    const sx = xAxis?.scale || 1;
-    const sy = yAxis?.scale || 1;
-    const w = v.width * current.bin;
-    const h = v.height * current.bin;
-    const cx = current.x0 + w / 2;
-    const cy = current.y0 + h / 2;
+    const geometry = three
+      ? v && current && { x0: current.x0, y0: current.y0, w: v.width * current.bin, h: v.height * current.bin }
+      : { x0: box[0], y0: box[1], w: box[2] - box[0], h: box[3] - box[1] };
+    if (!slab || !geometry) return onSlab(null);
+    const { w, h } = geometry;
+    const cx = geometry.x0 + w / 2;
+    const cy = geometry.y0 + h / 2;
     const toPx = ([x, z]: [number, number]): [number, number] => [cx + x / sx, cy + z / sy];
     const [nx, nz] = slabNormal(slab.angle);
     const hx = (w * sx) / 2;
@@ -199,21 +209,36 @@ function VolumeTab({ ds, displayKey, slice, onSlab }: {
         .filter((ends): ends is [number, number][] => !!ends)
         .map((ends) => ends.map(toPx)),
     });
-  }, [slab, current]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [slab, current, three, region]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => onSlab(null), []); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error) return <div className="placeholder">{error}</div>;
+  const zs = depthAxis?.scale ?? 1;
   return (
     <VolumeView
-      // Each dataset keeps its own 3D settings and camera.
+      // Each dataset keeps its own settings and camera.
       key={ds.id}
       stateKey={ds.id}
       name={`${ds.title} 3D`}
-      volume={current?.volume ?? null}
-      spacing={[depthAxis?.scale ?? 1, (yAxis?.scale ?? 1) * bin, (xAxis?.scale ?? 1) * bin]}
+      volume={three ? current?.volume ?? null : null}
+      error={three ? error : null}
+      spacing={[zs * zbin, sy * bin, sx * bin]}
+      box={[(box[2] - box[0]) * sx, (box[3] - box[1]) * sy, ds.axes.length && depthAxis ? depthAxis.size * zs : 0]}
       units={xAxis?.units ?? ""}
       display={display}
-      slice={slice}
+      slice={Math.floor(slice / zbin)}
       onSlab={setSlab}
+      section={(p) => (
+        <DepthSection
+          datasetId={ds.id}
+          version={dataVersion(ds)}
+          region={box}
+          stateKey={ds.id}
+          colormap={display?.colormap ?? initialColormap(ds)}
+          xUnits={xAxis?.units ?? ""}
+          depthAxis={{ scale: zs, offset: depthAxis?.offset ?? 0, units: depthAxis?.units ?? "" }}
+          name={ds.title}
+          {...p}
+        />
+      )}
     />
   );
 }
@@ -839,9 +864,9 @@ export function StackView({ ds, images, others = [] }: {
         }] : []}
         renderOverlay={slabBounds ? (t) => <SlabOverlay t={t} bounds={slabBounds} /> : undefined}
         bottomTabs={[
-          ...(ds.ptycho ? [{
+          ...(ds.depth ? [{
             id: "volume" as const,
-            label: "3D",
+            label: "Cross-section",
             content: <VolumeTab ds={ds} displayKey={`${ds.id}:${projection}`} slice={index} onSlab={setSlabBounds} />,
           }] : []),
           ...(alignment ? [{ id: "alignment" as const, label: "Alignment", content: <AlignmentSummary ds={ds} calX={g.calX} /> }] : []),

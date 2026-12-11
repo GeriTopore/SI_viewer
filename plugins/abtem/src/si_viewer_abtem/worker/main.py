@@ -147,7 +147,8 @@ def hrtem(request: dict) -> dict:
 
 def wavefunction(request: dict) -> dict:
     """A plane wave or probe through the (tiled) potential, kept at every
-    depth. Saves ``wave.npy`` in ``folder``: complex, indexed [plane, x, y],
+    depth (a probe at each of ``positions`` along a line: [position, plane,
+    x, y], after any config axis). Saves ``wave.npy`` in ``folder``: complex, indexed [plane, x, y],
     plane 0 being the incident wave and plane n the wave after n slices; with
     frozen phonons [config, plane, x, y], one wave per configuration (never
     averaged). Their tiles move independently: the displaced model is tiled,
@@ -166,24 +167,27 @@ def wavefunction(request: dict) -> dict:
         unit = _compute(built.build(), request["workers"], 0.1, 0.2, "Building the potential slices")
         tiled = abtem.CrystalPotential(unit, repetitions=(*request["tile"], 1), exit_planes=1)
         thickness = float(unit.slice_thickness[0])
-    position = None
+    position, positions = None, request.get("positions")
     if request["beam"] == "probe":
-        position = request["position"] or [tiled.extent[0] / 2, tiled.extent[1] / 2]
+        position = None if positions else request["position"] or [tiled.extent[0] / 2, tiled.extent[1] / 2]
         probe = abtem.Probe(
             energy=request["energy"], semiangle_cutoff=request["semiangle"],
             defocus=request["defocus"], Cs=request["cs"],
         )
-        waves = probe.multislice(tiled, scan=abtem.CustomScan([position]), max_batch=1)
+        waves = probe.multislice(tiled, scan=abtem.CustomScan(positions or [position]), max_batch=1)
     else:
         waves = abtem.PlaneWave(energy=request["energy"]).multislice(tiled)
     waves = _compute(waves, request["workers"], 0.3, 0.65, "Propagating through the slices")
     array = np.asarray(waves.array, np.complex64)
     if request["beam"] == "probe":
-        array = array.squeeze(axis=-3)  # the single probe position
-    assert array.ndim == (4 if configs else 3), array.shape
+        # abTEM's [..., plane, position, x, y]: the single position dropped, or (along a line) the
+        # position axis put before the planes, [..., position, plane, x, y].
+        array = np.moveaxis(array, -3, -4) if positions else array.squeeze(axis=-3)
+    assert array.ndim == (4 if configs else 3) + (1 if positions else 0), array.shape
     np.save(Path(request["folder"]) / "wave.npy", array)
     first = array[0] if configs else array  # the incident wave is the same in every configuration
-    incident = float((np.abs(first[0]) ** 2).sum())
+    # The incident plane (of the first position along a line: every probe carries the same total).
+    incident = float((np.abs(first[0, 0] if positions else first[0]) ** 2).sum())
     return {
         "shape": list(array.shape),
         "configs": configs,

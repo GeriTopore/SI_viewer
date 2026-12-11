@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DisplayParams } from "../viewer/renderer";
 import { downloadBlob, safeFileName } from "../download";
 import type { VolumeData, VolumeMode, VolumeScene, VolumeView as ViewPreset } from "../volume3d/scene";
-import { useVolume3d, type Volume3dState } from "../state/volume3d";
+import { VOLUME_DEFAULTS, useVolume3d, type Volume3dState } from "../state/volume3d";
 import { slabNormal, type Slab } from "../volume3d/slab";
 
 export type Volume = VolumeData;
@@ -105,16 +105,34 @@ function ValueBox({ value, text, onCommit, placeholder, unit }: {
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi);
 
-// A 3D view's state before it is changed (see ``stateKey``).
-const DEFAULTS: Volume3dState = {
-  mode: "volume", view: "3D", perspective: false, opacity: 0.5, threshold: DEFAULT_THRESHOLD,
-  depthChosen: DEFAULT_DEPTH, slabAngle: 0, slabChosen: null, slabCentre: null, showBox: true, showSlice: true, camera: null,
-};
+// The views a 2D cross-section has (a mean along y, along x, or along the slab's normal).
+export type SectionView = "xz" | "yz" | "Slab";
+const SECTION_VIEWS = VIEWS.filter((v): v is (typeof VIEWS)[number] & { key: SectionView } => v.key !== "xy");
+const DIMS = [
+  { key: "2d", label: "2D", title: "A cross-section: the mean along the view" },
+  { key: "3d", label: "3D", title: "The volume in 3D" },
+] as const;
 
-/** A multislice reconstruction as a 3D volume: a maximum intensity projection
- * or an alpha-composited volume, drawn with the slice viewer's contrast and
- * colormap, the current ``slice`` outlined. */
-export function VolumeView({ volume, spacing, units, display, slice, onSlab, stateKey, name }: {
+/** What the 2D cross-section shows: the view, the slab's angle (degrees) and
+ * the slab (null: All), and the buttons it puts first in its bar. */
+export interface SectionProps {
+  view: SectionView;
+  angle: number;
+  slab: Slab | null;
+  controls: ReactNode;
+}
+
+/** A stack of slices through the thickness, as a 2D cross-section (default:
+ * ``section`` draws it) or as a 3D volume: a maximum intensity projection or
+ * an alpha-composited volume, drawn with the slice viewer's contrast and
+ * colormap, the current ``slice`` outlined. Both share the view and the slab. */
+export function VolumeView({ volume, spacing, units, display, slice, onSlab, stateKey, name, box, section, error: loadError }: {
+  /** Why the volume couldn't be loaded (shown in its place; the controls stay). */
+  error?: string | null;
+  /** The region's true size [x, y, z] (the extent while there is no volume: the 2D view). */
+  box?: [number, number, number];
+  /** Draws the 2D cross-section. */
+  section?: (p: SectionProps) => ReactNode;
   /** The saved PNG's file name (without .png). */
   name?: string;
   /** null while loading. data index = z * height * width + y * width + x. */
@@ -136,8 +154,10 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
   const [error, setError] = useState<string | null>(null);
   const [saved] = useState(() => (stateKey ? useVolume3d.getState().byId[stateKey] : undefined));
   const keep = (patch: Partial<Volume3dState>) => {
-    if (stateKey) useVolume3d.getState().patch(stateKey, patch, DEFAULTS);
+    if (stateKey) useVolume3d.getState().patch(stateKey, patch, VOLUME_DEFAULTS);
   };
+  const [dims, setDims] = useState<"2d" | "3d">(saved?.dims ?? "2d");
+  const three = dims === "3d";
   // Volume first: a MIP over many slices saturates in the slice view's contrast.
   const [mode, setMode] = useState<VolumeMode>(saved?.mode ?? "volume");
   const [view, setView] = useState<ViewPreset>(viewOf(saved?.view));
@@ -151,7 +171,9 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
   // The settings panel (the sliders), folded at first.
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // The scene only while 3D is shown.
   useEffect(() => {
+    if (!three) return undefined;
     let stale = false;
     import("../volume3d/scene")
       .then(({ createVolumeScene }) => {
@@ -166,12 +188,12 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
       sceneRef.current?.dispose();
       sceneRef.current = null;
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [three]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The true size, [x, y, z].
-  const extent = volume
-    ? [volume.width * spacing[2], volume.height * spacing[1], volume.depth * spacing[0]]
-    : null;
+  // The true size, [x, y, z]: the volume's in 3D, the region's in 2D.
+  const extent = three
+    ? volume ? [volume.width * spacing[2], volume.height * spacing[1], volume.depth * spacing[0]] : null
+    : box ?? null;
   // By default the depth is no longer than the larger side of the image.
   const depthDefault = extent && extent[2] > 0
     ? Math.min(1, Math.max(MIN_DEPTH, Math.max(extent[0], extent[1]) / extent[2]))
@@ -186,8 +208,8 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
   const [slabCentre, setSlabCentre] = useState<number | null>(saved?.slabCentre ?? null);
   // The settings are kept as they change (the camera as it moves).
   useEffect(() => {
-    keep({ mode, view, perspective, opacity, threshold, depthChosen, slabAngle, slabChosen, slabCentre, showBox, showSlice });
-  }, [stateKey, mode, view, perspective, opacity, threshold, depthChosen, slabAngle, slabChosen, slabCentre, showBox, showSlice]); // eslint-disable-line react-hooks/exhaustive-deps
+    keep({ dims, mode, view, perspective, opacity, threshold, depthChosen, slabAngle, slabChosen, slabCentre, showBox, showSlice });
+  }, [stateKey, dims, mode, view, perspective, opacity, threshold, depthChosen, slabAngle, slabChosen, slabCentre, showBox, showSlice]); // eslint-disable-line react-hooks/exhaustive-deps
   const [nx, nz] = slabNormal((slabAngle * Math.PI) / 180);
   const nExtent = extent ? Math.abs(nx) * extent[0] + Math.abs(nz) * extent[1] : 0;
   const voxel = Math.min(spacing[1], spacing[2]);
@@ -217,12 +239,14 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
   };
   const chooseView = (key: ViewPreset) => {
     setView(key);
-    // A view along a thin slab: its mean, as a projection of the slab.
+    // A view along a thin slab: its mean, as a projection of the slab (the 2D view is a mean).
     if (key === "Slab" && slabAll && canSlab) {
       setSlabChosen(sideSlab(units, voxel));
-      setMode("mean");
+      if (three) setMode("mean");
     }
   };
+  // The 2D view's: xz unless the view is one it has.
+  const sectionView: SectionView = SECTION_VIEWS.some((v) => v.key === view) ? (view as SectionView) : "xz";
 
   const spacingKey = spacing.join();
   useEffect(() => {
@@ -273,9 +297,131 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
     sceneRef.current?.setSlice(slice);
   }, [ready, slice, volume]);
 
-  const message = error ?? (volume ? null : "Loading volume…");
+  const message = error ?? loadError ?? (volume ? null : "Loading volume…");
   // The data value the threshold is at: t = ((v - lo) / (hi - lo)) ** gamma.
   const thresholdValue = lo + threshold ** (1 / Math.max(gamma, 1e-3)) * (hi - lo);
+  const dimsButtons = (
+    <div className="segmented" role="group" aria-label="2D or 3D">
+      {DIMS.map(({ key, label, title }) => (
+        <button
+          key={key}
+          type="button"
+          className={dims === key ? "active" : undefined}
+          aria-pressed={dims === key}
+          onClick={() => setDims(key)}
+          title={title}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const viewButtons = (
+    <div className="segmented" role="group" aria-label="View">
+      {(three ? VIEWS : SECTION_VIEWS).map(({ key, label, title }) => (
+        <button
+          key={key}
+          type="button"
+          className={(three ? view : sectionView) === key ? "active" : undefined}
+          aria-pressed={(three ? view : sectionView) === key}
+          onClick={() => chooseView(key)}
+          title={title}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const slabRows = canSlab && (
+    <>
+      <label className="volume-view-slider">
+        Slab
+        <input
+          type="range"
+          min={0}
+          max={1}
+          step={0.005}
+          value={slabAll ? 1 : sliderFromSlab(slabWidth, voxel, nExtent)}
+          onChange={(e) => {
+            const s = Number(e.target.value);
+            setSlabChosen(s >= ALL_AT ? null : slabFromSlider(s, voxel, nExtent));
+          }}
+        />
+        <ValueBox
+          value={slabAll ? null : slabWidth}
+          text={compact}
+          placeholder="All"
+          unit={units}
+          // Empty, or the whole extent: All.
+          onCommit={(v) => setSlabChosen(v === null || v <= 0 || v >= nExtent * ALL_AT ? null : Math.max(v, voxel))}
+        />
+      </label>
+      {!slabAll && (
+        <label className="volume-view-slider">
+          at
+          <input
+            type="range"
+            min={slabWidth / 2}
+            max={nExtent - slabWidth / 2}
+            step={nExtent / 1000}
+            value={slabAt}
+            onChange={(e) => setSlabCentre(Number(e.target.value))}
+          />
+          <ValueBox
+            value={slabAt}
+            text={compact}
+            unit={units}
+            onCommit={(v) => setSlabCentre(v === null ? null : clamp(v, slabWidth / 2, nExtent - slabWidth / 2))}
+          />
+        </label>
+      )}
+      {(!slabAll || (!three && sectionView === "Slab")) && (
+        <label className="volume-view-slider">
+          Angle
+          <input
+            type="range"
+            min={-90}
+            max={90}
+            step={0.1}
+            value={slabAngle}
+            onChange={(e) => turnSlab(Number(e.target.value))}
+          />
+          <ValueBox
+            value={slabAngle}
+            text={(v) => v.toFixed(1)}
+            unit="°"
+            // Any angle: the same slab as one in −90°–90° (a half turn
+            // gives the same planes).
+            onCommit={(v) => turnSlab(v === null ? 0 : (((v + 90) % 180) + 180) % 180 - 90)}
+          />
+        </label>
+      )}
+    </>
+  );
+  const settingsPanel = (body: ReactNode) => (
+    // The sliders: a panel over the view's top right, folded at first,
+    // see-through until pointed at (as the main viewer's Layers).
+    <div className="layers-panel volume-view-settings">
+      <button className="layers-header" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}>
+        <span>{settingsOpen ? "▾" : "▸"} Settings</span>
+      </button>
+      {settingsOpen && <div className="volume-view-settings-body">{body}</div>}
+    </div>
+  );
+
+  if (!three) {
+    return (
+      <div className={`volume-view volume-view-2d${settingsOpen ? " settings-open" : ""}`}>
+        {section?.({
+          view: sectionView,
+          angle: slabAngle,
+          slab,
+          controls: <>{dimsButtons}{viewButtons}</>,
+        })}
+        {canSlab && settingsPanel(slabRows)}
+      </div>
+    );
+  }
   return (
     <div className={settingsOpen ? "volume-view settings-open" : "volume-view"}>
       <div className="volume-view-canvas" ref={hostRef} />
@@ -290,20 +436,8 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
       )}
       <div className="volume-view-controls">
         <div className="volume-view-row">
-          <div className="segmented" role="group" aria-label="View">
-            {VIEWS.map(({ key, label, title }) => (
-              <button
-                key={key}
-                type="button"
-                className={view === key ? "active" : undefined}
-                aria-pressed={view === key}
-                onClick={() => chooseView(key)}
-                title={title}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {dimsButtons}
+          {viewButtons}
           <div className="segmented" role="group" aria-label="Render mode">
             {MODES.map(({ key, label }) => (
               <button
@@ -362,13 +496,7 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
           </button>
         </div>
       </div>
-      {/* The sliders: a panel over the view's top right, folded at first,
-          see-through until pointed at (as the main viewer's Layers). */}
-      <div className="layers-panel volume-view-settings">
-        <button className="layers-header" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}>
-          <span>{settingsOpen ? "▾" : "▸"} Settings</span>
-        </button>
-        {settingsOpen && <div className="volume-view-settings-body">
+      {settingsPanel(<>
           <label className="volume-view-slider">
             Threshold
             <input
@@ -407,70 +535,7 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
               onCommit={(v) => setDepthChosen(v === null ? DEFAULT_DEPTH : clamp(v, MIN_DEPTH, 1))}
             />
           </label>
-          {canSlab && (
-            <label className="volume-view-slider">
-              Slab
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.005}
-                value={slabAll ? 1 : sliderFromSlab(slabWidth, voxel, nExtent)}
-                onChange={(e) => {
-                  const s = Number(e.target.value);
-                  setSlabChosen(s >= ALL_AT ? null : slabFromSlider(s, voxel, nExtent));
-                }}
-              />
-              <ValueBox
-                value={slabAll ? null : slabWidth}
-                text={compact}
-                placeholder="All"
-                unit={units}
-                // Empty, or the whole extent: All.
-                onCommit={(v) => setSlabChosen(v === null || v <= 0 || v >= nExtent * ALL_AT ? null : Math.max(v, voxel))}
-              />
-            </label>
-          )}
-          {canSlab && !slabAll && (
-            <label className="volume-view-slider">
-              at
-              <input
-                type="range"
-                min={slabWidth / 2}
-                max={nExtent - slabWidth / 2}
-                step={nExtent / 1000}
-                value={slabAt}
-                onChange={(e) => setSlabCentre(Number(e.target.value))}
-              />
-              <ValueBox
-                value={slabAt}
-                text={compact}
-                unit={units}
-                onCommit={(v) => setSlabCentre(v === null ? null : clamp(v, slabWidth / 2, nExtent - slabWidth / 2))}
-              />
-            </label>
-          )}
-          {canSlab && !slabAll && (
-            <label className="volume-view-slider">
-              Angle
-              <input
-                type="range"
-                min={-90}
-                max={90}
-                step={0.1}
-                value={slabAngle}
-                onChange={(e) => turnSlab(Number(e.target.value))}
-              />
-              <ValueBox
-                value={slabAngle}
-                text={(v) => v.toFixed(1)}
-                unit="°"
-                // Any angle: the same slab as one in −90°–90° (a half turn
-                // gives the same planes).
-                onCommit={(v) => turnSlab(v === null ? 0 : (((v + 90) % 180) + 180) % 180 - 90)}
-              />
-            </label>
-          )}
+          {slabRows}
           {mode === "volume" && (
             <label className="volume-view-slider">
               Opacity
@@ -489,8 +554,7 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
               />
             </label>
           )}
-        </div>}
-      </div>
+      </>)}
     </div>
   );
 }

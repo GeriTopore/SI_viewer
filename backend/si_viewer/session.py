@@ -66,6 +66,10 @@ def _is_element_map(signal, kind: DatasetKind) -> bool:
     return signal.metadata.General.get_item("title", "") in elements.keys()
 
 
+# Stack axes that run through the sample thickness (see ``Dataset.is_depth_stack``).
+DEPTH_AXIS_NAMES = ("depth", "z")
+
+
 def is_ptycho(signal, kind: DatasetKind) -> bool:
     """A stack of slices through the sample thickness (e.g. a multislice
     ptychography reconstruction): an ImageJ z-stack, whose stack axis the
@@ -270,7 +274,8 @@ class Dataset:
     # The survey image of a spectrum imaging run: {"regions": the rectangles
     # GMS drew on it (see io/dm_experiment.py)}.
     survey: dict | None = None
-    # Slices through the sample thickness (see ``is_ptycho``): shown with a 3D view.
+    # A ptychography reconstruction's slices (see ``is_ptycho``; any depth
+    # stack gets the cross-section and 3D view: ``is_depth_stack``).
     ptycho: bool = False
     # DPC images ("dpc"): how they were made: {"inputs": {"A": id, ...},
     # "normalise", "theta" (degrees), "mirror", "output": "x" |
@@ -493,6 +498,18 @@ class Dataset:
             return None
         return str(q) if q else None
 
+    @property
+    def is_depth_stack(self) -> bool:
+        """Slices or planes through the sample thickness (a ptychography
+        reconstruction, a simulated potential or wave): a stack whose axis is
+        named "depth" or "z". Shown with a cross-section and 3D view."""
+        if self.ptycho:
+            return True
+        if self.kind is not DatasetKind.STACK:
+            return False
+        (axis,) = self.signal.axes_manager.navigation_axes
+        return str(axis.name).lower() in DEPTH_AXIS_NAMES
+
     def summary(self) -> dict:
         from .processing.element_maps import MapOptions
         from .processing.eels import eels_info, microscope_info
@@ -561,6 +578,7 @@ class Dataset:
             "derived_from": self.derived_from,
             "survey": self.survey,
             "ptycho": self.ptycho,
+            "depth": self.is_depth_stack,
             "dpc": self.dpc,
             "pca": self.pca,
             "curve_model": self.curve_model,

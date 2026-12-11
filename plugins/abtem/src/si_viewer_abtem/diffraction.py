@@ -25,7 +25,10 @@ from pydantic import BaseModel, Field
 from . import engine
 from .ctfs import ANGSTROM_PER_MM, set_sweep_axis
 from .potentials import MAX_GPTS, MAX_STACK_BYTES, configs_of, normalized
-from .runs import ANGSTROM_PER_UM, clear_unfinished, exit_planes_of, finish_run, max_semiangle, new_run, thickness_axis
+from .runs import (  # noqa: F401 - ProbeLine, line_positions, MAX_LINE_POINTS: kept importable from here
+    ANGSTROM_PER_UM, MAX_LINE_POINTS, ProbeLine, clear_unfinished, exit_planes_of, finish_run, line_positions, max_semiangle,
+    new_run, position_axis, thickness_axis,
+)
 from .stem import MAX_TILE, QUANTITY, RESULT_PATTERNS, add_signal, pattern_shape, set_k_axes
 
 CBED_KIND = "cbed"  # also the result of a CBED pattern (before: a "cbed" run item, its pattern "cbed-pattern")
@@ -49,11 +52,13 @@ class SaedSettings(BaseModel):
 
 class CbedSettings(BaseModel):
     """A probe formed by a CTF of the project, at ``position`` (Å on the tiled
-    cell; None: its centre) through the potential. With ``thickness_step``, the
-    pattern is kept after every that many slices."""
+    cell; None: its centre), or at each position along ``line``, through the
+    potential. With ``thickness_step``, the pattern is kept after every that
+    many slices."""
 
     ctf: str
     position: list[float] | None = Field(None, min_length=2, max_length=2)
+    line: ProbeLine | None = None
     tile: list[int] = Field(default=[1, 1], min_length=2, max_length=2)
     thickness_step: int | None = Field(None, ge=1)  # slices
     max_angle: float | None = Field(None, gt=0, le=1000)  # mrad; None: the sampling's limit
@@ -209,8 +214,15 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         if max(tiled) > MAX_GPTS:
             raise HTTPException(422, f"{tiled[0]} × {tiled[1]} pixels: the limit is {MAX_GPTS} per side")
         extent = [n * p for n, p in zip(tiled, pixel)]
-        position = body.position or [e / 2 for e in extent]
-        if not all(0 <= p <= e for p, e in zip(position, extent)):
+        position, distances = body.position or [e / 2 for e in extent], None
+        positions = [position]
+        if body.line is not None:
+            try:
+                positions, distances = line_positions(body.line)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            position = None
+        if not all(0 <= p <= e for xy in positions for p, e in zip(xy, extent)):
             raise HTTPException(422, f"Position: within {extent[0]:.1f} × {extent[1]:.1f} Å")
         slices = source.plugin["settings"]["slices"]
         exit_planes = []
@@ -218,7 +230,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             exit_planes = exit_planes_of(slices, body.thickness_step)
             if len(exit_planes) < 2:
                 raise HTTPException(422, f"Every: 1 to {slices // 2} slices")
-        too_big(pattern_shape(lens.energy_kv, max_angle, tiled, pixel), max(len(exit_planes), 1))
+        too_big(pattern_shape(lens.energy_kv, max_angle, tiled, pixel), max(len(exit_planes), 1) * len(positions))
 
         if not run_under_way():
             clear_unfinished(entry.path)
@@ -226,6 +238,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         wanted = {
             "energy_kv": lens.energy_kv, "semiangle": lens.semiangle, "defocus": lens.defocus, "cs_um": lens.cs_um,
             "ctf": ctf.id, "ctf_title": ctf.title, "ctf_settings": lens.model_dump(), "tile": body.tile, "position": position,
+            "line": body.line.model_dump() if body.line else None,
             "max_angle": max_angle, "thickness_step": body.thickness_step, "potential": potential_settings,
         }
         request = {
@@ -240,7 +253,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             "c12": lens.astigmatism,
             "phi12": math.radians(lens.astigmatism_angle),
             "tile": body.tile,
-            "position": position,
+            "positions": positions,
             "exit_planes": exit_planes,
             "max_angle": max_angle,
             "workers": max(1, (os.cpu_count() or 2) - 2),
@@ -253,14 +266,16 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             if current is None:
                 shutil.rmtree(folder, ignore_errors=True)
                 raise ValueError("The potential was deleted during the run")
-            axes = thickness_axis(result["thicknesses"])
+            # The position along a line first, then the thickness: the stack's frames in C order.
+            along = position_axis(distances) if distances else []
+            axes = along + thickness_axis(result["thicknesses"])
             settings = {
                 **wanted,
                 "result": CBED_KIND,
                 "model": model.id,
                 "potential_id": source.id,
                 "run": f"runs/{run_id}",
-                # patterns.npy is [kx, ky], or [plane, kx, ky] with a thickness range.
+                # patterns.npy is [kx, ky], with [position, plane, …] before them along a line / with a thickness range.
                 "gpts": result["gpts"],
                 "pattern_shape": result["shape"][-2:],
                 "configs": result["configs"],
@@ -276,9 +291,10 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
                 "model": model.plugin["settings"]["file"],
                 "outputs": {"patterns": PATTERNS_NPY},
                 "axes": {
-                    "order": (["plane"] if axes else []) + ["kx", "ky"],
+                    "order": (["position"] if distances else []) + (["plane"] if result["thicknesses"] else []) + ["kx", "ky"],
                     "k_sampling": result["k_sampling"], "angular_sampling": result["angular_sampling"], "k_units": "1/Å",
-                    **({"thicknesses": axes[0]["values"]} if axes else {}),
+                    **({"thicknesses": result["thicknesses"]} if result["thicknesses"] else {}),
+                    **({"positions": positions} if distances else {}),
                 },
                 **{k: settings[k] for k in ("gpts", "pattern_shape", "configs", "slices", "abtem")},
             })
@@ -286,8 +302,9 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             # nothing else). Projects from before keep a CBED run item with the pattern under it.
             made = None
             try:
+                patterns = np.load(final / PATTERNS_NPY)
                 signal = pattern_signal(
-                    np.load(final / PATTERNS_NPY), result["k_sampling"], lens.energy_kv,
+                    patterns.reshape(-1, *patterns.shape[-2:]) if patterns.ndim > 3 else patterns, result["k_sampling"], lens.energy_kv,
                     f"{title} · 0–{max_angle:g} mrad", lens.semiangle,
                 )
                 if axes:

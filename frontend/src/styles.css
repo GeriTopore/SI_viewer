@@ -7284,3 +7284,17 @@ body.propagating .process-tree-body {
 .volume-view-settings .volume-view-slider .volume-view-unit { color: #8b93a1; }
 .volume-view-reset { padding: 3px 7px; font-size: 11px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
 .volume-view-size { position: absolute; left: 8px; bottom: 4px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }
+/* The 2D cross-section: its bar (2D / 3D, views, contrast) clear of the Settings panel, the section, the readout bar. */
+.volume-view-2d { background: var(--panel); }
+.depth-section { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.depth-section-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 130px 4px 8px; font-size: 11px; }
+.volume-view.settings-open .depth-section-bar { padding-right: 304px; }
+.depth-section-bar .segmented button { font-size: 11px; }
+.depth-section-plot { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--viewport); }
+.depth-section-canvas { position: absolute; transform-origin: 0 0; image-rendering: pixelated; touch-action: none; }
+.depth-section-message { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; }
+.depth-section-axis { position: absolute; left: 0; top: 0; z-index: 1; background: var(--panel); pointer-events: none; font-size: 10px; font-variant-numeric: tabular-nums; }
+.depth-section-axis text { fill: var(--muted); }
+.depth-section-axis line { stroke: var(--muted); }
+.depth-section .scale-bar { z-index: 1; }
+.depth-section > .readout { flex: none; padding: 3px 8px 4px; }

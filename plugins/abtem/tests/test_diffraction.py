@@ -74,6 +74,9 @@ planes = request.get("exit_planes") or []
 if sys.argv[-2] == "cbed":
     tx, ty = request["tile"]
     array = np.stack([BASE + 1000 * k for k in range(len(planes))]) if planes else BASE
+    count = len(request["positions"])
+    if count > 1:  # [position, plane, kx, ky], 10000 × the position's number added
+        array = np.stack([array + 10000 * n for n in range(count)])
     np.save(folder / "patterns.npy", array)
     print(json.dumps({"result": {
         "shape": list(array.shape), "configs": request.get("phonon_configs") or 0, "k_sampling": [0.05, 0.04], "angular_sampling": [1.0, 0.8],
@@ -248,7 +251,7 @@ def test_a_cbed_run_makes_a_pattern(setup):
     request = json.loads(seen.read_text())
     assert request["energy"] == 200e3 and request["semiangle"] == 20 and request["defocus"] == 30 and request["cs"] == 2e4
     assert request["tile"] == [1, 1] and request["exit_planes"] == [] and request["max_angle"] == default_angle(200, 0.05)
-    assert request["position"] == pytest.approx([0.2, 0.3])  # the cell's centre
+    assert request["positions"] == [pytest.approx([0.2, 0.3])]  # the cell's centre
     s = run["plugin"]["settings"]
     assert s["result"] == "cbed" and s["energy_kv"] == 200 and s["position"] == pytest.approx([0.2, 0.3]) and s["sweep"] == []
     assert s["ctf"] == ctf and s["pattern_shape"] == [5, 7] and s["k_sampling"] == [0.05, 0.04] and s["angular_sampling"] == [1.0, 0.8]
@@ -280,16 +283,39 @@ def test_a_cbed_thickness_range_is_a_stack(setup):
     assert done["status"] == "done", done["error"]
     shown = _by_id(done)[done["result"]["dataset_id"]]
     request = json.loads(seen.read_text())
-    assert request["exit_planes"] == [1, 3, 5] and request["position"] == [0.1, 0.5] and request["tile"] == [2, 1] and request["max_angle"] == 50
+    assert request["exit_planes"] == [1, 3, 5] and request["positions"] == [[0.1, 0.5]] and request["tile"] == [2, 1] and request["max_angle"] == 50
     assert shown["kind"] == "stack" and shown["plugin"]["stack"]["start"] == "last" and shown["plugin"]["stack"]["frame"] == "t"
     signal = client.app.state.session.datasets[shown["id"]].signal
     assert signal.data.shape == (3, 7, 5) and signal.data[2, 6, 0] == 2000
     assert shown["plugin"]["settings"]["sweep"][0]["values"] == [2.0, 4.0, 6.0] and shown["plugin"]["settings"]["gpts"] == [8, 3]
 
 
+def test_cbed_along_a_line_is_a_stack_over_position_and_thickness(setup):
+    client, model, _, file_id, seen = setup
+    potential = _potential(client, model)
+    ctf = _ctf(client, file_id, semiangle=20)
+    line = {"start": [0.1, 0.1], "end": [0.7, 0.1], "step": 0.2}
+    done = _wait(client, _cbed(client, potential, ctf, thickness_step=2, line=line, tile=[2, 1]).json())
+    assert done["status"] == "done", done["error"]
+    shown = _by_id(done)[done["result"]["dataset_id"]]
+    request = json.loads(seen.read_text())
+    # The start, then every 0.2 Å: the end too (0.6 Å is three steps).
+    assert request["positions"] == [pytest.approx([x, 0.1]) for x in (0.1, 0.3, 0.5, 0.7)]
+    s = shown["plugin"]["settings"]
+    assert s["position"] is None and s["line"] == line
+    assert [a["name"] for a in s["sweep"]] == ["s", "t"] and s["sweep"][0]["values"] == pytest.approx([0, 0.2, 0.4, 0.6])
+    signal = client.app.state.session.datasets[shown["id"]].signal
+    # Frames in C order [position, thickness]: position 1, plane 2 is frame 5.
+    assert signal.data.shape == (12, 7, 5) and signal.data[5, 6, 0] == 12000
+
+
 @pytest.mark.parametrize("bad", [
     {"thickness_step": 0}, {"thickness_step": 4}, {"max_angle": 0}, {"max_angle": 500}, {"tile": [0, 1]}, {"tile": [65, 1]},
     {"position": [0.5, 0.1]}, {"position": [-0.1, 0.1]}, {"position": [0.1]}, {"ctf": "nope"},
+    {"line": {"start": [0.1, 0.1], "end": [0.15, 0.1], "step": 0.2}},  # shorter than a step
+    {"line": {"start": [0.0, 0.0], "end": [0.4, 0.6], "step": 0.001}},  # too many positions
+    {"line": {"start": [0.1, 0.1], "end": [0.1, 0.9], "step": 0.2}},  # leaves the cell
+    {"line": {"start": [0.1, 0.1], "end": [0.3, 0.1], "step": 0}},
 ])
 def test_bad_cbed_settings(setup, bad):
     client, model, project, file_id, _ = setup
@@ -433,3 +459,8 @@ def test_real_abtem_saed_and_cbed_of_silicon(tmp_path, monkeypatch):
     patterns = np.load(stack_folder / "patterns.npy")
     assert patterns.dtype == np.float32 and 0.95 < patterns.sum(axis=(1, 2)).max() <= 1.001
     np.testing.assert_allclose(patterns[-1], np.load(single_folder / "patterns.npy"), rtol=1e-4, atol=1e-7)
+    # Along a line: [position, plane, kx, ky], the centre's patterns where the probe is at the centre.
+    line_folder, line = worker("cbed", **{**probe, "positions": [[cell / 4, cell / 2], [cell / 2, cell / 2]]}, exit_planes=[0, 2])
+    along = np.load(line_folder / "patterns.npy")
+    assert line["shape"] == [2, 2, *saed["shape"]] and along.shape == (2, 2, *saed["shape"])
+    np.testing.assert_allclose(along[1], patterns, rtol=1e-4, atol=1e-7)

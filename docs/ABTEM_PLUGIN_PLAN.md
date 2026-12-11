@@ -503,21 +503,15 @@ Each phase ends with something usable.
   restarts if it stops. Works round abTEM 1.0.11's `to_diffraction_patterns`
   ignoring `gpts` by setting the grid first. Checked: the profile equals
   −sin χ to 1e-4. Next: apply a CTF to HRTEM runs and exit waves.
-- Cross-section (built): a *Cross-section* bottom tab on the plugin's stacks
-  (Potential, wave Intensity and Phase) cuts every plane along the selected
-  profile line (`POST /stacks/{id}/section`, linear interpolation that wraps
-  at the cell edges, the line's width averaged, the stack's filter applied).
-  While the tab is shown, the image has an x–z and a y–z line (fixed profile
-  lines: through the centre at first, full length, moving only across, never
-  deleted; hidden when the tab is left, kept with their position). *x–z* and
-  *y–z* pick which one the section follows; another drawn line can be picked
-  from the list. Depth runs down from the entrance surface; shown at true
-  aspect or stretched (*Fill*), in the view's colormap (a phase in the
-  circular one). The wheel zooms (up to ×64), dragging pans, a double-click
-  resets. The line tool stays on a plugin tab while lines are dragged. The core
-  gained fixed profile lines (`ProfileLine.fixed`) and, in the plugin host,
-  `useLines`, `getLines`, `addLine`, `updateLine`, `selectLine`,
-  `useColormap` and `colormapLut`.
+- Cross-section: the core's (2026-12-11, user: universal over one-off). The
+  plugin's stacks through depth (Potential, wave Intensity and Phase: stack
+  axis "z") are depth stacks, so they get the core *Cross-section* tab that
+  ptychography slices have (2D mean section by default, 3D view; see
+  `docs/plan/phase-imaging.md` §4.27b). The plugin's own tab, its
+  `POST /stacks/{id}/section`, the host's line / contrast / PNG entries and
+  the core's fixed profile lines were removed. Not carried over: thickness
+  sweeps (stack axis "t") have no cross-section now. Wave and HRTEM phase
+  outputs start in the phase colormap.
 
 ### Phase 5: diffraction
 
@@ -552,6 +546,47 @@ Each phase ends with something usable.
   by clicks (or a drag) there, in the middle tile; *Site* puts it on the
   model's atom column of a kind ("Mo", "2 S", from `/structures/{model}/atoms`)
   nearest the tiled cell's centre.
+- *Probe positions along a line* (planned 2026-12-10, user; CBED first, then
+  the Wavefunction's probe):
+  - Position is *Point* or *Line*. A line is `{start: [x, y], end: [x, y],
+    step}` in Å on the tiled cell (the frame `position` uses); the
+    positions are start + k·step along it, k = 0…⌊length/step⌋ (the end
+    only when the length is a whole number of steps), at most
+    `MAX_LINE_POINTS` (64). The backend computes them (one source of truth)
+    and stores `line` in the settings (`position` null).
+  - In the viewer: a `line` kind of plugin view rect (core `viewRects.tsx`,
+    beside `point`): drawn as an arrow start → end with a dot at each
+    position (the spec gives them, `points(d)` in data px); while picked,
+    a press sets the start and dragging sets the end. Drawn on the
+    potential's one-cell view in the middle tile, as the Pick point is
+    (shortcut: a typed line longer than the cell is clipped there).
+  - CBED result: one CBED object, a stack with sweep axes position
+    (`param: "position"`, name `s`, Å along the line) and thickness when
+    both, flat C order [s, t] (worker array [config, plane, position, kx,
+    ky] → mean over configs → [position, plane, kx, ky]); size checked as
+    patterns × positions × planes.
+  - Wavefunction (built): `WaveSettings.line` (a probe only); the worker
+    scans the line's positions (`CustomScan`) and saves `wave.npy` as
+    [position, plane, x, y] (after any config axis); Intensity and Phase
+    are sweep stacks over s then depth z (plane 0 the incident wave),
+    opening on the last frame; size checked × positions. Each position is
+    shown with its probe at the centre of the (periodic) tiled cell, rolled
+    by whole pixels (user, 2026-12-11), so the frames along s don't move;
+    `wave.npy` keeps the waves as computed. The form has the
+    same *Point / Line* switch (typed: its point has no Pick either).
+    `ProbeLine`, `line_positions`, `position_axis` live in `runs.py`.
+  - Built and checked (2026-12-11): CBED and Wavefunction lines on 8768 in
+    MoS2 features (an 8-position CBED line; a 4-position probe line, 64
+    frames s × z, 8 s); real abTEM: each line position equals a
+    single-position run (wave and intensity scale).
+- *Example: probe channelling in Si [110]* (2026-12-11, user; after the
+  abTEM-legacy notebook `probe_propagation_Si.ipynb`), project
+  `examples/abtem/Si channelling`: model [110] × (2, 2, 132), 15.4 × 10.9 ×
+  1014 Å; potential 0.05 Å, 0.384 Å slices, Kirkland, no phonons; probe 200
+  kV, 10 mrad, Δf 450 Å, Cs 1 mm on a Si column, kept at every slice (2642
+  planes). The Cross-section tab (2D, a thin slab through the column) shows
+  the probe channelling. Differs from the notebook: 0.05 Å sampling (under 2 GB), no
+  focal spread. Not built: intensity vs depth on chosen columns.
 - *PACBED* on a pixelated run's 4D-STEM data (`POST /patterns/{id}/pacbed`):
   the mean over every scan position, computed in the plugin from the lazily
   loaded patterns, an image under it (label *PACBED*) with the same calibration.

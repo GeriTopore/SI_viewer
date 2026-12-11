@@ -2,11 +2,9 @@ import React, { useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
-import { allDatasets, initialColormap, objectLabels, useDatasets, useUnlisted } from "../state/datasets";
+import { allDatasets, objectLabels, useDatasets, useUnlisted } from "../state/datasets";
 import { logShown, useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
-import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
-import { colormapLut } from "../viewer/colormaps";
 import { useUi, type BottomTab, type BrowserPick } from "../state/ui";
 import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
 import { useImagePreviews, type ImagePreview } from "./imagePreviews";
@@ -118,19 +116,6 @@ export interface PluginHost {
   /** Follow a job already started (for example, after a page reload). */
   followJob: (job: JobSummary, onUpdate?: (job: JobSummary) => void) => Promise<JobSummary>;
   cancelJob: (id: string) => Promise<JobSummary>;
-  /** The profile lines drawn on a view (a stack's view key is its id), and the selected one. */
-  useLines: (view: string) => { lines: ProfileLine[]; selected: string | null };
-  /** The same, read once (outside rendering). */
-  getLines: (view: string) => { lines: ProfileLine[]; selected: string | null };
-  /** Draw a profile line on a view and select it (``fixed``: along an axis,
-   * moving only across it, never deleted). Returns its id. */
-  addLine: (view: string, geometry: LineGeometry, extra?: Partial<Pick<ProfileLine, "name" | "fixed" | "visible">>) => string;
-  /** Change a line (its visibility, for example). */
-  updateLine: (view: string, id: string, patch: Partial<ProfileLine>) => void;
-  selectLine: (view: string, id: string) => void;
-  /** The colormap a dataset's view uses, and colormaps as 256 × RGBA8 lookup tables. */
-  useColormap: (d: DatasetSummary) => string;
-  colormapLut: (name: string) => Uint8Array;
   /** A rectangle drawn on the views of some datasets (while one of the
    * plugin's processes is shown), moved and resized there. */
   addViewRect: (rect: PluginViewRect) => void;
@@ -159,16 +144,6 @@ export interface PluginHost {
   useImageLog: (d: DatasetSummary) => boolean;
   /** Show ``id`` as log10 or linear; its contrast is redone. */
   setImageLog: (id: string, log: boolean) => void;
-}
-
-const useLines = (view: string) => {
-  const { lines, selected } = useViewProfiles(view);
-  return { lines, selected };
-};
-
-function useColormap(d: DatasetSummary) {
-  const chosen = useDisplay((s) => (["frame", "sum", "mean"] as const).map((p) => s.display[`${d.id}:${p}`]?.colormap).find(Boolean));
-  return chosen ?? initialColormap(d);
 }
 
 interface PluginsState {
@@ -282,16 +257,6 @@ export async function loadPlugins() {
         runJob,
         followJob: followPluginJob,
         cancelJob: api.cancelJob,
-        useLines,
-        getLines: (view) => {
-          const { lines, selected } = getViewProfiles(view);
-          return { lines, selected };
-        },
-        addLine: (view, geometry, extra) => useProfiles.getState().addLine(view, geometry, extra),
-        updateLine: (view, id, patch) => useProfiles.getState().updateLine(view, id, patch),
-        selectLine: (view, id) => useProfiles.getState().patch(view, { selected: id }),
-        useColormap,
-        colormapLut,
         addViewRect: (r: PluginViewRect) => viewRects.push({
           ...r, id: `plugin:${plugin.id}:${r.id}`, process: r.process && `plugin:${plugin.id}:${r.process}`,
         }),

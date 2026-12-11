@@ -808,6 +808,8 @@ export interface DatasetSummary {
   survey: { regions: SurveyRegion[] } | null;
   /** Slices through the sample thickness (a ptychography reconstruction): a 3D view too. */
   ptycho?: boolean;
+  /** Slices or planes through the sample thickness: the cross-section and 3D tab. */
+  depth?: boolean;
   /** DPC images: how they were made. */
   dpc: (DpcSettings & { output: "colour" | "x" | "y" | "idpc" }) | null;
   /** PCA (origin "pca", "pca-factors", "pca-denoised"): how it was made. */

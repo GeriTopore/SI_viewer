@@ -72,6 +72,28 @@ def test_the_volume_of_a_stack(tiffs):
     clipped = client.get(f"/api/datasets/{d.id}/volume", params={"x0": -5, "y0": 60, "x1": 90, "y1": 99})
     assert clipped.headers["X-Array-Shape"] == "6,10,50"
     assert client.get(f"/api/datasets/{d.id}/volume", params={"x0": 10, "x1": 11}).status_code == 422
+    # Many frames: averaged in whole groups to at most max_depth.
+    deep = client.get(f"/api/datasets/{d.id}/volume", params={"max_depth": 2})
+    assert deep.status_code == 200 and '"zbin": 3' in deep.headers["X-Array-Meta"]
+    arr = np.frombuffer(deep.content, "<f4").reshape(2, 70, 50)
+    assert np.allclose(arr[1], data[3:6].mean(axis=0), rtol=1e-5)
+
+
+def test_a_depth_stack_and_its_cross_section(tiffs):
+    client = TestClient(create_app())
+    session = client.app.state.session
+    d = _open(session, tiffs / "slices.tif")
+    assert d.summary()["depth"] is True
+    assert _open(session, tiffs / "series.tif").summary()["depth"] is False
+    data = np.asarray(d.signal.data)
+    # xz over a region: the mean over its rows, at full resolution.
+    r = client.post(f"/api/datasets/{d.id}/depth-section", json={"x0": 10, "y0": 20, "x1": 30, "y1": 60, "across": [1, 0]})
+    assert r.status_code == 200 and r.headers["X-Array-Shape"] == "6,20"
+    arr = np.frombuffer(r.content, "<f4").reshape(6, 20)
+    assert np.allclose(arr, data[:, 20:60, 10:30].mean(axis=1), rtol=1e-5)
+    # A slab missing the region is refused.
+    miss = {"across": [1, 0], "slab": {"normal": [0, 1], "lo": 50, "hi": 60}}
+    assert client.post(f"/api/datasets/{d.id}/depth-section", json=miss).status_code == 422
 
 
 def test_a_cropped_ptycho_is_ptycho(tiffs):

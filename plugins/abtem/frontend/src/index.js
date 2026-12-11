@@ -3,7 +3,7 @@
 import { MAX_ATOMS, MAX_REPEAT, countAtoms, distinctColors, expandAtoms, findBonds } from "./structure.js";
 import { ON_AXIS, formatZone, isHexagonal, parseZone, toFourIndex, zoneFinder, zoneVector } from "./zone.js";
 import { MAX_SWEEP, STEM_BADGES, activateStem, rangeCount } from "./stem.js";
-import { DIFFRACTION_BADGES, activateDiffraction } from "./diffraction.js";
+import { DIFFRACTION_BADGES, MAX_LINE_POINTS, activateDiffraction, linePositions } from "./diffraction.js";
 import { processIcons } from "./icons.js";
 
 const API = "/api/plugins/abtem";
@@ -49,7 +49,6 @@ const BADGES = {
   "thickness-series": "#067418",
   "defocus-series": "#1c3a9c",
 };
-const SECTION_DELAY_MS = 120;
 // CTF: drawn soon after a change, saved a little after the last one.
 const CTF_DRAW_MS = 60;
 const CTF_IMAGE_MS = 200;
@@ -86,10 +85,6 @@ const PROBE_CURVES = [
   { key: "coherent", label: "Coherent", color: "var(--accent)", dash: null, title: "|ψ|² of the probe" },
   { key: "effective", label: "Effective", color: "#e9a23b", dash: "5 3", title: "The point spread function: averaged over the focal spread, blurred by the source" },
 ];
-const ZOOM = { max: 64, speed: 0.003 };
-const NO_ZOOM = { k: 1, x: 0, y: 0 };
-// Room left round a cross-section in its pane (px).
-const SECTION_MARGIN = 16;
 // probeExtent: the cell a probe is given by default, so it doesn't wrap into itself.
 const WAVE = { semiangle: 20, probeExtent: 20, maxTile: 64 };
 const ANGSTROM_PER_UM = 1e4;
@@ -194,12 +189,6 @@ const STYLE = `
 .ctf-marker { stroke: var(--muted); stroke-dasharray: 2 3; }
 .ctf-tick { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
 .ctf-readout { position: absolute; top: 2px; left: 40px; right: 8px; color: var(--muted); font-variant-numeric: tabular-nums; pointer-events: none; }
-.cross-section { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.cross-section-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
-.cross-section-swatch { padding-left: 6px; border-left: 3px solid; }
-.cross-section-readout { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
-.cross-section-plot { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.cross-section-canvas { position: absolute; transform-origin: 0 0; image-rendering: pixelated; touch-action: none; }
 .stem-schematic { margin: 4px 0 8px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .stem-schematic svg { width: 200px; height: 200px; }
 .stem-schematic .seg-region { fill: color-mix(in srgb, var(--accent) 55%, transparent); stroke: var(--panel); stroke-width: 1.2; }
@@ -219,8 +208,6 @@ const STYLE = `
 .layer-row.stem-range { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-top: 0; }
 .layer-row.stem-detector .layer-swatch { cursor: default; }
 .layer-row.stem-detector .stem-angle { padding: 0 4px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.cross-section-zoom { color: var(--muted); font-variant-numeric: tabular-nums; }
-.cross-section .model-warning { color: var(--danger, #e5484d); }
 `;
 
 const AXES = [
@@ -875,6 +862,12 @@ export function activate(appHost) {
     const maxGpts = saved?.max_gpts ?? 4096;
     const tooLarge = valid && Math.max(nx, ny) > maxGpts;
     const tooMuchMemory = valid && nx * ny * slices * 4 > POTENTIAL.maxBytes;
+    // A copy with this potential's own settings: the backend gives this one back, so nothing would be made.
+    const configsOf = (n) => (n >= 2 ? n : 0);
+    const unchanged = !!initial && s === initial.sampling && t === initial.slice_thickness
+      && parametrization === initial.parametrization && projection === initial.projection
+      && configsOf(configs) === configsOf(initial.phonon_configs ?? 0)
+      && (!phononsOn || (sig === (initial.phonon_sigma ?? POTENTIAL.sigma) && sd === (initial.phonon_seed ?? 0)));
     const compute = async () => {
       setError(null);
       try {
@@ -928,10 +921,11 @@ export function activate(appHost) {
       !tooLarge && tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of slices"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
       error && h("p", { className: "model-warning small" }, error),
+      unchanged && h("p", { className: "model-warning small" }, "Same settings as this potential"),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
         : done
-          ? editButtons({ copy: compute, cancel: done, valid: valid && phononsOk && !tooLarge && !tooMuchMemory && !!engine?.installed })
+          ? editButtons({ copy: compute, cancel: done, valid: valid && phononsOk && !tooLarge && !tooMuchMemory && !!engine?.installed && !unchanged })
           : h("button", {
             className: "primary",
             disabled: !valid || !phononsOk || tooLarge || tooMuchMemory || !engine?.installed,
@@ -1212,6 +1206,11 @@ export function activate(appHost) {
     const [tileY, setTileY] = React.useState(String(initial?.tile[1] ?? 1));
     const [posX, setPosX] = React.useState(initial?.beam === "probe" && initial.position ? String(initial.position[0]) : "");
     const [posY, setPosY] = React.useState(initial?.beam === "probe" && initial.position ? String(initial.position[1]) : "");
+    // A probe at positions along a line instead of one (null): its fields as typed.
+    const [line, setLine] = React.useState(() => (initial?.line ? {
+      x0: num(initial.line.start[0], 3), y0: num(initial.line.start[1], 3),
+      x1: num(initial.line.end[0], 3), y1: num(initial.line.end[1], 3), step: num(initial.line.step, 4),
+    } : null));
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
     const mounted = React.useRef(true);
@@ -1256,6 +1255,7 @@ export function activate(appHost) {
       setTileY(String(y));
       setPosX("");
       setPosY("");
+      setLine(null);
     };
     const probe = beam === "probe";
     const kv = Number(energy);
@@ -1274,15 +1274,21 @@ export function activate(appHost) {
     const placed = posX.trim() !== "" || posY.trim() !== "";
     const px = Number(posX);
     const py = Number(posY);
-    const positionOk = !probe || !placed || (posX.trim() !== "" && posY.trim() !== "" && px >= 0 && px <= extentX && py >= 0 && py <= extentY);
+    const inside = (x, y) => x >= 0 && x <= extentX && y >= 0 && y <= extentY;
+    const positionOk = !probe || !!line || !placed || (posX.trim() !== "" && posY.trim() !== "" && inside(px, py));
+    // A line's positions, as the backend makes them; null while its fields aren't numbers.
+    const along = probe && line && Object.values(line).every((v) => v.trim() !== "" && Number.isFinite(Number(v)))
+      ? linePositions(...["x0", "y0", "x1", "y1", "step"].map((k) => Number(line[k]))) : null;
+    const lineOk = !probe || !line || (!!along && along.length >= 2 && along.length <= MAX_LINE_POINTS && along.every(([x, y]) => inside(x, y)));
     const nx = s.gpts[0] * tx;
     const ny = s.gpts[1] * ty;
     const planes = s.slices + 1;
     const tooLarge = tileOk && Math.max(nx, ny) > 4096;
     const phononConfigs = s.potential.phonon_configs || 1; // a wave per frozen phonon configuration
-    const tooMuchMemory = tileOk && nx * ny * planes * 8 * phononConfigs > POTENTIAL.maxBytes;
+    const count = line && along ? along.length : 1; // and per position along a line
+    const tooMuchMemory = tileOk && nx * ny * planes * 8 * phononConfigs * count > POTENTIAL.maxBytes;
     const small = probe && tileOk && Math.min(extentX, extentY) < WAVE.probeExtent;
-    const valid = energyOk && alphaOk && lensOk && tileOk && positionOk && !tooLarge && !tooMuchMemory;
+    const valid = energyOk && alphaOk && lensOk && tileOk && positionOk && lineOk && !tooLarge && !tooMuchMemory;
     const run = async (replace) => {
       setError(null);
       try {
@@ -1293,7 +1299,8 @@ export function activate(appHost) {
           defocus: probe ? df : 0,
           cs_um: probe ? csUm : 0,
           tile: [tx, ty],
-          position: probe && placed ? [px, py] : null,
+          position: probe && placed && !line ? [px, py] : null,
+          line: probe && line ? { start: [Number(line.x0), Number(line.y0)], end: [Number(line.x1), Number(line.y1)], step: Number(line.step) } : null,
         }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
         if (mounted.current) setError(e.message);
@@ -1329,9 +1336,28 @@ export function activate(appHost) {
         row("Tiling", h("span", { className: "model-zone" },
           number("Tiling x", tileX, setTileX, { min: 1, max: WAVE.maxTile, step: 1 }),
           number("Tiling y", tileY, setTileY, { min: 1, max: WAVE.maxTile, step: 1 })), "Repeats of the potential along x and y"),
-        probe && row("Position (Å)", h("span", { className: "model-zone" },
+        probe && row("Probe", h("div", { className: "segmented", role: "group", "aria-label": "Probe positions" },
+          [["point", "Point"], ["line", "Line"]].map(([id, label]) => h("button", {
+            key: id, className: (id === "line") === !!line ? "active" : undefined, "aria-pressed": (id === "line") === !!line, disabled: active || !tileOk,
+            onClick: () => {
+              if ((id === "line") === !!line) return;
+              // Point → line: across the tiled cell through the probe's position (or the centre), 8 steps.
+              const [cx, cy] = placed && positionOk ? [px, py] : [extentX / 2, extentY / 2];
+              const half = Math.min(cellX / 2, cx, extentX - cx);
+              setLine(id === "line" ? { x0: num(cx - half, 2), y0: num(cy, 2), x1: num(cx + half, 2), y1: num(cy, 2), step: num((2 * half) / 8, 3) } : null);
+            },
+          }, label))), "One position, or positions along a line"),
+        probe && !line && row("Position (Å)", h("span", { className: "model-zone" },
           number("Probe x", posX, setPosX, { min: 0, max: extentX, step: 0.1, placeholder: "Centre" }),
           number("Probe y", posY, setPosY, { min: 0, max: extentY, step: 0.1, placeholder: "Centre" })), "Measured from the lower left of the tiled cell"),
+        probe && line && row("From (Å)", h("span", { className: "model-zone" },
+          number("Line from x", line.x0, (v) => setLine((l) => ({ ...l, x0: v })), { min: 0, max: extentX, step: 0.1 }),
+          number("Line from y", line.y0, (v) => setLine((l) => ({ ...l, y0: v })), { min: 0, max: extentY, step: 0.1 })), "Measured from the lower left of the tiled cell"),
+        probe && line && row("To (Å)", h("span", { className: "model-zone" },
+          number("Line to x", line.x1, (v) => setLine((l) => ({ ...l, x1: v })), { min: 0, max: extentX, step: 0.1 }),
+          number("Line to y", line.y1, (v) => setLine((l) => ({ ...l, y1: v })), { min: 0, max: extentY, step: 0.1 }))),
+        probe && line && row("Step (Å)", number("Line step", line.step, (v) => setLine((l) => ({ ...l, step: v })), { min: 0, step: 0.05 })),
+        probe && line && along && row("Positions", along.length),
         tileOk && row("Cell", `${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
         tileOk && row("Grid", `${nx} × ${ny} · ${planes} planes`),
         row("Potential", potentialLabel(s.potential)),
@@ -1340,6 +1366,9 @@ export function activate(appHost) {
       energyOk && !alphaOk && h("p", { className: "model-warning small" }, `Convergence: up to ${limit.toFixed(0)} mrad`),
       !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${WAVE.maxTile}`),
       !positionOk && h("p", { className: "model-warning small" }, `Position: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
+      !lineOk && h("p", { className: "model-warning small" },
+        along && along.length > MAX_LINE_POINTS ? `Line: ${along.length} positions, at most ${MAX_LINE_POINTS}`
+          : along && along.length < 2 ? "Line: longer than one step" : `Line: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
       tooLarge && h("p", { className: "model-warning small" }, "Limit: 4096 pixels per side"),
       !tooLarge && tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of planes"),
       small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
@@ -1352,6 +1381,9 @@ export function activate(appHost) {
           : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: () => run() }, "Propagate"));
   }
 
+  /** Probe positions along a line, as the Info rows show them. */
+  const lineText = (l) => `${l.start.map((x) => num(x, 3)).join(", ")} → ${l.end.map((x) => num(x, 3)).join(", ")} Å, every ${num(l.step, 3)} Å`;
+
   /** A wavefunction's settings as Info rows. */
   const waveRows = (s) => {
     const probe = s.beam === "probe";
@@ -1362,6 +1394,8 @@ export function activate(appHost) {
       probe && infoRow("Defocus", `${s.defocus} Å`),
       probe && infoRow("Cs", `${s.cs_um} µm`),
       probe && s.position && infoRow("Position", s.position.map((x) => `${num(x, 3)} Å`).join(", ")),
+      probe && s.line && infoRow("Line", lineText(s.line)),
+      s.positions > 0 && infoRow("Positions", s.positions),
       infoRow("Tiling", s.tile.join(" × ")),
     ];
   };
@@ -1371,238 +1405,6 @@ export function activate(appHost) {
     const potential = host.useDataset(d.parent_id);
     if (!potential) return h("p", { className: "model-warning small" }, "Its potential isn't open");
     return h(WaveSection, { d: potential, initial: d.plugin.settings, done, target: d });
-  }
-
-  /** A stack cut through its depth along a profile line on its image. While
-   * the tab is shown, the image has an x–z and a y–z line (through its centre
-   * at first; they move only across and can't be deleted); the section follows
-   * the selected line, or x–z. Depth runs down, from where the beam enters.
-   * The wheel zooms, dragging pans, a double-click resets. */
-  function CrossSection({ d }) {
-    const { lines, selected } = host.useLines(d.id);
-    const colormap = host.useColormap(d);
-    const visible = lines.filter((l) => l.visible);
-    const line = visible.find((l) => l.id === selected) ?? visible.find((l) => l.fixed === "x");
-    const [section, setSection] = React.useState(null);
-    const [error, setError] = React.useState(null);
-    const [hover, setHover] = React.useState(null);
-    const [box, setBox] = React.useState({ w: 0, h: 0 });
-    const [fill, setFill] = React.useState(false);
-    const [zoom, setZoom] = React.useState(NO_ZOOM);
-    const canvas = React.useRef(null);
-    const holder = React.useRef(null);
-    const pan = React.useRef(null);
-    // The image's columns and rows (signal_shape is HyperSpy's: x first).
-    const [width, height] = d.signal_shape;
-    const phase = d.plugin?.settings?.result === "wavefunction-phase";
-
-    // The two axis lines, shown while the tab is.
-    React.useEffect(() => {
-      const before = host.getLines(d.id);
-      const ids = {};
-      for (const axis of ["x", "y"]) {
-        const found = before.lines.find((l) => l.fixed === axis);
-        if (found) {
-          host.updateLine(d.id, found.id, { visible: true });
-          ids[axis] = found.id;
-        } else {
-          const geometry = axis === "x"
-            ? { x0: 0, y0: height / 2, x1: width, y1: height / 2 }
-            : { x0: width / 2, y0: 0, x1: width / 2, y1: height };
-          ids[axis] = host.addLine(d.id, geometry, { fixed: axis, name: `${axis}–z` });
-        }
-      }
-      const kept = before.lines.find((l) => l.id === before.selected && l.visible);
-      host.selectLine(d.id, kept ? kept.id : ids.x);
-      return () => {
-        for (const id of Object.values(ids)) host.updateLine(d.id, id, { visible: false });
-      };
-    }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    React.useEffect(() => setZoom(NO_ZOOM), [d.id, fill]);
-
-    const key = line ? [line.x0, line.y0, line.x1, line.y1, line.width].map((v) => v.toFixed(2)).join(",") : null;
-    React.useEffect(() => {
-      if (!line) {
-        setSection(null);
-        return;
-      }
-      let stale = false;
-      const timer = setTimeout(() => {
-        host.request(`${API}/stacks/${d.id}/section`, {
-          method: "POST",
-          body: JSON.stringify({ x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, width: line.width }),
-        })
-          .then((r) => {
-            if (stale) return;
-            const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
-            setSection({ ...r, values: new Float32Array(bytes.buffer) });
-            setError(null);
-          })
-          .catch((e) => { if (!stale) setError(e.message); });
-      }, SECTION_DELAY_MS);
-      return () => {
-        stale = true;
-        clearTimeout(timer);
-      };
-    }, [d.id, d.filter_rev, key]); // eslint-disable-line react-hooks/exhaustive-deps
-
-    React.useEffect(() => {
-      const el = holder.current;
-      if (!el) return undefined;
-      const observer = new ResizeObserver(([e]) => setBox({ w: e.contentRect.width, h: e.contentRect.height }));
-      observer.observe(el);
-      return () => observer.disconnect();
-    }, []);
-
-    // Contrast: the 0.5–99.5 percentiles; a phase over its whole circle.
-    const range = React.useMemo(() => {
-      if (!section) return null;
-      if (phase) return [-Math.PI, Math.PI];
-      const sorted = Float32Array.from(section.values).sort();
-      const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
-      const lo = at(0.005);
-      const hi = at(0.995);
-      return hi > lo ? [lo, hi] : [lo, lo + 1];
-    }, [section, phase]);
-
-    React.useEffect(() => {
-      const c = canvas.current;
-      if (!c || !section || !range) return;
-      const [planes, n] = section.shape;
-      c.width = n;
-      c.height = planes;
-      const ctx = c.getContext("2d");
-      const image = ctx.createImageData(n, planes);
-      const lut = host.colormapLut(phase ? "phase" : colormap);
-      const [lo, hi] = range;
-      for (let i = 0; i < section.values.length; i++) {
-        const v = Math.max(0, Math.min(255, Math.round(((section.values[i] - lo) / (hi - lo)) * 255)));
-        image.data.set(lut.subarray(v * 4, v * 4 + 4), i * 4);
-      }
-      ctx.putImageData(image, 0, 0);
-    }, [section, range, colormap, phase]);
-
-    const centre = () => {
-      for (const l of lines) {
-        if (l.fixed === "x") host.updateLine(d.id, l.id, { y0: height / 2, y1: height / 2 });
-        if (l.fixed === "y") host.updateLine(d.id, l.id, { x0: width / 2, x1: width / 2 });
-      }
-    };
-    const choose = (axis) => {
-      const fixed = lines.find((l) => l.fixed === axis);
-      if (fixed) host.selectLine(d.id, fixed.id);
-    };
-    // Shown at its true aspect, as large as the pane allows.
-    let shown = null;
-    if (section) {
-      const [planes, n] = section.shape;
-      const across = n * section.step;
-      const deep = planes * section.z_step;
-      const roomW = box.w - SECTION_MARGIN;
-      const roomH = box.h - SECTION_MARGIN;
-      const scale = Math.min(roomW / across, roomH / deep);
-      if (scale > 0) {
-        const size = fill ? { w: roomW, h: roomH } : { w: across * scale, h: deep * scale };
-        shown = { ...size, left: (box.w - size.w) / 2, top: (box.h - size.h) / 2, planes, n };
-      }
-    }
-    const shownRef = React.useRef(null);
-    shownRef.current = shown;
-
-    // The wheel zooms about the pointer (it must not scroll the page).
-    React.useEffect(() => {
-      const el = holder.current;
-      if (!el) return undefined;
-      const onWheel = (e) => {
-        const s = shownRef.current;
-        if (!s) return;
-        e.preventDefault();
-        const r = el.getBoundingClientRect();
-        const mx = e.clientX - r.left - s.left;
-        const my = e.clientY - r.top - s.top;
-        setZoom((z) => {
-          const k = Math.min(ZOOM.max, Math.max(1, z.k * Math.exp(-e.deltaY * ZOOM.speed)));
-          if (k === 1) return NO_ZOOM;
-          return { k, x: mx - ((mx - z.x) / z.k) * k, y: my - ((my - z.y) / z.k) * k };
-        });
-      };
-      el.addEventListener("wheel", onWheel, { passive: false });
-      return () => el.removeEventListener("wheel", onWheel);
-    }, []);
-    const onDown = (e) => {
-      if (e.button !== 0) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      pan.current = { x: e.clientX - zoom.x, y: e.clientY - zoom.y };
-    };
-    const onDrag = (e) => {
-      if (pan.current && zoom.k > 1) setZoom((z) => ({ ...z, x: e.clientX - pan.current.x, y: e.clientY - pan.current.y }));
-    };
-    const onUp = () => { pan.current = null; };
-    const onMove = (e) => {
-      if (!shown) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      const i = Math.floor(((e.clientX - r.left) / r.width) * shown.n);
-      const p = Math.floor(((e.clientY - r.top) / r.height) * shown.planes);
-      if (i < 0 || i >= shown.n || p < 0 || p >= shown.planes) return setHover(null);
-      setHover({ i, p, value: section.values[p * shown.n + i] });
-    };
-    const zOf = (p) => (d.plugin?.stack?.planes ? p * section.z_step : (p + 0.5) * section.z_step);
-    return h("div", { className: "cross-section" },
-      h("div", { className: "cross-section-bar" },
-        h("div", { className: "segmented", role: "group", "aria-label": "Cross-section line" },
-          ["x", "y"].map((axis) => h("button", {
-            key: axis,
-            className: line?.fixed === axis ? "active" : undefined,
-            "aria-pressed": line?.fixed === axis,
-            title: `Along the ${axis}–z line`,
-            onClick: () => choose(axis),
-          }, `${axis}–z`))),
-        h("button", { className: "secondary", onClick: centre, title: "Move the x–z and y–z lines back to the centre of the image" }, "Centre"),
-        h("div", { className: "segmented", role: "group", "aria-label": "Aspect" },
-          [[false, "1:1"], [true, "Fill"]].map(([on, label]) => h("button", {
-            key: label,
-            className: fill === on ? "active" : undefined,
-            "aria-pressed": fill === on,
-            title: on ? "Stretched to the pane" : "Distances and depths to the same scale",
-            onClick: () => setFill(on),
-          }, label))),
-        visible.some((l) => !l.fixed) && h("select", {
-          className: "cell-input",
-          style: { width: 96 },
-          value: line?.id ?? "",
-          "aria-label": "Line",
-          onChange: (e) => host.selectLine(d.id, e.target.value),
-        }, visible.map((l) => h("option", { key: l.id, value: l.id }, l.name))),
-        line && h("span", { className: "small cross-section-swatch", style: { borderColor: line.color } }, line.name),
-        zoom.k > 1 && h("span", { className: "small cross-section-zoom" }, `×${num(zoom.k, 1)}`),
-        h("span", { className: "small cross-section-readout" },
-          hover && section
-            ? `${num(hover.i * section.step + section.step / 2, 3)} Å · z ${num(zOf(hover.p), 3)} Å · ${num(hover.value, 4)}`
-            : section ? `${num(section.shape[1] * section.step, 3)} × ${num(section.shape[0] * section.z_step, 3)} Å` : "")),
-      h("div", { className: "cross-section-plot", ref: holder },
-        error && h("p", { className: "model-warning small" }, error),
-        line && h("canvas", {
-          ref: canvas,
-          className: "cross-section-canvas",
-          style: shown
-            ? {
-              width: shown.w,
-              height: shown.h,
-              left: shown.left,
-              top: shown.top,
-              transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.k})`,
-              cursor: zoom.k > 1 ? (pan.current ? "grabbing" : "grab") : "crosshair",
-            }
-            : { display: "none" },
-          onMouseMove: onMove,
-          onMouseLeave: () => setHover(null),
-          onPointerDown: onDown,
-          onPointerMove: onDrag,
-          onPointerUp: onUp,
-          onPointerCancel: onUp,
-          onDoubleClick: () => setZoom(NO_ZOOM),
-        })));
   }
 
   /** Makes a CTF in the project and shows it. */
@@ -2180,7 +1982,8 @@ export function activate(appHost) {
         probe && row("Convergence", `${s.semiangle} mrad`),
         probe && row("Defocus", `${s.defocus} Å`),
         probe && row("Cs", `${s.cs_um} µm`),
-        probe && row("Position", s.position.map((x) => `${num(x, 3)} Å`).join(", ")),
+        probe && (s.line ? row("Line", lineText(s.line)) : row("Position", s.position.map((x) => `${num(x, 3)} Å`).join(", "))),
+        s.positions > 0 && row("Positions", s.positions),
         row("Tiling", s.tile.join(" × ")),
         row("Cell", s.extent.map((x) => x.toFixed(1)).join(" × ") + " Å"),
         row("Potential", potentialLabel(s.potential)),
@@ -2355,15 +2158,6 @@ export function activate(appHost) {
   host.addObjectLabel?.("Potential");
   // A STEM run's detector images too, each with what is processed from it under it.
   for (const label of ["BF", "ABF", "ADF", "MAADF", "HAADF", "Detector", "Segments"]) host.addObjectLabel?.(label);
-
-  host.addBottomTab({
-    id: "cross-section",
-    label: "Cross-section",
-    // Through depth: a stack without a sweep, or one swept through thickness alone.
-    applies: (d) => d.plugin?.id === "abtem" && d.kind === "stack" &&
-      (!d.plugin.stack?.sweep || (d.plugin.stack.sweep.length === 1 && d.plugin.stack.sweep[0].param === "thickness")),
-    render: (d) => h(CrossSection, { key: d.id, d }),
-  });
 
   host.addItemView({
     item: "wavefunction",

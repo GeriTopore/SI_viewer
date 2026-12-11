@@ -63,7 +63,28 @@ export async function fetchVolume(
   if (region) for (const [k, v] of Object.entries(region)) q.set(k, String(v));
   const { data, shape, meta } = await fetchArray(`/api/datasets/${datasetId}/volume?${q}`, signal);
   const [depth, height, width] = shape;
-  return { data, depth, height, width, bin: Number(meta.bin ?? 1) };
+  // ``zbin`` frames averaged per slice of the volume (a stack of many planes).
+  return { data, depth, height, width, bin: Number(meta.bin ?? 1), zbin: Number(meta.zbin ?? 1) };
+}
+
+/** A depth stack's 2D cross-section: [frame, position], ``step`` apart (axis units). */
+export interface DepthSection {
+  data: Float32Array;
+  depth: number;
+  width: number;
+  step: number;
+}
+
+/** The cross-section asked for by ``body`` (JSON: region, ``across``, ``slab``;
+ * see the backend's ``DepthSectionBody``). */
+export async function fetchDepthSection(datasetId: string, body: string, signal?: AbortSignal): Promise<DepthSection> {
+  const { data, shape, meta } = await fetchArray(`/api/datasets/${datasetId}/depth-section`, signal, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  const [depth, width] = shape;
+  return { data, depth, width, step: Number(meta.step) };
 }
 
 /** A DPC image (or a frame of a DPC stack, or its projection): the direction

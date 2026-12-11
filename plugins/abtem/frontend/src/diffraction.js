@@ -19,6 +19,22 @@ const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
 const limitOf = (kv, sampling) => Math.floor((wavelength(kv) / (2 * sampling)) * ANTIALIAS * 1000 * 100) / 100;
 const num = (x, digits = 4) => String(+Number(x).toFixed(digits));
 const probeKey = (d) => `abtem-cbed-probe:${d.id}`;
+const lineKey = (d) => `abtem-cbed-line:${d.id}`;
+// The most positions along a line (the backend's ``MAX_LINE_POINTS``).
+export const MAX_LINE_POINTS = 64;
+// A line's positions in the view's pixels, by its view-rect key (drawn as its marks).
+const lineMarks = new Map();
+
+/** The positions along a line from (x0, y0) to (x1, y1) every ``step`` Å, as
+ * the backend makes them (``line_positions``): the start, then every step,
+ * the end only when the length is a whole number of steps. */
+export function linePositions(x0, y0, x1, y1, step) {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  if (!(step > 0) || !(length > 0)) return [];
+  const count = Math.floor(length / step + 1e-9) + 1;
+  if (count > 4 * MAX_LINE_POINTS) return new Array(count); // too many: only the count matters
+  return Array.from({ length: count }, (_, k) => [x0 + ((x1 - x0) * k * step) / length, y0 + ((y1 - y0) * k * step) / length]);
+}
 const mod = (x, m) => ((x % m) + m) % m;
 
 /** A model's atom columns along the beam (z), by what they hold: label
@@ -134,8 +150,13 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const [angle, setAngle] = React.useState(initial ? String(initial.max_angle) : "");
     const [tileX, setTileX] = React.useState(String(initial?.tile[0] ?? 1));
     const [tileY, setTileY] = React.useState(String(initial?.tile[1] ?? 1));
-    const [posX, setPosX] = React.useState(initial ? num(initial.position[0], 3) : "");
-    const [posY, setPosY] = React.useState(initial ? num(initial.position[1], 3) : "");
+    const [posX, setPosX] = React.useState(initial?.position ? num(initial.position[0], 3) : "");
+    const [posY, setPosY] = React.useState(initial?.position ? num(initial.position[1], 3) : "");
+    // Positions along a line instead of one (null): its fields as typed.
+    const [line, setLine] = React.useState(() => (initial?.line ? {
+      x0: num(initial.line.start[0], 3), y0: num(initial.line.start[1], 3),
+      x1: num(initial.line.end[0], 3), y1: num(initial.line.end[1], 3), step: num(initial.line.step, 4),
+    } : null));
     const [every, setEvery] = React.useState(initial?.thickness_step ? String(initial.thickness_step) : null);
     const [engine, setEngine] = React.useState(null);
     const [job, setJob] = React.useState(null);
@@ -197,9 +218,15 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const [tx, ty] = [Number(tileX), Number(tileY)];
     const tileOk = [tx, ty].every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_TILE);
     const [extentX, extentY] = tileOk ? s.gpts.map((n, i) => n * s.sampling_xy[i] * [tx, ty][i]) : [0, 0];
-    const placed = posX.trim() !== "" || posY.trim() !== "";
+    const placed = !line && (posX.trim() !== "" || posY.trim() !== "");
     const [px, py] = [Number(posX), Number(posY)];
-    const positionOk = !placed || (tileOk && posX.trim() !== "" && posY.trim() !== "" && px >= 0 && px <= extentX && py >= 0 && py <= extentY);
+    const inside = (x, y) => x >= 0 && x <= extentX && y >= 0 && y <= extentY;
+    const positionOk = !placed || (tileOk && posX.trim() !== "" && posY.trim() !== "" && inside(px, py));
+    // A line's positions, as the backend makes them (``line_positions``); null while its fields aren't numbers.
+    const along = line && tileOk && Object.values(line).every((v) => v.trim() !== "" && Number.isFinite(Number(v)))
+      ? linePositions(...["x0", "y0", "x1", "y1", "step"].map((k) => Number(line[k]))) : null;
+    const lineOk = !line || (!!along && along.length >= 2 && along.length <= MAX_LINE_POINTS
+      && inside(Number(line.x0), Number(line.y0)) && inside(Number(line.x1), Number(line.y1)));
 
     // The probe is also a marker on the potential's view (one cell: the position modulo the cell),
     // placed there by clicks while Pick is on; a placed marker sets the fields, in the middle tile.
@@ -218,10 +245,10 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const near = (r, q) => !!r && !!q && Math.abs(r.x0 - q.x0) < 1e-3 && Math.abs(r.y0 - q.y0) < 1e-3;
     const shownAt = tileOk && positionOk ? (placed ? [px, py] : [extentX / 2, extentY / 2]) : null;
     React.useEffect(() => {
-      if (!shownAt) return;
+      if (!shownAt || line) return; // a line has its own marks
       const r = markerAt(...shownAt);
       if (!near(r, host.getViewRect(key))) host.setViewRect(key, r);
-    }, [shownAt?.join(), key]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [shownAt?.join(), key, !!line]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => {
       if (!picking || !marker || !tileOk || (shownAt && near(marker, markerAt(...shownAt)))) return;
       const middle = [tx, ty].map((t, i) => Math.floor(t / 2) * cell[i]);
@@ -231,7 +258,50 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       setPosY(down(mod((height - marker.y0 - 0.5) * sy, cell[1]) + middle[1]));
     }, [marker]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => () => host.pickViewPoint(null), [key]);
-    React.useEffect(() => { if (active && picking) host.pickViewPoint(null); }, [active, picking, key]);
+    React.useEffect(() => { if (active && host.getViewPick?.() !== null) host.pickViewPoint(null); }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // A line is drawn on the same one-cell view, from the tile its start is in; a line picked there
+    // goes into the middle tile. Its marks are the positions.
+    const lKey = lineKey(d);
+    const lineRect = host.useViewRect(lKey);
+    const pickingLine = host.useViewPick() === lKey;
+    const pxOf = (x, y, off) => [(x - off[0]) / sx + 0.5, height - (y - off[1]) / sy - 0.5];
+    const lineOff = line ? [Number(line.x0), Number(line.y0)].map((v, i) => Math.floor(v / cell[i]) * cell[i]) : [0, 0];
+    const lineAt = () => {
+      const [a, b] = pxOf(Number(line.x0), Number(line.y0), lineOff);
+      const [c, e] = pxOf(Number(line.x1), Number(line.y1), lineOff);
+      return { x0: a, y0: b, x1: c, y1: e };
+    };
+    const sameLine = (r, q) => !!r && !!q && ["x0", "y0", "x1", "y1"].every((k) => Math.abs(r[k] - q[k]) < 1e-3);
+    React.useEffect(() => {
+      if (!line) {
+        host.setViewRect(lKey, null);
+        return;
+      }
+      host.setViewRect(key, null); // the point marker: not while a line is used
+      if (!along) return;
+      lineMarks.set(lKey, along.map(([x, y]) => {
+        const [mx, my] = pxOf(x, y, lineOff);
+        return { x: mx, y: my };
+      }));
+      host.setViewRect(lKey, lineAt()); // a new object each time: the marks are drawn again
+    }, [JSON.stringify(line), JSON.stringify(along), lKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => {
+      if (!pickingLine || !lineRect || !line || (along && sameLine(lineRect, lineAt()))) return;
+      const middle = [tx, ty].map((t, i) => Math.floor(t / 2) * cell[i]);
+      const down = (v) => String(Math.floor(v * 100) / 100);
+      const at = (x, y) => [down((x - 0.5) * sx + middle[0]), down((height - y - 0.5) * sy + middle[1])];
+      const [x0, y0] = at(lineRect.x0, lineRect.y0);
+      const [x1, y1] = at(lineRect.x1, lineRect.y1);
+      setLine((l) => ({ ...l, x0, y0, x1, y1 }));
+    }, [lineRect]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => () => host.setViewRect(lKey, null), [lKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Point → line: across the cell through the probe's position (or the centre), 8 steps.
+    const toLine = () => {
+      const [cx, cy] = shownAt ?? [extentX / 2, extentY / 2];
+      const half = Math.min(cell[0] / 2, cx, extentX - cx);
+      setLine({ x0: num(cx - half, 2), y0: num(cy, 2), x1: num(cx + half, 2), y1: num(cy, 2), step: num((2 * half) / 8, 3) });
+    };
 
     // Atom columns of the model: a site puts the probe on the one nearest the tiled cell's centre.
     const [sites, setSites] = React.useState(null);
@@ -249,12 +319,13 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
     const everyN = Number(every);
     const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
     const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
-    const valid = !!chosen && !why && tileOk && positionOk && angleOk && everyOk;
+    const valid = !!chosen && !why && tileOk && positionOk && lineOk && angleOk && everyOk;
     const run = async (replace) => {
       setError(null);
       try {
         await finish(await host.runJob(`${API}/potentials/${d.id}/cbed`, {
           ctf: ctfId, tile: [tx, ty], position: placed ? [px, py] : null, thickness_step: every === null ? null : everyN,
+          line: line ? { start: [Number(line.x0), Number(line.y0)], end: [Number(line.x1), Number(line.y1)], step: Number(line.step) } : null,
           max_angle: angle.trim() === "" ? null : max,
         }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
@@ -271,7 +342,17 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
         rows("Tiling", h("span", { className: "model-zone" },
           number("Tiling x", tileX, setTileX, { min: 1, max: MAX_TILE, step: 1 }),
           number("Tiling y", tileY, setTileY, { min: 1, max: MAX_TILE, step: 1 })), "Repeats of the potential along x and y"),
-        rows("Position (Å)", h("span", { className: "model-zone" },
+        rows("Probe", h("div", { className: "segmented", role: "group", "aria-label": "Probe positions" },
+          [["point", "Point"], ["line", "Line"]].map(([id, label]) => h("button", {
+            key: id, className: (id === "line") === !!line ? "active" : undefined, "aria-pressed": (id === "line") === !!line, disabled: active || !tileOk,
+            onClick: () => {
+              if ((id === "line") === !!line) return;
+              host.pickViewPoint(null);
+              if (id === "line") toLine();
+              else setLine(null);
+            },
+          }, label))), "One position, or positions along a line"),
+        !line && rows("Position (Å)", h("span", { className: "model-zone" },
           number("Probe x", posX, setPosX, { min: 0, max: extentX, step: 0.1, placeholder: "Centre" }),
           number("Probe y", posY, setPosY, { min: 0, max: extentY, step: 0.1, placeholder: "Centre" }),
           // Picking works only with the Process form open on the potential's view.
@@ -279,7 +360,19 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
             className: "secondary", "aria-pressed": picking, disabled: active || !tileOk, title: "Click on the potential to place the probe",
             onClick: () => host.pickViewPoint(picking ? null : key),
           }, "Pick")), "Measured from the lower left of the tiled cell"),
-        sites && rows("Site", h("select", {
+        line && rows("From (Å)", h("span", { className: "model-zone" },
+          number("Line from x", line.x0, (v) => setLine((l) => ({ ...l, x0: v })), { min: 0, max: extentX, step: 0.1 }),
+          number("Line from y", line.y0, (v) => setLine((l) => ({ ...l, y0: v })), { min: 0, max: extentY, step: 0.1 }),
+          !done && h("button", {
+            className: "secondary", "aria-pressed": pickingLine, disabled: active || !tileOk, title: "Press on the potential for the start, drag to the end",
+            onClick: () => host.pickViewPoint(pickingLine ? null : lKey),
+          }, "Pick")), "Measured from the lower left of the tiled cell"),
+        line && rows("To (Å)", h("span", { className: "model-zone" },
+          number("Line to x", line.x1, (v) => setLine((l) => ({ ...l, x1: v })), { min: 0, max: extentX, step: 0.1 }),
+          number("Line to y", line.y1, (v) => setLine((l) => ({ ...l, y1: v })), { min: 0, max: extentY, step: 0.1 }))),
+        line && rows("Step (Å)", number("Line step", line.step, (v) => setLine((l) => ({ ...l, step: v })), { min: 0, step: 0.05 })),
+        line && along && rows("Positions", along.length),
+        !line && sites && rows("Site", h("select", {
           className: "cell-input", style: { width: 170 }, value: site, disabled: active || !tileOk, "aria-label": "Site",
           onChange: (e) => {
             if (!e.target.value) return;
@@ -307,6 +400,9 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       why && h("p", { className: "model-warning small" }, why),
       !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${MAX_TILE}`),
       !positionOk && h("p", { className: "model-warning small" }, `Position: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
+      !lineOk && h("p", { className: "model-warning small" },
+        along && along.length > MAX_LINE_POINTS ? `Line: ${along.length} positions, at most ${MAX_LINE_POINTS}`
+          : along && along.length < 2 ? "Line: longer than one step" : `Line: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
       !angleOk && h("p", { className: "model-warning small" }, `Largest angle: up to ${limit} mrad`),
       !everyOk && h("p", { className: "model-warning small" }, `Every: 1 to ${Math.floor(slices / 2)} slices`),
       ctfs && !ctfs.length && h("p", { className: "model-warning small" }, "Add a CTF to the project: it forms the probe"),
@@ -330,7 +426,9 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
   const cbedRows = (s) => [
     s.ctf_title && infoRow("Probe", s.ctf_title),
     infoRow("Tiling", s.tile.join(" × ")),
-    infoRow("Position", s.position.map((x) => num(x, 3)).join(", ") + " Å"),
+    s.line
+      ? infoRow("Line", `${s.line.start.map((x) => num(x, 3)).join(", ")} → ${s.line.end.map((x) => num(x, 3)).join(", ")} Å, every ${num(s.line.step, 3)} Å`)
+      : infoRow("Position", s.position.map((x) => num(x, 3)).join(", ") + " Å"),
     infoRow("Largest angle", `${num(s.max_angle, 3)} mrad`),
     infoRow("Thickness", s.thickness_step ? `Every ${s.thickness_step} slices` : "Exit"),
   ];
@@ -382,6 +480,12 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
 
   host.addViewRect({
     id: "cbed-probe", process: "cbed", label: "Probe", key: probeKey, point: true,
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
+  });
+  // Probe positions along a line: an arrow, a dot at each position.
+  host.addViewRect({
+    id: "cbed-line", process: "cbed", label: "Line", key: lineKey, line: true,
+    points: (d) => lineMarks.get(lineKey(d)) ?? [],
     applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Potential",
   });
 

@@ -73,13 +73,17 @@ def cbed(request: dict, main) -> dict:
             "C10": -request["defocus"], "C30": request["cs"], "C50": request["c5"], "C12": request["c12"], "phi12": request["phi12"],
         },
     )
-    waves = probe.multislice(potential, scan=abtem.CustomScan([request["position"]]), max_batch=1)
+    # ``positions`` (a line); requests from before have one ``position``.
+    positions = request.get("positions") or [request["position"]]
+    waves = probe.multislice(potential, scan=abtem.CustomScan(positions), max_batch=1)
     patterns = main._compute(waves.diffraction_patterns(max_angle=request["max_angle"]), request["workers"], 0.1, 0.85, "Running multislice")
     # [config, plane, position, kx, ky] without the axes the run has none of.
-    array = np.asarray(patterns.array, np.float64).squeeze(axis=-3)
+    array = np.asarray(patterns.array, np.float64)
     configs = main._configs(request)
     if configs:
         array = array.mean(axis=0)
+    # Saved as [position, plane, kx, ky]: the position first (none for one), as the stack's frames.
+    array = array.squeeze(axis=-3) if len(positions) == 1 else np.moveaxis(array, -3, 0)
     array = array.astype(np.float32)
     np.save(Path(request["folder"]) / "patterns.npy", array)
     return {

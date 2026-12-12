@@ -18,6 +18,7 @@ dependencies:
   - spglib            # the symmetry of its structures
   - psutil            # memory and processors, for the Settings window
   - pytest
+  - pytest-xdist      # the tests in parallel
   - httpx             # FastAPI TestClient
   - cmocean           # kemstem's colormaps
   - pip

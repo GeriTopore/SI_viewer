@@ -151,7 +151,8 @@ cd frontend && npm run dev     # http://localhost:5173
 ## Tests
 
 ```bash
-pytest
+pytest -n 6 --dist worksteal            # all of them, on 6 processor cores
+pytest backend/tests/test_settings.py   # one file: faster without -n
 ```
 
 Tests that need data use the first `.emd` in the repository root (ignored by

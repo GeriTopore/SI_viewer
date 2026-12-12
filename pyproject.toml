@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "httpx"]
+dev = ["pytest", "pytest-xdist", "httpx"]
 
 [project.scripts]
 si-viewer = "si_viewer.cli:main"

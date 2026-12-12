@@ -39,7 +39,7 @@ process as HyperSpy; React + TypeScript frontend served by it.
 
 - Run: `si-viewer --no-browser` → http://127.0.0.1:8765 (`.claude/launch.json`: `si-viewer`)
 - Build the frontend into `backend/si_viewer/static/`: `npm --prefix frontend run build`
-- Tests: `pytest`; abTEM plugin: see `plugins/abtem/CONTEXT.md`
+- Tests: `pytest -n 6 --dist worksteal` (all, in parallel), `pytest <file>` (one); abTEM plugin: see `plugins/abtem/CONTEXT.md`
 
 ## Test data
 

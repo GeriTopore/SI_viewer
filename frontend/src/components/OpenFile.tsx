@@ -5,6 +5,7 @@ import { useUi } from "../state/ui";
 import { projectToSave, saveAnalysis, workspaceToSave } from "../state/project";
 import { runCommand, usePlugins } from "../plugins/host";
 import { ExamplesMenu } from "./ExamplesMenu";
+import { MOD_SHIFT } from "../keyboard";
 
 /** "Open…" button (⌘/Ctrl+O), opening and saving an analysis (⇧⌘O, ⇧⌘S),
  * the plugins' commands, plus progress while a batch of files loads. */
@@ -46,14 +47,14 @@ export function OpenFile() {
         Open…
       </button>
       <ExamplesMenu />
-      <button className="secondary" onClick={() => setBrowserOpen(true, "open-analysis")} disabled={!!progress} title="⇧⌘O">
+      <button className="secondary" onClick={() => setBrowserOpen(true, "open-analysis")} disabled={!!progress} title={`${MOD_SHIFT}O`}>
         Open analysis…
       </button>
       <button
         className="secondary"
         onClick={save}
         disabled={!canSave || !!progress}
-        title="The workspace shown, with what it links to · ⇧⌘S"
+        title={`The workspace shown, with what it links to · ${MOD_SHIFT}S`}
       >
         Save analysis…
       </button>

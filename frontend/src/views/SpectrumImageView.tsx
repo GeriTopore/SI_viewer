@@ -41,6 +41,7 @@ import { NormaliseToggle, useNormBand } from "../components/NormaliseSection";
 import { normaliseSeries, useNormSettings } from "../state/normalise";
 import { useDeconvPreview } from "./si/useDeconvPreview";
 import { useThresholdLine } from "./si/useThresholdLine";
+import { Chevron, CursorIcon, EllipseIcon, LineIcon, PolygonIcon, RectIcon } from "../components/Icons";
 
 /** Navigator source meaning "no base image": only the overlaid maps are shown. */
 const NONE = "none";
@@ -49,17 +50,17 @@ const VIRTUAL = "virtual";
 /** Navigator source (in-situ series): the simultaneous ADF of the frame held (the backend's id). */
 const ADF = "insitu-adf";
 
-const TOOLS: { tool: Tool; label: string; title: string }[] = [
-  { tool: "cursor", label: "✛", title: "Cursor: drag to see another pixel (arrow keys nudge it)" },
-  { tool: "rect", label: "▭", title: "Rectangle region: drag to draw, drag inside to move" },
-  { tool: "ellipse", label: "◯", title: "Ellipse region: drag to draw, drag inside to move" },
-  { tool: "polygon", label: "⬠", title: "Polygon region: click vertices; Enter or double-click to close" },
+const TOOLS: { tool: Tool; icon: JSX.Element; title: string }[] = [
+  { tool: "cursor", icon: <CursorIcon />, title: "Cursor: drag to see another pixel (arrow keys nudge it)" },
+  { tool: "rect", icon: <RectIcon />, title: "Rectangle region: drag to draw, drag inside to move" },
+  { tool: "ellipse", icon: <EllipseIcon />, title: "Ellipse region: drag to draw, drag inside to move" },
+  { tool: "polygon", icon: <PolygonIcon />, title: "Polygon region: click vertices; Enter or double-click to close" },
   {
     tool: "line",
-    label: "╱",
+    icon: <LineIcon />,
     title: "Line profile: drag to draw (Shift: snap the angle)",
   },
-  { tool: "fft", label: "FFT", title: FFT_TOOL_TITLE },
+  { tool: "fft", icon: <>FFT</>, title: FFT_TOOL_TITLE },
 ];
 
 /** Band colour of a window with no solid colour of its own. */
@@ -665,7 +666,7 @@ export function SpectrumImageView({ ds, images }: { ds: DatasetSummary; images: 
                   title={t.title}
                   onClick={() => setTool(t.tool)}
                 >
-                  {t.label}
+                  {t.icon}
                 </button>
               ))}
             </div>
@@ -772,7 +773,7 @@ function NavigatorCorner({ options, value, onChange }: {
   return (
     <div className="navigator-corner">
       <span className="navigator-corner-tab" title="Navigator: choose which image is shown">
-        {current} <span aria-hidden>▾</span>
+        {current} <Chevron dir="down" inline />
       </span>
       <ul className="navigator-corner-list" role="listbox" aria-label="Navigator">
         {options.map((o) => (

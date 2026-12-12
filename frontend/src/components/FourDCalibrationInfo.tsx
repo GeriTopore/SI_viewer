@@ -3,6 +3,7 @@ import type { DatasetSummary } from "../api/client";
 import { setCalibrationSwitches } from "../state/calibration";
 import { allDatasets, useDatasets } from "../state/datasets";
 import { formatValue } from "../format";
+import { CheckIcon } from "./Icons";
 
 type Part = "origin" | "ellipse" | "scale" | "rotation";
 
@@ -18,7 +19,7 @@ export function fourDOf(d: DatasetSummary, all: DatasetSummary[]): DatasetSummar
 }
 
 /** A green tick after a calibration's name, once it is done. */
-export const done = (yes: boolean) => (yes ? <span className="calibration-done" title="Done" aria-label="done"> ✓</span> : null);
+export const done = (yes: boolean) => (yes ? <span className="calibration-done" title="Done" aria-label="done"> <CheckIcon inline /></span> : null);
 
 const deg = (rad: number) => formatValue((rad * 180) / Math.PI);
 

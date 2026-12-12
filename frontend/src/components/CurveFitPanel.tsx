@@ -12,6 +12,7 @@ import {
 } from "../state/curveFit";
 import { useSiState } from "../state/si";
 import { useCurveSource, usePixelCurveFit } from "../views/useCurveFitSeries";
+import { CloseIcon, CopyIcon } from "./Icons";
 
 /** A number typed in a table cell: committed on Enter or leaving it; empty
  * gives null where ``optional``. */
@@ -310,10 +311,10 @@ export function CurveFitPanel({ ds }: { ds: DatasetSummary }) {
                 aria-label={`Duplicate ${c.name}`}
                 onClick={() => duplicateComponent(ds, c.name, source)}
               >
-                ⧉
+                <CopyIcon />
               </button>
               <button className="icon-button" title={`Remove ${c.name}`} onClick={() => removeComponent(ds, c.name)}>
-                ×
+                <CloseIcon />
               </button>
             </span>
           </div>

@@ -28,6 +28,7 @@ import { NormaliseToggle, useNormBand } from "../components/NormaliseSection";
 import { useCurveFitSeries } from "./useCurveFitSeries";
 import { useEelsBgBand } from "./si/useEelsBgBand";
 import { normaliseSeries, useNormSettings } from "../state/normalise";
+import { CloseIcon } from "../components/Icons";
 
 const scaled = (data: Float32Array, k: number) => (k === 1 ? data : data.map((v) => v * k));
 
@@ -262,7 +263,7 @@ export function LineScanView({ ds }: { ds: DatasetSummary }) {
               removeRange(roi.id);
             }}
           >
-            ×
+            <CloseIcon />
           </button>
         </span>
       ))}

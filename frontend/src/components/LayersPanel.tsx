@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { isColour, swatchBackground } from "../viewer/colormaps";
 import type { DisplayParams } from "../viewer/renderer";
+import { Chevron, CloseIcon } from "./Icons";
 
 export interface PanelLayer {
   id: string; // "base" or a dataset id
@@ -85,7 +86,7 @@ export function LayersPanel({
     <div className={docked ? "layers-panel docked" : "layers-panel"}>
       {!docked && (
         <button className="layers-header" onClick={() => setCollapsed(!collapsed)} aria-expanded={!collapsed}>
-          <span>{collapsed ? "▸" : "▾"} Layers</span>
+          <span><Chevron dir={collapsed ? "right" : "down"} inline /> Layers</span>
           <span className="muted">{layers.length}</span>
         </button>
       )}
@@ -136,7 +137,7 @@ export function LayersPanel({
                         toggleOpen(l.id);
                       }}
                     >
-                      {expanded ? "▾" : "▸"}
+                      <Chevron dir={expanded ? "down" : "right"} />
                     </button>
                   )}
                   <span className="layer-label" title={l.label}>{l.label}</span>
@@ -161,7 +162,7 @@ export function LayersPanel({
                       onRemove(l.id);
                     }}
                   >
-                    ×
+                    <CloseIcon />
                   </button>
                 ) : (
                   <span className="layer-remove-spacer" />

@@ -41,6 +41,7 @@ import { CurveFitPanel } from "./CurveFitPanel";
 import { canNormalise } from "../state/normalise";
 import { ProcessIcon } from "./ProcessIcons";
 import { usePluginProcesses, usePluginProjectPanel } from "../plugins/host";
+import { Chevron, CloseIcon } from "./Icons";
 
 const SPATIAL: { id: SpatialFilter; label: string; title: string }[] = [
   { id: "none", label: "None", title: "No spatial filter" },
@@ -196,7 +197,7 @@ function ProcessGrid({ processes }: { processes: Process[] }) {
       <div className="process-group process-open">
         <h3 className="process-group-title">
           <button className="link-button process-back" onClick={() => setOpen(null)} title="All processes">
-            ‹ All
+            <Chevron dir="left" inline /> All
           </button>
           <span className="process-drag-handle" title={`${open.tip}\nDrag to show beside the others`} {...dragProps(open.id)}>
             <ProcessIcon id={open.id} size={20} />
@@ -384,7 +385,7 @@ function SplitHeader({ id, title, tip, on, pinned }: {
         </button>
       )}
       <button className="icon-button" title="Close" onClick={() => useUi.getState().setProcessSplit(null)}>
-        ×
+        <CloseIcon />
       </button>
     </h3>
   );
@@ -475,7 +476,7 @@ function ProcessTarget({ d, only, pinned }: { d: DatasetSummary; only?: string; 
   const pluginProcesses = usePluginProcesses(d);
   // The processes that apply, in workflow order.
   const rebinBody = (
-    <button className="process-rebin" onClick={() => setRebinOpen(true)}>
+    <button className="secondary process-rebin" onClick={() => setRebinOpen(true)}>
       Rebin…
     </button>
   );
@@ -729,6 +730,7 @@ function ProcessTarget({ d, only, pinned }: { d: DatasetSummary; only?: string; 
       <section className="process-actions">
         {otherMaps.length > 0 && (
           <button
+            className="secondary"
             onClick={() => {
               sent.current = JSON.stringify(draft);
               send([d.id, ...otherMaps.map((m) => m.id)], draft);
@@ -738,7 +740,7 @@ function ProcessTarget({ d, only, pinned }: { d: DatasetSummary; only?: string; 
             Apply to all {otherMaps.length + 1} maps
           </button>
         )}
-        <button onClick={() => setDraft(unfiltered)} disabled={!active}>
+        <button className="secondary" onClick={() => setDraft(unfiltered)} disabled={!active}>
           Remove filters
         </button>
         {error && <p className="field-error">{error}</p>}

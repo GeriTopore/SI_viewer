@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
 
+export const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** The modifier keys as this machine names them, for labels and tooltips. */
+export const MOD = IS_MAC ? "⌘" : "Ctrl";
+export const MOD_SHIFT = IS_MAC ? "⇧⌘" : "Ctrl+Shift+";
+const ALT = IS_MAC ? "⌥" : "Alt";
+
 /** True when a key event comes from a text field or menu (global shortcuts
  * should then leave it alone). */
 export const isTyping = (e: Event) =>
@@ -43,12 +50,12 @@ export const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
   {
     group: "General",
     keys: [
-      ["⌘/Ctrl O", "Open files"],
-      ["⌘/Ctrl Z", "Undo the last deletion (maps, results, regions, lines, FFT boxes)"],
+      [`${MOD} O`, "Open files"],
+      [`${MOD} Z`, "Undo the last deletion (maps, results, regions, lines, FFT boxes)"],
       ["↑ / ↓", "Previous / next dataset"],
       ["Click", "Dataset: show just that one"],
       ["Shift + click", "Dataset: add it to the view, or take it out"],
-      ["⌘/Ctrl + click", "Dataset: add or take out anything (e.g. a spectrum image, leaving its maps)"],
+      [`${MOD} + click`, "Dataset: add or take out anything (e.g. a spectrum image, leaving its maps)"],
       ["[ / ]", "Fold or unfold the datasets / right-hand pane"],
       ["?", "Show these shortcuts"],
       ["Shift F", "Focus the spectrum pane (the right-hand pane beside it, the navigator in a flap); over the datasets pane, the highlighted dataset's processing as a tree; again or Esc to leave"],
@@ -62,9 +69,9 @@ export const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
       ["1", "One screen pixel per data pixel (same image)"],
       ["M", "Magnifier on or off beside the pointer (over the FFT: the FFT's own)"],
       ["G", "Several images: merged or a grid of panels"],
-      ["⌘/Ctrl S", "Save the image as shown as PNG"],
+      [`${MOD} S`, "Save the image as shown as PNG"],
       ["Space + drag", "Pan with any tool (or middle-drag)"],
-      ["← / →", "Previous / next frame of a stack or in-situ series (⇧: ten; in-situ: ⌥← / ⌥→ nudge the cursor)"],
+      ["← / →", `Previous / next frame of a stack or in-situ series (Shift: ten; in-situ: ${ALT} ← / ${ALT} → nudge the cursor)`],
       ["Home / End", "First / last frame of a stack or in-situ series"],
     ],
   },
@@ -73,8 +80,8 @@ export const SHORTCUTS: { group: string; keys: [string, string][] }[] = [
     keys: [
       ["C", "Spectrum cursor (arrow keys nudge it, Shift ×10)"],
       ["R / E / P", "Rectangle / ellipse / polygon region"],
-      ["⌘ click", "Spectrum image: a second cursor there (drag to move it)"],
-      ["Shift / ⌥ drag", "Rectangle, ellipse: square / centred on the press (both: both)"],
+      [`${MOD} + click`, "Spectrum image: a second cursor there (drag to move it)"],
+      [`Shift / ${ALT} + drag`, "Rectangle, ellipse: square / centred on the press (both: both)"],
       ["L", "Line profile"],
       ["Shift + / Shift −", "Selected line: wider / narrower; selected region: bigger / smaller"],
       ["Delete", "Remove the selected region, line or energy window"],

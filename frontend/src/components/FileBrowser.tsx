@@ -4,6 +4,8 @@ import { openAnalysis, saveAnalysis, workspaceToSave } from "../state/project";
 import { baseName, useDatasets } from "../state/datasets";
 import { useUi } from "../state/ui";
 import { bytesLabel } from "../format";
+import { CloseIcon, UpIcon } from "./Icons";
+import { MOD } from "../keyboard";
 
 /** Modal for picking one or more files (or a whole folder) on the backend's
  * disk; or an analysis to open, or where to save one (``browserMode``). */
@@ -206,7 +208,7 @@ export function FileBrowser() {
             disabled={!listing?.parent}
             onClick={() => listing?.parent && navigate(listing.parent)}
           >
-            ↑
+            <UpIcon />
           </button>
           <input
             className="fb-path"
@@ -217,7 +219,7 @@ export function FileBrowser() {
             aria-label="Folder or file path"
           />
           <button className="icon-button" title="Close" onClick={close}>
-            ×
+            <CloseIcon />
           </button>
         </header>
 
@@ -360,7 +362,7 @@ export function FileBrowser() {
         ) : (
         <footer className="fb-footer">
           <span className="muted small">
-            .emd, .tif/.tiff, .hspy, .dm3/.dm4, .bcf, .h5 (py4DSTEM), .mib, .blo, .cif · ⌘/Ctrl- or Shift-click to select several
+            .emd, .tif/.tiff, .hspy, .dm3/.dm4, .bcf, .h5 (py4DSTEM), .mib, .blo, .cif · {MOD}- or Shift-click to select several
           </span>
           <div className="fb-actions">
             <button

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { useLayers } from "./layers";
+import { MOD } from "../keyboard";
 
 /** A deletion that can be undone: what it was (for the notices), and how to bring it back. */
 interface UndoEntry {
@@ -22,7 +23,7 @@ export const useUndo = create<UndoStore>((set, get) => ({
   stack: [],
   push: (label, restore) => {
     set({ stack: [...get().stack, { label, restore }].slice(-LIMIT) });
-    useLayers.getState().notify(`Deleted ${label} · ⌘/Ctrl Z to undo`);
+    useLayers.getState().notify(`Deleted ${label} · ${MOD} Z to undo`);
   },
   undo: async () => {
     const entry = get().stack.at(-1);

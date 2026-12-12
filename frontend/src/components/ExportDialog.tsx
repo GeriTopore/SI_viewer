@@ -5,6 +5,7 @@ import { bytesLabel } from "../format";
 import { useDatasets } from "../state/datasets";
 import { useLayers } from "../state/layers";
 import { useUi } from "../state/ui";
+import { CloseIcon, UpIcon } from "./Icons";
 
 /** The formats every one of ``datasets`` can be saved in. */
 function commonFormats(datasets: DatasetSummary[], byKind: Record<string, ExportFormat[]>): ExportFormat[] {
@@ -118,7 +119,7 @@ export function ExportDialog({ datasets, onClose }: { datasets: DatasetSummary[]
             disabled={!listing?.parent}
             onClick={() => listing?.parent && navigate(listing.parent)}
           >
-            ↑
+            <UpIcon />
           </button>
           <input
             className="fb-path"
@@ -129,7 +130,7 @@ export function ExportDialog({ datasets, onClose }: { datasets: DatasetSummary[]
             aria-label="Folder"
           />
           <button className="icon-button" title="Close" onClick={onClose}>
-            ×
+            <CloseIcon />
           </button>
         </header>
 

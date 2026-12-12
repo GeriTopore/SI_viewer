@@ -5,6 +5,7 @@ import { useDatasets } from "../state/datasets";
 import { loadValues, makeMask, maskSources, masksOf, selectMask, setOtsu, useMasks, useMaskState } from "../state/masks";
 import { EditableTitle } from "./RenameInput";
 import { ThresholdHistogram } from "./ThresholdHistogram";
+import { CloseIcon } from "./Icons";
 
 const OUT = "var(--muted)";
 const IN = "var(--accent)";
@@ -83,7 +84,7 @@ export function MaskSection({ d: target }: { d: DatasetSummary }) {
                   useDatasets.getState().deleteDataset(m);
                 }}
               >
-                ×
+                <CloseIcon />
               </button>
             </li>
           ))}
@@ -140,14 +141,14 @@ export function MaskSection({ d: target }: { d: DatasetSummary }) {
         <input type="number" min={0} step={10} value={o.min_area} onChange={(e) => set({ min_area: Math.max(0, Math.round(num(e.target.value, o.min_area))) })} />
       </label>
       <div className="process-actions">
-        <button disabled={!values} onClick={() => setOtsu(d.id)} title="The threshold by Otsu's method">
+        <button className="secondary" disabled={!values} onClick={() => setOtsu(d.id)} title="The threshold by Otsu's method">
           Otsu
         </button>
         <button className="primary" disabled={busy || !ready} onClick={() => makeMask(d.id)} title="A new mask with these settings">
           {st.busy === "Adding" ? "Adding…" : "Add"}
         </button>
         {selected && (
-          <button disabled={busy || !ready} onClick={() => makeMask(d.id, selected)} title={`Make ${selected.title} again with these settings`}>
+          <button className="secondary" disabled={busy || !ready} onClick={() => makeMask(d.id, selected)} title={`Make ${selected.title} again with these settings`}>
             {st.busy === "Updating" ? "Updating…" : "Update"}
           </button>
         )}

@@ -473,7 +473,7 @@ function SaveButtons({ d }: { d: DatasetSummary }) {
     <section className="inspector-save">
       <h3>Save</h3>
       <div className="inspector-save-buttons">
-        <button onClick={() => setOpen(true)}>Export…</button>
+        <button className="secondary" onClick={() => setOpen(true)}>Export…</button>
       </div>
       {open && <ExportDialog datasets={[d]} onClose={() => setOpen(false)} />}
     </section>

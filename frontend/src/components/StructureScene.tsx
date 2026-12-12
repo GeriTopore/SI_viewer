@@ -26,6 +26,7 @@ import {
   zoneFinder,
   zoneVector,
 } from "../structure3d/zone";
+import { RotateIcon } from "./Icons";
 
 const ZONES = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
 const KEY_STEP = 1;
@@ -367,7 +368,7 @@ export function StructureScene({ d, onOrientation, initial, matched }: {
           aria-label="Rotate anticlockwise"
           onClick={() => sceneRef.current?.roll(-ROLL_BUTTON_STEP)}
         >
-          ⟲
+          <RotateIcon />
         </button>
         <button
           className="structure3d-roll"
@@ -375,7 +376,7 @@ export function StructureScene({ d, onOrientation, initial, matched }: {
           aria-label="Rotate clockwise"
           onClick={() => sceneRef.current?.roll(ROLL_BUTTON_STEP)}
         >
-          ⟳
+          <RotateIcon clockwise />
         </button>
         {matched !== undefined && (
           <label className="field" title="Turn the structure as matched at the active cursor">

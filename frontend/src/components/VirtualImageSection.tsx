@@ -10,6 +10,8 @@ import { formatValue } from "../format";
 import { RESPONSES, SHAPES, detectorText, segmented, useFourDState } from "../views/FourDView";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { EyeIcon, EyeOffIcon } from "./LayersPanel";
+import { Chevron, CloseIcon } from "./Icons";
+import { MOD } from "../keyboard";
 
 type Disk = { cx: number; cy: number; r: number };
 
@@ -130,7 +132,7 @@ export function VirtualImageSection({ d }: { d: DatasetSummary }) {
   const addItems: MenuItem[] = [
     {
       label: "Circle",
-      title: "A disc; ⌘/Ctrl-click the pattern for more",
+      title: `A disc; ${MOD}-click the pattern for more`,
       onSelect: () => add((gs) => [newGroup(gs, circleDetector(w, h))]),
     },
     // Every shape starts centred on the pattern.
@@ -414,7 +416,7 @@ export function VirtualImageSection({ d }: { d: DatasetSummary }) {
                 remove(g.id);
               }}
             >
-              ×
+              <CloseIcon />
             </button>
           </li>
         ))}
@@ -435,7 +437,7 @@ export function VirtualImageSection({ d }: { d: DatasetSummary }) {
             setAddMenu({ x: r.left, y: r.bottom + 4 });
           }}
         >
-          {finding && !disks ? "Finding…" : "+ Group ▾"}
+          {finding && !disks ? "Finding…" : <>+ Group <Chevron dir="down" inline /></>}
         </button>
         {addMenu && <ContextMenu x={addMenu.x} y={addMenu.y} onClose={() => setAddMenu(null)} items={addItems} />}
       </div>

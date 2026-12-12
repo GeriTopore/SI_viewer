@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type JobSummary } from "../api/client";
 import { useDatasets } from "../state/datasets";
+import { Chevron } from "./Icons";
 
 /** How often the list is fetched (ms): while a job runs or the panel is
  * open, and otherwise (to notice jobs started anywhere). */
@@ -75,7 +76,7 @@ export function JobsFlap() {
         aria-expanded={open}
         title={open ? "Hide the background jobs" : "Show the background jobs"}
       >
-        <span className="focus-flap-arrow" aria-hidden>{open ? "▾" : "▴"}</span>
+        <span className="focus-flap-arrow" aria-hidden><Chevron dir={open ? "down" : "up"} /></span>
         <span>Jobs</span>
         {count > 0 && <span className="jobs-count" aria-label={`${count} running`}>{count}</span>}
       </button>

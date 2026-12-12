@@ -1,5 +1,6 @@
 import type { DatasetSummary, TemplateOptions, ZoneAxis } from "../api/client";
 import { jobRunning, templateOptionsOf, useOrientation } from "../state/orientation";
+import { CloseIcon } from "./Icons";
 
 type NumberKey = Exclude<keyof TemplateOptions, "zone_axes">;
 
@@ -55,7 +56,7 @@ export function TemplatesSection({ d }: { d: DatasetSummary }) {
               if (Number.isFinite(v) && v > 0) setZones(o.zone_axes.map((x, j) => (j === k ? { ...x, angle: Math.min(90, v) } : x)));
             }} />
           <span className="muted small">°</span>
-          <button className="link-button" title="Remove" onClick={() => setZones(o.zone_axes.filter((_, j) => j !== k))}>✕</button>
+          <button className="link-button" title="Remove" onClick={() => setZones(o.zone_axes.filter((_, j) => j !== k))}><CloseIcon /></button>
         </div>
       ))}
       <button className="link-button" onClick={() => setZones([...o.zone_axes, { uvw: [1, 0, 1], angle: 5 }])}

@@ -13,6 +13,7 @@ import { displacementText } from "./PldSection";
 import { useUi } from "../state/ui";
 import { EditableTitle } from "./RenameInput";
 import { ProcessLink } from "./ProcessLink";
+import { CloseIcon, TargetIcon } from "./Icons";
 
 /** Process tab, images: neighbourhoods of the fitted atomic columns
  * (kemstem, M22e). An image can have several (any origins, neighbours and
@@ -83,7 +84,7 @@ function Neighbourhoods({ d, columns }: { d: DatasetSummary; columns: DatasetSum
                   useDatasets.getState().deleteDataset(x);
                 }}
               >
-                ×
+                <CloseIcon />
               </button>
             </li>
           ))}
@@ -129,6 +130,7 @@ function Neighbourhoods({ d, columns }: { d: DatasetSummary; columns: DatasetSum
         </button>
         {nb && (
           <button
+            className="secondary"
             disabled={busy}
             onClick={() => {
               ready();
@@ -140,7 +142,7 @@ function Neighbourhoods({ d, columns }: { d: DatasetSummary; columns: DatasetSum
           </button>
         )}
         {nb && (
-          <button onClick={() => useUi.getState().setBottomTab("neighbourhood")} title="Show it in the pane below the image">
+          <button className="secondary" onClick={() => useUi.getState().setBottomTab("neighbourhood")} title="Show it in the pane below the image">
             Plot
           </button>
         )}
@@ -169,7 +171,7 @@ function Analysis({ d, nb, busy }: { d: DatasetSummary; nb: DatasetSummary; busy
         <input type="number" min={2} max={200} value={a.n} onChange={(e) => patch({ n: Math.max(2, Math.min(200, Math.round(num(e.target.value, a.n)))) })} />
       </label>
       <div className="process-actions">
-        <button disabled={!!busy} onClick={() => clusterNeighbourhood(d.id, nb)}>
+        <button className="secondary" disabled={!!busy} onClick={() => clusterNeighbourhood(d.id, nb)}>
           {busy === "Clustering" ? "Clustering…" : clusters ? "Cluster again" : "Cluster"}
         </button>
         {clusters && <span className="muted small">{clusters.length} clusters</span>}
@@ -205,7 +207,7 @@ function Analysis({ d, nb, busy }: { d: DatasetSummary; nb: DatasetSummary; busy
               if (a.pick !== i) showPlot();
             }}
           >
-            ⌖
+            <TargetIcon />
           </button>
           <button
             className="icon-button"
@@ -213,12 +215,13 @@ function Analysis({ d, nb, busy }: { d: DatasetSummary; nb: DatasetSummary; busy
             disabled={a.vectors.length < 2}
             onClick={() => patch({ vectors: a.vectors.filter((_, j) => j !== i), pick: null })}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
       ))}
       <div className="process-actions">
         <button
+          className="secondary"
           onClick={() => patch({ vectors: [...a.vectors, { name: `v${subscript(a.vectors.length + 1)}`, dy: null, dx: null }], pick: a.vectors.length })}
         >
           Add vector
@@ -278,14 +281,14 @@ function Cage({ d, nb, busy }: { d: DatasetSummary; nb: DatasetSummary; busy: st
             if (!a.cagePick) useUi.getState().setBottomTab("neighbourhood");
           }}
         >
-          ⌖
+          <TargetIcon />
         </button>
         <span className="muted small">
           {a.cage.length ? `${a.cage.length} clusters · centre (${centre!.map((v) => formatValue(v)).join(", ")}) px` : "No clusters picked"}
         </span>
         {a.cage.length > 0 && (
           <button className="icon-button" title="Clear the cage" onClick={() => patch({ cage: [], cageNote: null })}>
-            ×
+            <CloseIcon />
           </button>
         )}
       </div>}
@@ -295,6 +298,7 @@ function Cage({ d, nb, busy }: { d: DatasetSummary; nb: DatasetSummary; busy: st
       </label>
       <div className="process-actions">
         <button
+          className="secondary"
           disabled={!!busy || (!a.cageNearest && !a.cage.length)}
           onClick={() => seedCageCentres(d.id, nb)}
           title="Add each cage centre as a new column guess; fit in Atomic columns"

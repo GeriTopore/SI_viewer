@@ -12,6 +12,7 @@ import { formatValue } from "../format";
 import { useUi } from "../state/ui";
 import { ThresholdHistogram } from "./ThresholdHistogram";
 import { ProcessLink } from "./ProcessLink";
+import { CloseIcon } from "./Icons";
 
 /** Process tab, images: sublattices of the fitted atomic columns (M22d),
  * each a dataset under the Columns. Made in one of several ways: split by
@@ -91,14 +92,14 @@ function ByValue({ d, made }: { d: DatasetSummary; made: DatasetSummary }) {
         <p className="muted small">Loading the columns…</p>
       )}
       <div className="process-actions">
-        <button disabled={!table || st.splitting} onClick={() => table && kmeansSplit(d, table as ColumnPoints)} title="Thresholds half-way between k-means clusters of the value">
+        <button className="secondary" disabled={!table || st.splitting} onClick={() => table && kmeansSplit(d, table as ColumnPoints)} title="Thresholds half-way between k-means clusters of the value">
           k-means
         </button>
         <button className="primary" disabled={!table || st.splitting || split.thresholds.length !== split.k - 1} onClick={() => table && applySplit(d, made, table)}>
           {names ? "Split again" : "Split"}
         </button>
         {names && (
-          <button disabled={st.splitting} onClick={() => clearSplit(d, made)}>
+          <button className="secondary" disabled={st.splitting} onClick={() => clearSplit(d, made)}>
             Clear
           </button>
         )}
@@ -215,7 +216,7 @@ function ByCell({ d, made }: { d: DatasetSummary; made: DatasetSummary }) {
             </p>
           )}
           <div className="process-actions">
-            <button disabled={busy || !ref || !vectors} onClick={() => ref && vectors && showCell(d.id, made, ref, vectors, nb?.id)} title="Place every column in the cell and plot them below the image">
+            <button className="secondary" disabled={busy || !ref || !vectors} onClick={() => ref && vectors && showCell(d.id, made, ref, vectors, nb?.id)} title="Place every column in the cell and plot them below the image">
               {st.busy === "Placing" ? "Placing…" : st.data ? "Place again" : "Show cell"}
             </button>
           </div>
@@ -249,7 +250,7 @@ function ByCell({ d, made }: { d: DatasetSummary; made: DatasetSummary }) {
                           removeSite(d.id, i);
                         }}
                       >
-                        ×
+                        <CloseIcon />
                       </button>
                     </li>
                   ))}
@@ -282,7 +283,7 @@ function ByCell({ d, made }: { d: DatasetSummary; made: DatasetSummary }) {
               )}
               <div className="process-actions">
                 {st.mode === "clusters" && (
-                  <button disabled={busy || !st.sites.length} onClick={() => ref && fitCell(d.id, made, ref.id)} title="Find each site's clusters, without splitting">
+                  <button className="secondary" disabled={busy || !st.sites.length} onClick={() => ref && fitCell(d.id, made, ref.id)} title="Find each site's clusters, without splitting">
                     {st.busy === "Fitting" ? "Finding…" : "Preview"}
                   </button>
                 )}

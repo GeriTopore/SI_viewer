@@ -82,7 +82,7 @@ export function BadPixelSection({ d }: { d: DatasetSummary }) {
       </div>
       {error && <p className="field-error">{error}</p>}
       <div className="process-actions">
-        <button onClick={() => find()} disabled={!!busy} title="Find them in the mean pattern and ring them on the pattern">
+        <button className="secondary" onClick={() => find()} disabled={!!busy} title="Find them in the mean pattern and ring them on the pattern">
           {busy === "find" ? "Finding…" : "Find"}
         </button>
         <button className="primary" onClick={repair} disabled={!!busy || !count} title="Replace them in every pattern by the mean of the 8 around">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ExampleInfo } from "../api/client";
 import { useDatasets } from "../state/datasets";
+import { Chevron } from "./Icons";
 
 const OPEN_GROUP_KEY = "si-viewer.examples.group";
 
@@ -68,7 +69,7 @@ export function ExamplesMenu() {
         aria-expanded={open}
         title="Open example data to try the app's features"
       >
-        Examples ▾
+        Examples <Chevron dir="down" inline />
       </button>
       {open && (
         <div className="examples-popover" role="menu">
@@ -81,7 +82,7 @@ export function ExamplesMenu() {
                 aria-expanded={group === g}
                 onClick={() => toggleGroup(g)}
               >
-                <span className="example-group-caret">{group === g ? "▾" : "▸"}</span>
+                <span className="example-group-caret"><Chevron dir={group === g ? "down" : "right"} /></span>
                 <span className="example-group-name">{g}</span>
                 <span className="muted small">{items.length}</span>
               </button>

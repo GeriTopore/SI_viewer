@@ -9,6 +9,7 @@ import { badgeClass } from "./DatasetList";
 import { ExportDialog } from "./ExportDialog";
 import { RenameInput } from "./RenameInput";
 import { usePropagate } from "./usePropagate";
+import { Chevron } from "./Icons";
 
 /** Focus mode of the datasets pane (Shift F over it): everything in the
  * highlighted dataset's workspace (its file, or the folder or link group it
@@ -168,7 +169,7 @@ export function ProcessTree() {
           >
             <span className={badgeClass(it.ds[0])}>{it.label}</span>
             <span className="process-tree-shape">{it.ds.length}</span>
-            <span className="muted" aria-hidden>{isOpen ? "▾" : "▸"}</span>
+            <span className="muted" aria-hidden><Chevron dir={isOpen ? "down" : "right"} /></span>
           </button>
           {isOpen && (
             <div className="process-tree-group-list">

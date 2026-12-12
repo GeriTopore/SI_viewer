@@ -4,6 +4,7 @@ import { useUi } from "../state/ui";
 import { FLAP_MIN_W } from "./LayeredViewer";
 import { ProcessTree } from "./ProcessTree";
 import { Splitter } from "./Splitter";
+import { Chevron } from "./Icons";
 
 /** Narrowest the right-hand pane and the pane in focus get (px). */
 const RIGHT_MIN = 240;
@@ -124,7 +125,7 @@ export function FocusLayer() {
         aria-label={nav ? "Hide the navigator" : "Show the navigator"}
         aria-expanded={nav}
       >
-        <span className="focus-flap-arrow" aria-hidden>{nav ? "▸" : "◂"}</span>
+        <span className="focus-flap-arrow" aria-hidden><Chevron dir={nav ? "right" : "left"} /></span>
         <span className="focus-flap-label">Navigator</span>
       </button>
     </>

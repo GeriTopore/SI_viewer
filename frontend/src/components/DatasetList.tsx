@@ -21,6 +21,8 @@ import { FitQuantitySwitch } from "./FitQuantitySwitch";
 import { ExportDialog } from "./ExportDialog";
 import { usePropagate } from "./usePropagate";
 import { useExportFormats } from "../download";
+import { Chevron, CloseIcon } from "./Icons";
+import { MOD } from "../keyboard";
 
 /** How many datasets are under ``id`` in ``tree``, at any depth. */
 function countUnder(id: string, tree: FileTree): number {
@@ -179,7 +181,7 @@ export function DatasetList() {
   });
 
   if (!files.length) {
-    return <p className="muted empty-list">No files open. Use Open… (⌘/Ctrl+O).</p>;
+    return <p className="muted empty-list">No files open. Use Open… ({MOD}+O).</p>;
   }
 
   const { colourOf, items } = layoutPane(files);
@@ -340,7 +342,7 @@ export function DatasetList() {
             aria-expanded={!isCollapsed}
             onClick={() => setCollapsed((c) => ({ ...c, [file.id]: !isCollapsed }))}
           >
-            {isCollapsed ? "▸" : "▾"}
+            <Chevron dir={isCollapsed ? "right" : "down"} />
           </button>
           {/* In an experiment: what the file is (Survey, ADF, EELS LL, …). */}
           <span className="file-name" title={file.path} onClick={() => enterWorkspace(file.id)}>
@@ -357,7 +359,7 @@ export function DatasetList() {
             </span>
           )}
           <button className="icon-button" title="Close file" onClick={() => closeFile(file.id)}>
-            ×
+            <CloseIcon />
           </button>
         </div>
         {!isCollapsed && (() => {
@@ -380,7 +382,7 @@ export function DatasetList() {
             aria-expanded={!isCollapsed}
             onClick={() => setCollapsed((c) => ({ ...c, [x.id]: !isCollapsed }))}
           >
-            {isCollapsed ? "▸" : "▾"}
+            <Chevron dir={isCollapsed ? "right" : "down"} />
           </button>
           <span className="fb-icon dir" aria-hidden />
           <span className="file-name" title={x.path} onClick={() => it.files[0] && enterWorkspace(it.files[0].id)}>
@@ -393,7 +395,7 @@ export function DatasetList() {
               for (const f of it.files) await closeFile(f.id);
             }}
           >
-            ×
+            <CloseIcon />
           </button>
         </div>
         {!isCollapsed && <ul className="file-list experiment-files">{it.files.map((f) => renderFile(f))}</ul>}
@@ -552,7 +554,7 @@ function DeleteButton({
       onKeyDown={(e) => e.stopPropagation()}
       draggable={false}
     >
-      ×
+      <CloseIcon />
     </button>
   );
 }

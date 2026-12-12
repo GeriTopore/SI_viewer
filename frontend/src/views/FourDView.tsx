@@ -29,7 +29,7 @@ import { useLayersTab } from "../state/layersTab";
 import { backgroundOptionsOf, usePatternBackground } from "../state/patternBackground";
 import { bvmVersion, fitOf, latticeGrid, nearestPeak, peaksOnLattice, toleranceOf, useStrain, type StrainLattice } from "../state/strain";
 import { formatValue } from "../format";
-import { useShortcuts } from "../keyboard";
+import { MOD, useShortcuts } from "../keyboard";
 import { allDatasets, useDatasets } from "../state/datasets";
 import { useDisplay } from "../state/display";
 import {
@@ -39,6 +39,7 @@ import {
 import { containsPoint, shapeToRegion, useSi, useSiState } from "../state/si";
 import { imageGeometry } from "./geometry";
 import { logFrame } from "./LineScanView";
+import { Chevron } from "../components/Icons";
 
 const HANDLE_PX = 8;
 // Bragg disks found on a pattern (their layer's default colour), and a dot's radius (screen px).
@@ -332,7 +333,7 @@ function ListPicker({ label, color, muted, title, items }: { label: string; colo
       >
         {color && <span className="fourd-swatch" style={{ background: color }} />}
         <span className="label">{label}</span>
-        <span aria-hidden>▾</span>
+        <Chevron dir="down" />
       </button>
       {menu && <ContextMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={items} />}
     </>
@@ -1754,7 +1755,7 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
     { id: "single", label: "Single", title: "One virtual image and one pattern" },
     { id: "grid", label: "Grid", title: "A virtual image per group, a pattern per cursor" },
     { id: "merge", label: "Merge", title: "The groups' images as one colour composite" },
-    { id: "list", label: "List", title: "A row per group: pattern and virtual image (⌘ + wheel scrolls)" },
+    { id: "list", label: "List", title: `A row per group: pattern and virtual image (${MOD} + wheel scrolls)` },
   ], st.layout, setLayout);
   // Right-click a grid panel: open it in Single (the press made its group,
   // or its cursor or region, the one shown).
@@ -2030,7 +2031,7 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
               onChange={(e) => patch({ rowHeight: Number(e.target.value) })}
             />
           </label>
-          <span className="muted small fourd-readout" title="⌘/Ctrl-click adds a cursor; right-click removes">
+          <span className="muted small fourd-readout" title={`${MOD}-click adds a cursor; right-click removes`}>
             {cursorText}
           </span>
         </div>
@@ -2083,7 +2084,7 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
                 { id: "max", label: "Max", title: "The brighter of the groups' colours, channel by channel" },
                 { id: "add", label: "Add", title: "The groups' colours added up" },
               ], mergeBlend, (v) => patch({ mergeBlend: v }))}
-              <span className="muted small fourd-readout" title="⌘/Ctrl-click adds a cursor; right-click removes">
+              <span className="muted small fourd-readout" title={`${MOD}-click adds a cursor; right-click removes`}>
                 {cursorText}
               </span>
             </div>

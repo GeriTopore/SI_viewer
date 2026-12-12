@@ -8,6 +8,7 @@ import { maskLabel } from "../viewer/fourierMask";
 import { ALIGN_STEPS, clampFrame, editsOf, useAlignment, useStackAlignment, type Alignment } from "../state/alignment";
 import { useDatasets } from "../state/datasets";
 import { downloadUrl } from "../download";
+import { CloseIcon } from "./Icons";
 
 const MASKS: { id: MaskType; label: string }[] = [
   { id: "hann", label: "Hann (lowpass, cos²)" },
@@ -125,7 +126,7 @@ function AlignFromMeasured({ d }: { d: DatasetSummary }) {
         </select>
       </label>
       <div className="process-actions">
-        <button onClick={run} disabled={busy || !source} title="Shift and crop the frames as the chosen stack's">
+        <button className="secondary" onClick={run} disabled={busy || !source} title="Shift and crop the frames as the chosen stack's">
           {busy ? "Aligning…" : "Align from measured shifts"}
         </button>
       </div>
@@ -171,7 +172,7 @@ export function AlignSection({ d }: { d: DatasetSummary }) {
           </p>
         )}
         <div className="process-actions">
-          <button className="process-rebin" onClick={() => openAlignment(a?.session ? d : chosen)} disabled={n < 2}>
+          <button className="secondary process-rebin" onClick={() => openAlignment(a?.session ? d : chosen)} disabled={n < 2}>
             {a?.session ? `Resume aligning (${ALIGN_STEPS.find((s) => s.id === a.step)?.label})…` : "Align frames…"}
           </button>
           {applied && <RemoveAlignment d={d} />}
@@ -229,16 +230,16 @@ function ResultControls({ d, a }: { d: DatasetSummary; a: Alignment }) {
       {inPlace && (d.alignment || toAll) && <p className="muted small process-note">Replaces any current alignment.</p>}
       <div className="align-save">
         <span className="muted small">Save</span>
-        <button onClick={() => downloadUrl(registrationShiftsUrl(d.id))} disabled={!a.session?.shifts}>
+        <button className="secondary" onClick={() => downloadUrl(registrationShiftsUrl(d.id))} disabled={!a.session?.shifts}>
           Shifts (CSV)
         </button>
-        <button onClick={() => downloadUrl(registrationReportUrl(d.id))} disabled={!a.session?.shifts}>
+        <button className="secondary" onClick={() => downloadUrl(registrationReportUrl(d.id))} disabled={!a.session?.shifts}>
           Report (PDF)
         </button>
       </div>
       {error && <p className="field-error">{error}</p>}
       <div className="process-actions">
-        <button onClick={() => patch(d.id, { step: ALIGN_STEPS[k - 1].id })}>Back</button>
+        <button className="secondary" onClick={() => patch(d.id, { step: ALIGN_STEPS[k - 1].id })}>Back</button>
         <button className="primary" onClick={apply} disabled={busy || !a.session?.shifts}>
           {busy ? "Applying…" : "Apply"}
         </button>
@@ -356,7 +357,7 @@ function BadFrames({ d, a, hint }: { d: DatasetSummary; a: Alignment; hint: stri
             onClick={() => patch(d.id, { badFrames: a.badFrames.filter((b) => b !== f) })}
             title="Use this frame again"
           >
-            ×
+            <CloseIcon />
           </button>
         </span>
       ))}
@@ -771,7 +772,7 @@ function NextStep({ d, a }: { d: DatasetSummary; a: Alignment }) {
   return (
     <div className="process-actions">
       {k > 0 && (
-        <button onClick={() => patch(d.id, { step: ALIGN_STEPS[k - 1].id })}>Back</button>
+        <button className="secondary" onClick={() => patch(d.id, { step: ALIGN_STEPS[k - 1].id })}>Back</button>
       )}
       <button className="primary" disabled={!next?.ready || !a.session} onClick={() => next && patch(d.id, { step: next.id })}>
         Next: {next?.label ?? "done"}

@@ -7,6 +7,7 @@ import {
 } from "../state/pld";
 import { pixelSize } from "./AtomicSection";
 import { ProcessLink } from "./ProcessLink";
+import { CheckIcon, CloseIcon } from "./Icons";
 
 /** Process tab, images: periodic lattice displacements (kemstem, M22f;
  * notebook 3). 1. Pick the superlattice peaks on the FFT and refine them
@@ -76,11 +77,11 @@ export function PldSection({ d }: { d: DatasetSummary }) {
                   <td className="num">{formatValue(sp.d)}</td>
                   <td className="num">{formatValue(Math.round(sp.angle * 10) / 10)}°</td>
                   <td className="muted small" title={p.refined ? (p.refined.failed ? "Not fitted (as picked)" : "Refined") : "As picked"}>
-                    {p.refined ? (p.refined.failed ? "✕" : "✓") : ""}
+                    {p.refined ? (p.refined.failed ? <CloseIcon /> : <CheckIcon />) : null}
                   </td>
                   <td>
                     <button className="link-button" onClick={() => deletePldPeak(d.id, i)} title="Delete the peak (and its conjugate)">
-                      ×
+                      <CloseIcon />
                     </button>
                   </td>
                 </tr>
@@ -102,7 +103,7 @@ export function PldSection({ d }: { d: DatasetSummary }) {
         <button className="primary" disabled={busy || !st.peaks.length || !windowOk} onClick={() => refinePldPeaks(d)} title="Fit a 2D Gaussian to each peak, from where it is">
           {st.busy === "Refining" ? "Refining…" : "Refine"}
         </button>
-        <button disabled={!st.peaks.length} onClick={() => patch({ peaks: [], families: [], error: null })}>
+        <button className="secondary" disabled={!st.peaks.length} onClick={() => patch({ peaks: [], families: [], error: null })}>
           Clear
         </button>
         {st.peaks.length > 0 && <span className="muted small">{damped} of {st.peaks.length} damped</span>}

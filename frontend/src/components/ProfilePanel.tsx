@@ -10,6 +10,7 @@ import { ColourPick } from "./ColourPick";
 import { askDeleteLine } from "./LineDeleteDialog";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { ProfilePlot, type DistanceRange, type ProfileSeries, type ProfileTable } from "./ProfilePlot";
+import { CloseIcon } from "./Icons";
 
 // Profile of a grey image shown with maps.
 const BASE_COLOR = "#a3a3a3";
@@ -133,7 +134,7 @@ export function ProfilePanel({ view, layers, calX, calY, title, pickable, onShow
               </button>
             )}
             <button className="icon-button" onClick={() => patch(view, { pick: null })} title="Remove this spectrum">
-              ×
+              <CloseIcon />
             </button>
           </span>
         )}
@@ -264,7 +265,7 @@ function LineChip({
           }}
           title={`Delete ${line.name}`}
         >
-          ×
+          <CloseIcon />
         </button>
       )}
     </span>

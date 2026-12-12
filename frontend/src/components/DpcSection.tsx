@@ -126,6 +126,7 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
         </label>
         {recorded !== null && (
           <button
+            className="secondary"
             onClick={() => {
               set({ theta: recorded.theta, mirror: recorded.mirror });
               setNote(null);
@@ -136,7 +137,7 @@ export function DpcSection({ d }: { d: DatasetSummary }) {
             Recorded
           </button>
         )}
-        <button onClick={auto} disabled={busy || !complete} title="The rotation leaving the least curl in the field">
+        <button className="secondary" onClick={auto} disabled={busy || !complete} title="The rotation leaving the least curl in the field">
           Auto
         </button>
       </div>

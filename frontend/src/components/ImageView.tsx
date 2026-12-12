@@ -4,7 +4,7 @@ import { useDisplay } from "../state/display";
 import { useViewerImage } from "../state/viewerImage";
 import { ImageRenderer, type DisplayParams, type ViewTransform } from "../viewer/renderer";
 import { axisTitles, formatValue, niceScaleBar, valueTitle } from "../format";
-import { isTyping, useShortcuts } from "../keyboard";
+import { IS_MAC, isTyping, useShortcuts } from "../keyboard";
 import { safeFileName } from "../download";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
@@ -131,7 +131,6 @@ interface Props {
   blend?: "add" | "max";
 }
 
-const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** Whether the current wheel gesture scrolls the list (views with
  * ``wheelZoom`` "modifier"): decided when it starts, from ⌘ (Ctrl off macOS),

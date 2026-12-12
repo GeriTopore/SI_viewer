@@ -9,6 +9,7 @@ import { done } from "./FourDCalibrationInfo";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { templatesLabel } from "./TemplatesView";
 import { JobProgress } from "./StrainSection";
+import { Chevron, CloseIcon } from "./Icons";
 
 /** Orientation and phase mapping as pyxem does it (its SPED-Ag tutorial):
  * the Templates object (made on a Structure) drawn on the patterns and
@@ -73,7 +74,7 @@ export function OrientationSection({ d }: { d: DatasetSummary }) {
                   e.stopPropagation();
                   setList(listed.filter((y) => y.id !== x.id).map((y) => y.id));
                 }}>
-                ×
+                <CloseIcon />
               </button>
             </li>
           ))}
@@ -88,7 +89,7 @@ export function OrientationSection({ d }: { d: DatasetSummary }) {
               const r = e.currentTarget.getBoundingClientRect();
               setAddMenu({ x: r.left, y: r.bottom + 4 });
             }}>
-            + Template ▾
+            + Template <Chevron dir="down" inline />
           </button>
           {addMenu && <ContextMenu x={addMenu.x} y={addMenu.y} onClose={() => setAddMenu(null)} items={addItems} />}
         </div>

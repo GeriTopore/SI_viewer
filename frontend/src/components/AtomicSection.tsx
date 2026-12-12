@@ -5,6 +5,7 @@ import {
   deletePeak, makeFourierMaps, peakAt, refinePeaks, useAtomic, useAtomicState, usedPeaks, type FftPeak,
 } from "../state/atomic";
 import { useUi } from "../state/ui";
+import { CheckIcon, CloseIcon } from "./Icons";
 
 /** Images only (not maps of a spectrum image). */
 export const canAnalyseAtomic = (d: DatasetSummary) =>
@@ -92,11 +93,11 @@ export function AtomicSection({ d }: { d: DatasetSummary }) {
                   <td className="num">{formatValue(s.d)}</td>
                   <td className="num">{formatValue(Math.round(s.angle * 10) / 10)}°</td>
                   <td className="muted small" title={p.refined ? (p.refined.failed ? "Not refined (as clicked)" : "Refined") : "As clicked"}>
-                    {p.refined ? (p.refined.failed ? "✕" : "✓") : ""}
+                    {p.refined ? (p.refined.failed ? <CloseIcon /> : <CheckIcon />) : null}
                   </td>
                   <td>
                     <button className="link-button" onClick={() => deletePeak(d.id, i)} title="Delete the peak">
-                      ×
+                      <CloseIcon />
                     </button>
                   </td>
                 </tr>
@@ -134,7 +135,7 @@ export function AtomicSection({ d }: { d: DatasetSummary }) {
         <button className="primary" disabled={st.busy || !st.peaks.length || !windowOk} onClick={() => refinePeaks(d)}>
           {st.busy ? "Refining…" : "Refine"}
         </button>
-        <button disabled={!st.peaks.length} onClick={() => patch({ peaks: [], error: null })}>
+        <button className="secondary" disabled={!st.peaks.length} onClick={() => patch({ peaks: [], error: null })}>
           Clear
         </button>
         {refined > 0 && <span className="muted small">{refined} of {st.peaks.length} refined</span>}

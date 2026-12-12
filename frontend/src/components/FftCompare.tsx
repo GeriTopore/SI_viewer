@@ -3,6 +3,7 @@ import { useFftBoxes, useViewFftBoxes } from "../state/fftBoxes";
 import { useUi } from "../state/ui";
 import { useViewerImage } from "../state/viewerImage";
 import { FftView } from "./FftPanel";
+import { CloseIcon } from "./Icons";
 
 const ZOOMS = [1, 2, 4, 8];
 const GAP = 8;
@@ -59,7 +60,7 @@ export function FftCompare({ view }: { view: string }) {
           ))}
         </div>
         <button className="icon-button" title="Close" onClick={() => setCompare(false)}>
-          ×
+          <CloseIcon />
         </button>
       </div>
       <div

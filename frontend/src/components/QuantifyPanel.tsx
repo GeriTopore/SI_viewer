@@ -8,6 +8,7 @@ import { filterLabel, formatValue, hasTechnique, isLineScan } from "../format";
 import { downloadCsv, safeFileName } from "../download";
 import { EelsFitPanel } from "./EelsFitPanel";
 import { FitMapsSection } from "./FitMapsSection";
+import { CheckIcon } from "./Icons";
 
 /** The EDS spectrum image or spectrum shown in the viewer, if any, and
  * whether what is shown is a line scan (which can't be fitted). */
@@ -256,7 +257,7 @@ function QuantifyTarget({ ds }: { ds: DatasetSummary }) {
             <table className="q-table">
               <thead>
                 <tr>
-                  <th title="Include in the composition">✓</th>
+                  <th title="Include in the composition"><CheckIcon inline /></th>
                   <th>Line</th>
                   <th>Intensity</th>
                   <th>k-factor</th>

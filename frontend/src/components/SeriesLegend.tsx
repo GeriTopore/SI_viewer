@@ -1,5 +1,7 @@
 import { CURSOR2_COLOR, CURSOR_COLOR, CURSOR_SIZES, useSi, type SiState } from "../state/si";
 import { ColourPick } from "./ColourPick";
+import { CloseIcon } from "./Icons";
+import { MOD } from "../keyboard";
 
 interface Props {
   si: string;
@@ -40,7 +42,7 @@ export function SeriesLegend({ si, state, wholeColor }: Props) {
       </label>
 
       {state.cursor2 && (
-        <span className={`series-chip${state.showCursor2 ? "" : " off"}`} title="Spectrum at the second cursor (⌘-click to place it)">
+        <span className={`series-chip${state.showCursor2 ? "" : " off"}`} title={`Spectrum at the second cursor (${MOD}-click to place it)`}>
           <input
             type="checkbox"
             checked={state.showCursor2}
@@ -53,7 +55,7 @@ export function SeriesLegend({ si, state, wholeColor }: Props) {
             {state.cursor2.x}, {state.cursor2.y}
           </span>
           <button className="icon-button" title="Remove cursor 2" onClick={() => patch(si, { cursor2: null })}>
-            ×
+            <CloseIcon />
           </button>
         </span>
       )}
@@ -84,7 +86,7 @@ export function SeriesLegend({ si, state, wholeColor }: Props) {
               deleteRois(si, [r.id]);
             }}
           >
-            ×
+            <CloseIcon />
           </button>
         </span>
       ))}

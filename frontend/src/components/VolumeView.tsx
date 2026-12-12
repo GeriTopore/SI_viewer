@@ -4,6 +4,7 @@ import { downloadBlob, safeFileName } from "../download";
 import type { VolumeData, VolumeMode, VolumeScene, VolumeView as ViewPreset } from "../volume3d/scene";
 import { useVolume3d, type Volume3dState } from "../state/volume3d";
 import { slabNormal, type Slab } from "../volume3d/slab";
+import { Chevron } from "./Icons";
 
 export type Volume = VolumeData;
 
@@ -366,7 +367,7 @@ export function VolumeView({ volume, spacing, units, display, slice, onSlab, sta
           see-through until pointed at (as the main viewer's Layers). */}
       <div className="layers-panel volume-view-settings">
         <button className="layers-header" onClick={() => setSettingsOpen(!settingsOpen)} aria-expanded={settingsOpen}>
-          <span>{settingsOpen ? "▾" : "▸"} Settings</span>
+          <span><Chevron dir={settingsOpen ? "down" : "right"} inline /> Settings</span>
         </button>
         {settingsOpen && <div className="volume-view-settings-body">
           <label className="volume-view-slider">

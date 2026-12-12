@@ -2,6 +2,7 @@ import type { DatasetSummary } from "../api/client";
 import { formatValue } from "../format";
 import { modeOf } from "../state/curveFit";
 import { toggleFolded, toggleShown, useModelAtCursor, useModelColours, useModelView } from "../state/curveModel";
+import { Chevron } from "./Icons";
 
 const MODE_LABEL = { free: "Free", limited: "Limit", fixed: "Fixed", twin: "Twin" } as const;
 
@@ -52,7 +53,7 @@ export function CurveModelInfo({ d }: { d: DatasetSummary }) {
                 <span>{c.name}</span>
                 {c.name !== c.kind && !c.name.startsWith(`${c.kind} `) && <span className="muted small">{c.kind}</span>}
               </span>
-              <span className="muted small">{folded ? "▸" : "▾"}</span>
+              <span className="muted"><Chevron dir={folded ? "right" : "down"} /></span>
             </div>
             {!folded && (
               <table className="axes curve-params">

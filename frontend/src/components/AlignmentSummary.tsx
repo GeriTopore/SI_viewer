@@ -56,8 +56,9 @@ export function AlignmentSummary({ ds, calX }: { ds: DatasetSummary; calX: AxisC
         )}
         <dt>Save</dt>
         <dd className="align-save">
-          <button onClick={() => downloadUrl(alignmentShiftsUrl(ds.id))}>Shifts (CSV)</button>
+          <button className="secondary" onClick={() => downloadUrl(alignmentShiftsUrl(ds.id))}>Shifts (CSV)</button>
           <button
+            className="secondary"
             onClick={() => downloadUrl(alignmentNpyUrl(ds.id))}
             title="(frames, 2) shifts in this stack's pixels; NaN: frame left out"
           >

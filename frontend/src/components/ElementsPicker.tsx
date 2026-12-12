@@ -4,6 +4,7 @@ import { isLineScan } from "../format";
 import { setElements } from "../views/si/xray";
 import { MapOptionsControls } from "./MapOptionsControls";
 import { PeriodicTable } from "./PeriodicTable";
+import { Chevron } from "./Icons";
 
 interface Props {
   ds: DatasetSummary;
@@ -45,7 +46,8 @@ export function ElementsPicker({ ds, onPreview }: Props) {
         title={ds.edges ? "Choose elements to mark and fit their edges" : "Choose elements to mark their X-ray lines"}
       >
         <PeriodicTableIcon />
-        {elements.length > 0 && <span className="elements-count">{elements.length}</span>} ▾
+        {elements.length > 0 && <span className="elements-count">{elements.length}</span>}
+        <Chevron dir="down" />
       </button>
       {open && (
         <PeriodicTable

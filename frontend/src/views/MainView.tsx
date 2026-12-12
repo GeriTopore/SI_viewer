@@ -15,6 +15,7 @@ import { SpectrumImageView } from "./SpectrumImageView";
 import { SpectrumView } from "./SpectrumView";
 import { StackView } from "./StackView";
 import { StructureView } from "../components/StructureInfo";
+import { MOD } from "../keyboard";
 
 /** Shows exactly the highlighted datasets: one spectrum image, stack or
  * spectrum (if any) with the highlighted images overlaid in colour. */
@@ -35,7 +36,7 @@ export function MainView() {
         <h1>Nothing selected</h1>
         <p className="muted">
           Click a dataset to view it; shift-click others to add them to the view.
-          {!files.length && " Open files with Open… (⌘/Ctrl+O)."}
+          {!files.length && ` Open files with Open… (${MOD}+O).`}
         </p>
       </div>
     );

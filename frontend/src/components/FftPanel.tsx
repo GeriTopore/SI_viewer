@@ -17,6 +17,7 @@ import { addPldPeak, deletePldPeak, togglePeak, usePld } from "../state/pld";
 import { allDatasets, useDatasets } from "../state/datasets";
 import { LoupeFrame, LoupeToggle, lastPointer, overFft } from "./Loupe";
 import { useShortcuts } from "../keyboard";
+import { Chevron } from "./Icons";
 
 // Largest patch transformed; a bigger visible area uses its centre.
 const MAX_PATCH = 2048;
@@ -191,7 +192,7 @@ export function FftPanel() {
           title={open ? "Hide the FFT" : "Show the FFT of the image in the viewer"}
         >
           <span className="fft-chevron" aria-hidden>
-            {open ? "▾" : "▸"}
+            <Chevron dir={open ? "down" : "right"} />
           </span>
           FFT
         </button>
@@ -207,7 +208,7 @@ export function FftPanel() {
         )}
         {open && (
           <button
-            className={`fft-mask-toggle${hann ? " active" : ""}`}
+            className={`fft-mask-toggle setting${hann ? " active" : ""}`}
             aria-pressed={hann}
             onClick={() => setHann(!hann)}
             title={hann ? "Hann window on (no edge streaks)" : "Hann window off"}

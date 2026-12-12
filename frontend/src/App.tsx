@@ -18,6 +18,7 @@ import { ShortcutsHelp } from "./components/ShortcutsHelp";
 import { MainView } from "./views/MainView";
 import { isTyping, useShortcuts } from "./keyboard";
 import { LineDeleteDialog } from "./components/LineDeleteDialog";
+import { CloseIcon } from "./components/Icons";
 
 // Width of a folded side pane.
 const COLLAPSED = 34;
@@ -106,7 +107,7 @@ export function App() {
             ))}
           </ul>
           <button className="icon-button" onClick={clearErrors} title="Dismiss">
-            ×
+            <CloseIcon />
           </button>
         </div>
       )}

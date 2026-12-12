@@ -48,6 +48,7 @@ import { stepKeys, useShortcuts } from "../keyboard";
 import { stretch } from "../views/si/scan";
 import { usePluginViewerControls, usePlugins } from "../plugins/host";
 import { usePluginViewRects } from "../plugins/viewRects";
+import { EllipseIcon, LineIcon, PolygonIcon, RectIcon } from "./Icons";
 
 /** Tooltip of the FFT box tool (the image views' and the navigator's). */
 export const FFT_TOOL_TITLE =
@@ -202,7 +203,7 @@ const BASE = "base";
 /** Key of the base layer in ``requestActive`` / ``onActiveChange``. */
 export const BASE_LAYER = BASE;
 
-const TOOL_LABELS = { line: "╱", fft: "FFT", rect: "▭", ellipse: "◯", polygon: "⬠" } as const;
+const TOOL_LABELS = { line: <LineIcon />, fft: "FFT", rect: <RectIcon />, ellipse: <EllipseIcon />, polygon: <PolygonIcon /> };
 const TOOL_TITLES = {
   line: "Line profile: drag to draw, Shift snaps the angle",
   fft: FFT_TOOL_TITLE,

@@ -103,6 +103,7 @@ export function ColumnsSection({ d }: { d: DatasetSummary }) {
       {!windowOk && <p className="field-error">The window must be odd, 3 or more</p>}
       <div className="process-actions">
         <button
+          className="secondary"
           disabled={!found?.length || !windowOk || st.testing || running}
           onClick={() =>
             testColumn(d, view ? [(view.y0 + view.y1) / 2, (view.x0 + view.x1) / 2] : [(d.axes[0]?.size ?? 0) / 2, (d.axes[1]?.size ?? 0) / 2])

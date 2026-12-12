@@ -8,6 +8,7 @@ import { useLayers } from "./layers";
 import { useSi } from "./si";
 import { isLineScan, isWindowMap, kindLabel } from "../format";
 import { typeGroupKey, useUi, type BottomSplit, type BottomTab, type RightTab } from "./ui";
+import { MOD } from "../keyboard";
 
 interface OpenProgress {
   done: number;
@@ -451,7 +452,7 @@ function combineError(current: DatasetSummary[], d: DatasetSummary): string | nu
   if (d.kind !== "image" && current.some(isColumnItem)) return `${d.title} can't be shown with the column analysis.`;
   const primaries = all.filter((x) => x.kind !== "image");
   if (primaries.length > 1 && !primaries.every((x) => x.kind === "stack")) {
-    return "Only one spectrum image or spectrum can be shown at a time (stacks can be shown together). Click it without ⌘ to switch.";
+    return `Only one spectrum image or spectrum can be shown at a time (stacks can be shown together). Click it without ${MOD} to switch.`;
   }
   const images = all.filter((x) => x.kind === "image");
   const primary = primaries[0];

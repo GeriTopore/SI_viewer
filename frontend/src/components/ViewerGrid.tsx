@@ -8,6 +8,7 @@ import { isColour } from "../viewer/colormaps";
 import type { SnapshotPanel } from "../viewer/snapshot";
 import { PngExportDialog } from "./PngExportDialog";
 import { ImageView, type AxisCal, type Interaction, type Transform, type ViewControls, type ViewLayer } from "./ImageView";
+import { CloseIcon } from "./Icons";
 
 /** One image of the grid: its layer, size and calibration, and the key under
  * which its pan/zoom is stored (shared by panels of the same pixel size). */
@@ -552,7 +553,7 @@ function SwipeCell({
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={remove}
               >
-                ×
+                <CloseIcon />
               </button>
             )}
           </span>
@@ -705,7 +706,7 @@ function GridCell({
               onPointerDown={(e) => e.stopPropagation()}
               onClick={onRemove}
             >
-              ×
+              <CloseIcon />
             </button>
           )}
         </span>

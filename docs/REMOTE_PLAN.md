@@ -229,8 +229,8 @@ conda-forge and PyPI.
   `SI_VIEWER_TOKEN` and the token in the tab's address.
 - A server killed outright (SIGKILL, e.g. stopped from the preview pane)
   never removes its session file: a new server deletes the files of
-  servers no longer running before writing its own (not on Windows, where
-  `os.kill(pid, 0)` sends Ctrl-C). (2026-11-27)
+  servers no longer running before writing its own. (2026-11-27; on
+  Windows too since 2026-12-12)
 
 ## 7d. R2: built (2026-11-26, branch `remote`)
 
@@ -254,6 +254,11 @@ there):
 4. Ctrl-C, SIGTERM, SIGHUP or the connection dropping: the server's stdin
    closes, it stops; the master, its forward and socket go with it. A
    server that fails to start is reported with its last lines.
+
+From Windows (2026-12-12), whose `ssh` has no shared connections: the port
+there is chosen here at random (20000–32000) and forwarded by the one
+connection (`-L`), so it still logs in once. Tested with the stand-in `ssh`
+only, not yet against a real machine.
 
 Options: `--in-memory GB` (passed on), `--local-port`, `--no-browser`.
 Tests: the command line and address parsing, a full start / request /

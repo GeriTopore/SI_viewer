@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import release
 from .emd import load_emd
 
 SUPPORTED_SUFFIXES = (
@@ -15,9 +16,21 @@ SUPPORTED_SUFFIXES = (
 )
 
 
-def load_file(path: str | Path, lazy: bool = True) -> list:
-    """Load all signals in ``path`` as a list of HyperSpy signals."""
+def load_file(path: str | Path, lazy: bool = True, in_ram: int = 0) -> list:
+    """Load all signals in ``path`` as a list of HyperSpy signals (on
+    Windows, in RAM if they fit beside the ``in_ram`` bytes of the files
+    already open: see ``release``)."""
     path = Path(path)
+    if not release.WINDOWS:
+        return _load(path, lazy)
+    with release.lock:
+        before = release.handles()
+        signals = _load(path, lazy)
+        release.after_loading(path, signals, before, in_ram)
+    return signals
+
+
+def _load(path: Path, lazy: bool) -> list:
     if not path.is_file():
         raise FileNotFoundError(path)
     suffix = path.suffix.lower()

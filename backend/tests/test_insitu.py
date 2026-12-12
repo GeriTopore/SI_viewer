@@ -105,7 +105,7 @@ def fake_dm4(monkeypatch):
     real_load = hs.load
 
     def load(path, *a, **kw):
-        name = str(path).rsplit("/", 1)[-1]
+        name = Path(path).name
         if name in registry:
             return registry[name].deepcopy()
         return real_load(path, *a, **kw)

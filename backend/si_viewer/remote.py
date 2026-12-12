@@ -15,19 +15,22 @@ Ctrl-C (or the connection dropping) ends it all: the server's standard
 input closes and it stops; the shared connection and its forward go with
 the SSH process. The server's output is kept in
 ``~/.si-viewer/remote-<host>.log``.
+
+Windows' ``ssh`` can't share a connection, so from there the port is chosen
+here at random and forwarded by the one connection from its start.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import random
 import re
 import shlex
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import webbrowser
@@ -39,12 +42,13 @@ from urllib.parse import urlsplit
 DEFAULT_COMMAND = "~/miniforge3/envs/si-viewer/bin/si-viewer"
 READY = re.compile(r"SI Viewer running at (http://\S+)")
 LOG_DIR = Path.home() / ".si-viewer"
+WINDOWS = sys.platform == "win32"
 
 
-def server_command(command: str, in_memory: float | None, files: list[str]) -> str:
-    """The shell line run there: the server on a free port, stopping with the
+def server_command(command: str, in_memory: float | None, files: list[str], port: int = 0) -> str:
+    """The shell line run there: the server on ``port`` (0: a free one), stopping with the
     connection (``exec``: the SSH session's process is the server's)."""
-    extra = ["--no-browser", "--port", "0", "--exit-on-eof"]
+    extra = ["--no-browser", "--port", str(port), "--exit-on-eof"]
     if in_memory is not None:
         extra += ["--in-memory", f"{in_memory:g}"]
     # ``command`` is the user's (it may hold ``~`` or ``VAR=…``, hence ``env``): not quoted.
@@ -79,22 +83,24 @@ class Remote:
                  timeout: float = 120.0, log=None, out=sys.stdout):
         self.host = host
         self.ssh = ssh
-        self.line = server_command(command, in_memory, files or [])
+        # Windows: the port there, below the range systems give out themselves.
+        self.chosen_port = random.randint(20000, 32000) if WINDOWS else 0
+        self.line = server_command(command, in_memory, files or [], self.chosen_port)
         self.local_port = local_port
         self.open_browser = open_browser
         self.timeout = timeout
         self.out = out
         # Short (a socket path has ~100 characters at most) and ours alone.
-        self.control = os.path.join(tempfile.gettempdir() if sys.platform == "win32" else "/tmp", f"siv-{os.getpid()}")
+        self.control = f"/tmp/siv-{os.getpid()}"
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         self.log_path = LOG_DIR / f"remote-{re.sub(r'[^A-Za-z0-9._-]', '_', host)}.log"
-        self.log = log or open(self.log_path, "a", buffering=1)
+        self.log = log or open(self.log_path, "a", buffering=1, encoding="utf-8")
         self.proc: subprocess.Popen | None = None
         self.url: str | None = None
         self.remote_port: int | None = None
 
     def _ssh(self, *args: str) -> list[str]:
-        return [self.ssh, "-o", f"ControlPath={self.control}", *args]
+        return [self.ssh, *([] if WINDOWS else ["-o", f"ControlPath={self.control}"]), *args]
 
     def say(self, text: str) -> None:
         print(text, file=self.out, flush=True)
@@ -102,10 +108,13 @@ class Remote:
     def start(self) -> str:
         """Start the server there, forward a port to it; the local address."""
         self.say(f"Starting SI Viewer on {self.host}…")
+        lport = self.local_port or free_local_port()
+        connection = (["-o", "ExitOnForwardFailure=yes", "-L", f"{lport}:127.0.0.1:{self.chosen_port}"] if WINDOWS
+                      else ["-o", "ControlMaster=auto", "-o", "ControlPersist=no"])
         self.proc = subprocess.Popen(
-            self._ssh("-o", "ControlMaster=auto", "-o", "ControlPersist=no", "-o", "ServerAliveInterval=30",
-                      "-T", self.host, self.line),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            self._ssh(*connection, "-o", "ServerAliveInterval=30", "-T", self.host, self.line),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1,
+            text=True, encoding="utf-8", errors="replace",
         )
         found: list[tuple[str, int, str | None]] = []
         tail: list[str] = []
@@ -131,13 +140,13 @@ class Remote:
             time.sleep(0.1)
         rhost, rport, token = found[0]
         self.remote_port = rport
-        lport = self.local_port or free_local_port()
-        forward = subprocess.run(
-            self._ssh("-o", "ExitOnForwardFailure=yes", "-O", "forward", "-L", f"{lport}:{rhost}:{rport}", self.host),
-            capture_output=True, text=True, timeout=30,
-        )
-        if forward.returncode != 0:
-            raise RuntimeError(f"Couldn't forward local port {lport}: {forward.stderr.strip()}")
+        if not WINDOWS:
+            forward = subprocess.run(
+                self._ssh("-o", "ExitOnForwardFailure=yes", "-O", "forward", "-L", f"{lport}:{rhost}:{rport}", self.host),
+                capture_output=True, text=True, timeout=30,
+            )
+            if forward.returncode != 0:
+                raise RuntimeError(f"Couldn't forward local port {lport}: {forward.stderr.strip()}")
         self.url = local_url(lport, token)
         self.say(f"SI Viewer on {self.host} (port {rport} there) at {self.url}")
         self.say("Ctrl-C stops it.")

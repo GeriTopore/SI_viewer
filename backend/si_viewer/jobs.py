@@ -87,8 +87,10 @@ def _kill(process: subprocess.Popen) -> None:
     try:
         if os.name == "posix":
             os.killpg(process.pid, signal.SIGKILL)
-        else:
-            process.kill()
+        else:  # its whole tree: killing it alone leaves its children running, holding its output open
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            process.kill()  # if taskkill couldn't
     except ProcessLookupError:
         pass
 
@@ -176,11 +178,10 @@ class JobManager:
         self.jobs[job.id] = job
 
         def run() -> None:
-            if job._cancel.is_set():
-                job.status, job.finished = "cancelled", time.time()
-                return
-            job.status, job.started = "running", time.time()
             try:
+                if job._cancel.is_set():
+                    raise Cancelled()
+                job.status, job.started = "running", time.time()
                 job.result = fn(job)
                 job.progress, job.status = 1.0, "done"
             except Cancelled:
@@ -190,6 +191,7 @@ class JobManager:
                 traceback.print_exc()
             finally:
                 job.finished = time.time()
+                job._watched = []  # jobs are kept: theirs would stay in RAM, their files locked (Windows)
 
         self._executor.submit(run)
         return job
@@ -208,5 +210,6 @@ class JobManager:
         latest to finish (done, failed or cancelled; newest first)."""
         jobs = list(self.jobs.values())
         active = sorted((j for j in jobs if j.active), key=lambda j: j.created)
-        ended = sorted((j for j in jobs if not j.active), key=lambda j: j.finished or j.created, reverse=True)
+        # Reversed: of those that finished at the same clock tick (16 ms on Windows), the last asked for comes first.
+        ended = sorted((j for j in reversed(jobs) if not j.active), key=lambda j: j.finished or j.created, reverse=True)
         return active + ended[: max(0, recent)]

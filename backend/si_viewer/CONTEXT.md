@@ -32,6 +32,8 @@ other techniques' `session_*.py`, `static/` (built frontend).
 
 - Processing calls the library's own method; new code is glue around it.
 - Coordinates: navigation pixels, x right, y down (`processing/regions.py`).
+- On Windows a file open in the app can't be moved or deleted, so `io/release.py` reads small ones
+  into RAM at opening and lets go of them. Read files through `io.load_file`, not `hs.load`.
 - Data on the wire is binary `Float32Array` (`array_response` in `api/datasets.py`), not JSON lists.
 
 ## Check

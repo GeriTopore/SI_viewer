@@ -11,7 +11,7 @@ import pytest
 from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
-from si_viewer.app import create_app
+from si_viewer.app import _alive, create_app
 from si_viewer.jobs import JobManager
 from si_viewer.plugins import API_VERSION, PluginManifest
 from si_viewer.project import open_project, save_project
@@ -125,16 +125,7 @@ def test_cancel_kills_the_process_and_its_children():
     _wait(lambda: not job.active)
     assert job.status == "cancelled" and time.time() - t0 < 5
 
-    def gone():
-        try:
-            import os
-
-            os.kill(child, 0)
-            return False
-        except ProcessLookupError:
-            return True
-
-    _wait(gone)
+    _wait(lambda: not _alive(child))
 
 
 def test_process_jobs_do_not_block_normal_jobs():

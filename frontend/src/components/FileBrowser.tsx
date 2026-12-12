@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { api, ApiError, type FsEntry, type FsListing, type MissingRaw, type SaveLevel } from "../api/client";
 import { openAnalysis, saveAnalysis, workspaceToSave } from "../state/project";
-import { useDatasets } from "../state/datasets";
+import { baseName, useDatasets } from "../state/datasets";
 import { useUi } from "../state/ui";
 import { bytesLabel } from "../format";
 
@@ -123,7 +123,7 @@ export function FileBrowser() {
     await runAnalysis(() => openAnalysis(project, locations), "Opening…");
   };
 
-  const join = (dir: string, file: string) => (file.startsWith("/") ? file : `${dir.replace(/\/$/, "")}/${file}`);
+  const join = (dir: string, file: string) => (/^([/\\]|[A-Za-z]:)/.test(file) ? file : `${dir.replace(/[/\\]$/, "")}/${file}`);
 
   const save = async (path: string, overwrite = false) => {
     setReplace(null);
@@ -323,7 +323,7 @@ export function FileBrowser() {
               )}
               {replace ? (
                 <>
-                  <span className="small">{replace.split("/").pop()} exists</span>
+                  <span className="small">{baseName(replace)} exists</span>
                   <button className="secondary" onClick={() => setReplace(null)}>
                     Cancel
                   </button>

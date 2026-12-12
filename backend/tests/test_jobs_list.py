@@ -33,6 +33,15 @@ def test_listing_keeps_running_and_three_recent():
     _wait(lambda: not queued.active)
 
 
+def test_jobs_that_finish_at_the_same_clock_tick_are_listed_newest_first():
+    jobs = JobManager()
+    done = [jobs.submit("t", f"done {i}", lambda job: {}) for i in range(3)]
+    _wait(lambda: not any(j.active for j in done))
+    for j in done:
+        j.finished = 1.0
+    assert [j.title for j in jobs.listing(3)] == ["done 2", "done 1", "done 0"]
+
+
 def test_list_endpoint_leaves_results_out():
     client = TestClient(create_app())
     jobs = client.app.state.jobs

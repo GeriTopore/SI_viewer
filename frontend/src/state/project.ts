@@ -3,7 +3,7 @@ import { api, followJob, type JobSummary, type SaveLevel } from "../api/client";
 import { useBackground } from "./background";
 import { cleanCurveFits, useCurveFit } from "./curveFit";
 import { cleanAtomic, useAtomic } from "./atomic";
-import { layoutPane, paneFiles, useDatasets, workspaceOf } from "./datasets";
+import { baseName, layoutPane, paneFiles, useDatasets, workspaceOf } from "./datasets";
 import { useDeconvolution } from "./deconvolution";
 import { useDisplay } from "./display";
 import { useEelsFit } from "./eelsFit";
@@ -105,7 +105,7 @@ export function projectToSave(): { path: string; fileIds: string[] } | null {
   const ws = workspaceToSave();
   const file = ws && useDatasets.getState().files.find((f) => ws.fileIds.includes(f.id) && f.plugin);
   if (!ws || !file) return null;
-  return { path: `${file.path}/${file.path.split("/").pop()}.hspy`, fileIds: ws.fileIds };
+  return { path: `${file.path}/${baseName(file.path)}.hspy`, fileIds: ws.fileIds };
 }
 
 /** Save the files ``fileIds`` (as the estimate gave them: a workspace and
@@ -117,7 +117,7 @@ export async function saveAnalysis(
   const files = useDatasets.getState().files.filter((f) => fileIds.includes(f.id));
   const ids = new Set([...fileIds, ...files.flatMap((f) => f.datasets.map((d) => d.id))]);
   const { path: saved } = await api.saveProject(path, viewsSnapshot(ids), overwrite, level, fileIds);
-  useLayers.getState().notify(`Saved ${saved.split("/").pop()}`);
+  useLayers.getState().notify(`Saved ${baseName(saved)}`);
   return saved;
 }
 
@@ -129,7 +129,7 @@ export async function openAnalysis(path: string, locations: Record<string, strin
   store.adoptFiles(files);
   if (file_ids[0]) store.enterWorkspace(file_ids[0]);
   restoreViews(views);
-  const name = path.split("/").pop();
+  const name = baseName(path);
   const layers = useLayers.getState();
   layers.notify(warnings.length ? `Opened ${name} · ${warnings.join(" · ")}` : `Opened ${name}`);
   if (job) void finishOpening(job, `Loading ${name}`);

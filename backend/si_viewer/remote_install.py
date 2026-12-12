@@ -66,7 +66,7 @@ def conda_environment(env_file: Path, name: str = ENV_NAME) -> str:
     packages, named ``name``: the YAML text."""
     import yaml
 
-    spec = yaml.safe_load(env_file.read_text())
+    spec = yaml.safe_load(env_file.read_text(encoding="utf-8"))
     deps = [d for d in spec.get("dependencies", []) if isinstance(d, str)]
     return yaml.safe_dump({"name": name, "channels": spec.get("channels", ["conda-forge"]), "dependencies": deps},
                           sort_keys=False)
@@ -86,7 +86,7 @@ def _backend_here(src: Path) -> bool:
     try:
         import tomllib
 
-        backend = tomllib.loads((src / "pyproject.toml").read_text()).get("build-system", {}).get("build-backend")
+        backend = tomllib.loads((src / "pyproject.toml").read_text(encoding="utf-8")).get("build-system", {}).get("build-backend")
     except (OSError, ValueError):
         return False
     if not backend:

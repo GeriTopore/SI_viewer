@@ -2,6 +2,8 @@
 the region of its spectrum image, EELS spectrum images linked on opening)."""
 
 import hyperspy.api as hs
+from pathlib import Path
+
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -98,12 +100,12 @@ def test_open_folder_groups_and_links(client, tmp_path):
     folder = _folder(tmp_path)
     plan, entries = _open_folder(client, folder)
     assert plan["experiment"]["name"] == "Run 1"
-    assert [p.split("/")[-1] for p in plan["paths"]] == ["a_hl.hspy", "b_ll.hspy", "survey.hspy"]
+    assert [Path(p).name for p in plan["paths"]] == ["a_hl.hspy", "b_ll.hspy", "survey.hspy"]
     files = client.get("/api/files").json()
     assert {f["experiment"]["id"] for f in files} == {plan["experiment"]["id"]}
-    roles = {f["path"].split("/")[-1]: f["role"] for f in files}
+    roles = {Path(f["path"]).name: f["role"] for f in files}
     assert roles == {"a_hl.hspy": "EELS HL", "b_ll.hspy": "EELS LL", "survey.hspy": "Survey"}
-    by_name = {f["path"].split("/")[-1]: f["datasets"][0] for f in files}
+    by_name = {Path(f["path"]).name: f["datasets"][0] for f in files}
     assert by_name["a_hl.hspy"]["eels"]["linked"] == [by_name["b_ll.hspy"]["id"]]
     assert by_name["survey.hspy"]["survey"]["regions"][0]["kind"] == "si"
     assert by_name["a_hl.hspy"]["survey"] is None

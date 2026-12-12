@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import tifffile
@@ -584,7 +586,7 @@ def test_apply_the_shifts_to_the_other_stacks(tmp_path):
     ids = {}
     for p in r["paths"]:
         f = client.post("/api/files", json={"path": p, "experiment_id": r["experiment"]["id"]}).json()
-        ids[p.rsplit("/", 1)[1]] = f["datasets"][0]["id"]
+        ids[Path(p).name] = f["datasets"][0]["id"]
     a, b, c = ids["a.tif"], ids["b.tif"], ids["c.tif"]
 
     url = f"/api/datasets/{a}/registration"

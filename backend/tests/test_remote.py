@@ -4,6 +4,7 @@ session file, stopping when standard input closes, the in-memory limit."""
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import si_viewer
@@ -84,7 +86,7 @@ def test_in_memory_limit():
 def test_server_on_a_free_port_with_a_session_file_stops_when_stdin_closes(tmp_path):
     """As a launcher starts it over SSH: ``--port 0 --exit-on-eof``."""
     backend = Path(si_viewer.__file__).resolve().parents[1]
-    env = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(backend)}
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PYTHONPATH": str(backend)}
     env.pop("SI_VIEWER_TOKEN", None)
     proc = subprocess.Popen(
         [sys.executable, "-m", "si_viewer.app", "--no-browser", "--port", "0", "--exit-on-eof"],
@@ -107,9 +109,10 @@ def test_server_on_a_free_port_with_a_session_file_stops_when_stdin_closes(tmp_p
         session_file = tmp_path / ".si-viewer" / "sessions" / f"{proc.pid}.json"
         info = json.loads(session_file.read_text())
         assert info["port"] == port and info["token"] == token and info["url"] == url
-        # Only its user can read it (it holds the token).
-        assert stat.S_IMODE(session_file.stat().st_mode) == 0o600
-        assert stat.S_IMODE(session_file.parent.stat().st_mode) == 0o700
+        # Only its user can read it (it holds the token); Windows' home folders are private as they are.
+        if os.name == "posix":
+            assert stat.S_IMODE(session_file.stat().st_mode) == 0o600
+            assert stat.S_IMODE(session_file.parent.stat().st_mode) == 0o700
 
         def get(path, auth=True):
             req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
@@ -154,10 +157,25 @@ def test_a_new_session_file_clears_those_of_servers_gone(tmp_path, monkeypatch):
 
 # ---------- R2: the launcher, ``si-viewer remote HOST`` ----------
 
+
+def _git_shell(name):
+    """A shell for the stand-ins: on Windows, Git's (not WSL's, in System32)."""
+    if os.name == "posix":
+        return name
+    git = shutil.which("git")
+    roots = [p for p in Path(git).resolve().parents] if git else []
+    found = next((r / "bin" / f"{name}.exe" for r in roots if (r / "bin" / f"{name}.exe").is_file()), None)
+    if found is None:
+        pytest.skip("Git for Windows is needed, for its shell")
+    return str(found)
+
+
 FAKE_SSH = r'''#!/usr/bin/env python3
 """A stand-in ssh: runs the command here; control commands (-O) succeed."""
 import os, sys
 args = sys.argv[1:]
+with open(os.path.abspath(__file__) + ".log", "a") as f:
+    print(*args, file=f)
 pos, i = [], 0
 while i < len(args):
     a = args[i]
@@ -171,7 +189,8 @@ while i < len(args):
         continue
     pos.append(a)
     i += 1
-os.execvp("sh", ["sh", "-c", " ".join(pos[1:])])
+import subprocess
+sys.exit(subprocess.call([os.environ.get("TEST_SH", "sh"), "-c", " ".join(pos[1:])]))
 '''
 
 
@@ -185,25 +204,32 @@ def test_the_server_command_and_its_address_line():
     assert parse_ready("INFO: something else") is None
 
 
-def _fake_ssh(tmp_path):
+@pytest.fixture
+def fake_ssh(tmp_path, monkeypatch):
     path = tmp_path / "ssh"
     path.write_text(FAKE_SSH)
     path.chmod(0o755)
-    return str(path)
+    if os.name == "posix":
+        return str(path)
+    monkeypatch.setenv("TEST_SH", _git_shell("sh"))
+    wrapper = tmp_path / "ssh.cmd"  # Windows runs no scripts by their first line
+    wrapper.write_text(f'@"{sys.executable}" "{path}" %*\n')
+    return str(wrapper)
 
 
-def test_launcher_starts_the_server_and_stops_it(tmp_path, monkeypatch):
+def test_launcher_starts_the_server_and_stops_it(tmp_path, monkeypatch, fake_ssh):
     import io
 
     from si_viewer import remote
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("SI_VIEWER_TOKEN", raising=False)
     monkeypatch.setattr(remote, "LOG_DIR", tmp_path / ".si-viewer")
     backend = Path(si_viewer.__file__).resolve().parents[1]
     out, log = io.StringIO(), io.StringIO()
-    r = remote.Remote("somehost", f"PYTHONPATH={backend} {sys.executable} -m si_viewer.app",
-                      ssh=_fake_ssh(tmp_path), open_browser=False, log=log, out=out)
+    r = remote.Remote("somehost", f"PYTHONPATH={backend.as_posix()} {Path(sys.executable).as_posix()} -m si_viewer.app",
+                      ssh=fake_ssh, open_browser=False, log=log, out=out)
     try:
         url = r.start()
         m = re.match(r"http://localhost:(\d+)/\?token=(\S+)$", url)
@@ -216,21 +242,21 @@ def test_launcher_starts_the_server_and_stops_it(tmp_path, monkeypatch):
         assert "SI Viewer on somehost" in out.getvalue() and "SI Viewer running at" in log.getvalue()
         sessions = list((tmp_path / ".si-viewer" / "sessions").glob("*.json"))
         assert len(sessions) == 1
+        # The address given leads to the server's port there.
+        assert f"-L {m.group(1)}:127.0.0.1:{r.remote_port} " in (tmp_path / "ssh.log").read_text()
     finally:
         r.stop()
     assert r.proc.poll() is not None
     assert not list((tmp_path / ".si-viewer" / "sessions").glob("*.json"))
 
 
-def test_launcher_reports_a_server_that_fails_to_start(tmp_path, monkeypatch):
+def test_launcher_reports_a_server_that_fails_to_start(tmp_path, monkeypatch, fake_ssh):
     import io
-
-    import pytest
 
     from si_viewer import remote
 
     monkeypatch.setattr(remote, "LOG_DIR", tmp_path / ".si-viewer")
-    r = remote.Remote("somehost", "/no/such/si-viewer", ssh=_fake_ssh(tmp_path), open_browser=False,
+    r = remote.Remote("somehost", "/no/such/si-viewer", ssh=fake_ssh, open_browser=False,
                       log=io.StringIO(), out=io.StringIO())
     with pytest.raises(RuntimeError, match="stopped before starting"):
         r.start()
@@ -254,7 +280,7 @@ def test_the_environment_keeps_only_conda_packages(tmp_path):
 
 def _stub(path, body):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/usr/bin/env bash\n" + body)
+    path.write_text("#!/usr/bin/env bash\n" + body, newline="\n")
     path.chmod(0o755)
 
 
@@ -269,18 +295,18 @@ def test_the_install_script_creates_then_keeps_then_updates_the_environment(tmp_
     _stub(prefix / "bin" / "conda", "exit 0\n")
     # ``env create`` makes the environment's python; it logs its calls.
     _stub(prefix / "bin" / "mamba",
-          f'echo "mamba $*" >> {log}\nif [ "$2" = create ]; then mkdir -p {py.parent}; '
-          f'printf \'#!/usr/bin/env bash\\necho "python $*" >> {log}\\n\' > {py}; chmod +x {py}; fi\n')
+          f'echo "mamba $*" >> {log.as_posix()}\nif [ "$2" = create ]; then mkdir -p {py.parent.as_posix()}; '
+          f'printf \'#!/usr/bin/env bash\\necho "python $*" >> {log.as_posix()}\\n\' > {py.as_posix()}; chmod +x {py.as_posix()}; fi\n')
     d = tmp_path / "install"
     (d / "wheels").mkdir(parents=True)
     (d / "wheels" / "si_viewer-0.1.0-py3-none-any.whl").write_bytes(b"")
     (d / "environment.yml").write_text("name: si-viewer\ndependencies: [python=3.12]\n")
     (d / "build.json").write_text('{"commit": "abc"}')
-    (d / "install.sh").write_text(install_script("~/mf"))
+    (d / "install.sh").write_text(install_script("~/mf"), newline="\n")
     (home / ".si-viewer").mkdir(parents=True)
 
     def run():
-        r = subprocess.run(["bash", str(d / "install.sh")], env={**os.environ, "HOME": str(home)},
+        r = subprocess.run([_git_shell("bash"), (d / "install.sh").as_posix()], env={**os.environ, "HOME": home.as_posix()},
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
         return r.stdout
@@ -303,8 +329,6 @@ def test_the_bundle_holds_the_app_with_its_frontend(tmp_path):
     import io
     import tarfile
     import zipfile
-
-    import pytest
 
     from si_viewer.remote_install import app_root, bundle
 

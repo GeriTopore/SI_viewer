@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .io import load_file
+from .io import load_file, release
 from .io.dm_experiment import is_survey, survey_regions
 from .insitu_series import InsituSeries
 from .io.insitu import insitu_summary, is_insitu_series
@@ -819,8 +819,9 @@ class Session(SpectraMixin, FourDMixin, AtomicMixin, StacksMixin, ReshapeMixin):
                 raise KeyError(experiment_id)
         with self._lock:
             entry = next((e for e in self.files.values() if e.path == path), None)
+            in_ram = sum(d.signal.data.nbytes for d in self.datasets.values() if not d.lazy)
         if entry is None:
-            entry = self.open_signals(path, load_file(path, lazy=True))
+            entry = self.open_signals(path, load_file(path, lazy=True, in_ram=in_ram))
         if experiment is not None and entry.experiment_id != experiment.id:
             with self._lock:
                 self._leave_experiment(entry)
@@ -980,6 +981,10 @@ class Session(SpectraMixin, FourDMixin, AtomicMixin, StacksMixin, ReshapeMixin):
                     if ds.insitu is not None:
                         ds.insitu.close()
                 self.datasets.pop(ds_id, None)
+                ds = None
+            still_open = [s for d in self.datasets.values()
+                          for s in (d.signal, d.original_signal, d.aligned_signal) if s is not None]
+        release.after_closing(Path(entry.path), still_open)
 
     def get_dataset(self, dataset_id: str) -> Dataset:
         with self._lock:

@@ -130,6 +130,18 @@ def _bind(host: str, port: int) -> socket.socket:
 
 
 def _alive(pid: int) -> bool:
+    if sys.platform == "win32":  # os.kill(pid, 0) there sends Ctrl-C
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel32.OpenProcess(0x00100000, False, pid))  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5  # access denied: another user's
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: not ended
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -142,8 +154,6 @@ def _alive(pid: int) -> bool:
 def _prune_session_files() -> None:
     """Delete the files of servers no longer running (killed, so their
     ``finally`` never ran)."""
-    if sys.platform == "win32":  # os.kill(pid, 0) there sends Ctrl-C
-        return
     for path in SESSIONS_DIR.glob("*.json"):
         if path.stem.isdigit() and not _alive(int(path.stem)):
             path.unlink(missing_ok=True)

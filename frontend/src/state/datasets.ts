@@ -422,7 +422,8 @@ export function displayDatasets(
   });
 }
 
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+/** A path's last part (Windows' paths have backslashes). */
+export const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** Width × height of the 2D plane a dataset is shown on. */
 export function planeSize(d: DatasetSummary): [number, number] {

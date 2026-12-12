@@ -2922,6 +2922,7 @@ button.primary:disabled {
   place-items: center;
   width: 28px;
   height: 28px;
+  padding: 0; /* the default leaves less than the icon needs: off centre */
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
@@ -4630,6 +4631,153 @@ button:disabled {
 .link-button:disabled:hover {
   color: var(--muted);
   text-decoration: none;
+}
+
+/* ---------- Settings ---------- */
+/* A <dialog> as large as the page is its own backdrop. */
+.settings-dialog {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+}
+
+.settings-window {
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  padding: 16px 20px 20px;
+  overflow: auto;
+}
+
+.settings-window :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.settings-window header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.settings-window h2 {
+  font-size: 14px;
+  color: var(--text);
+  margin: 0;
+}
+
+.settings-window h3 {
+  margin: 12px 0 8px;
+}
+
+.settings-memory {
+  --others: color-mix(in srgb, var(--muted) 60%, var(--bg));
+  --more: color-mix(in srgb, var(--accent) 45%, var(--bg));
+  padding-bottom: 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-memory-title {
+  display: flex;
+  justify-content: space-between;
+}
+
+.settings-bar {
+  display: flex;
+  height: 12px;
+  margin: 8px 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+}
+
+.settings-bar i {
+  flex: none;
+  min-width: 2px;
+}
+
+.settings-bar .mem-others, .settings-memory dt.mem-others::before { background: var(--others); }
+.settings-bar .mem-app, .settings-memory dt.mem-app::before { background: var(--accent); }
+.settings-bar .mem-more, .settings-memory dt.mem-more::before { background: var(--more); }
+.settings-bar .mem-over, .settings-memory dt.mem-over::before { background: var(--danger); }
+.settings-memory dt.mem-free::before { border: 1px solid var(--muted); }
+
+.settings-memory dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.settings-memory dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.settings-memory dt::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.settings-memory dd {
+  margin: 0 0 0 16px;
+  font-size: 13px;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 200px) 56px 36px;
+  column-gap: 8px;
+  align-items: center;
+  min-height: 40px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.settings-row small {
+  display: block;
+  font-size: 11px;
+}
+
+.settings-row input[type="range"] {
+  width: 100%;
+  margin: 0;
+}
+
+.settings-row .cell-input {
+  width: 100%;
+  height: var(--control);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-system {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.settings-warning {
+  color: var(--danger);
+}
+
+p.settings-warning {
+  margin: 8px 0 0;
 }
 
 /* ---------- Keyboard shortcuts ---------- */

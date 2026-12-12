@@ -24,7 +24,7 @@ const MODEL_MAX_REPEAT = 200;
 const ENGINE_POLL_MS = 400;
 const ENGINE_SIZE = "600 MB";
 const POTENTIAL = {
-  sampling: 0.05, slice: 1, minSampling: 0.01, maxSampling: 0.5, minSlice: 0.1, maxSlice: 10, maxBytes: 2 * 1024 ** 3,
+  sampling: 0.05, slice: 1, minSampling: 0.01, maxSampling: 0.5, minSlice: 0.1, maxSlice: 10,
   // Frozen phonons: 0 or 1 configurations is off. σ (Å) is per direction.
   maxConfigs: 64, defaultConfigs: 8, sigma: 0.1, maxSigma: 1,
 };
@@ -46,6 +46,22 @@ const BADGES = {
   // Projects saved with the removed Thickness and Defocus series.
   "thickness-series": "#067418",
   "defocus-series": "#1c3a9c",
+};
+// The ones too dark to be seen on the dark theme's panels.
+const DARK_BADGES = {
+  structure: "#4fae7f",
+  hrtem: "#e0639f",
+  wavefunction: "#4f97e0",
+  intensity: "#8fa5c9",
+  phase: "#ef5350",
+  ctf: "#c9768a",
+  abf: "#a98672",
+  maadf: "#a283b3",
+  haadf: "#c35be0",
+  detector: "#4fa457",
+  segment: "#3f9fc0",
+  "thickness-series": "#3fae52",
+  "defocus-series": "#6f8cf0",
 };
 const SECTION_DELAY_MS = 120;
 // CTF: drawn soon after a change, saved a little after the last one.
@@ -244,9 +260,10 @@ export function activate(appHost) {
   if (!document.getElementById("si-viewer-abtem-style")) {
     const style = document.createElement("style");
     style.id = "si-viewer-abtem-style";
-    style.textContent = STYLE + Object.entries(BADGES)
-      .map(([label, colour]) => `.badge.badge-label-${label} { background: ${colour}; }`)
+    const markers = (colours, theme = "") => Object.entries(colours)
+      .map(([label, colour]) => `${theme}.badge.badge-label-${label} { --badge: ${colour}; }`)
       .join("\n");
+    style.textContent = [STYLE, markers(BADGES), markers(DARK_BADGES, ':root[data-theme="dark"] ')].join("\n");
     document.head.appendChild(style);
   }
 
@@ -854,7 +871,8 @@ export function activate(appHost) {
     const slices = valid ? Math.ceil(lz / t) : null;
     const maxGpts = saved?.max_gpts ?? 4096;
     const tooLarge = valid && Math.max(nx, ny) > maxGpts;
-    const tooMuchMemory = valid && nx * ny * slices * 4 > POTENTIAL.maxBytes;
+    const memory = host.useResources(valid ? nx * ny * slices * 4 : null);
+    const tooMuchMemory = memory.tooLarge;
     const compute = async () => {
       setError(null);
       try {
@@ -905,7 +923,7 @@ export function activate(appHost) {
       !valid && h("p", { className: "model-warning small" }, `Sampling ${POTENTIAL.minSampling}–${POTENTIAL.maxSampling} Å, slice ${POTENTIAL.minSlice}–${POTENTIAL.maxSlice} Å`),
       !phononsOk && h("p", { className: "model-warning small" }, `Phonons: 0–${POTENTIAL.maxConfigs} configurations, σ up to ${POTENTIAL.maxSigma} Å`),
       tooLarge && h("p", { className: "model-warning small" }, `Limit: ${maxGpts} pixels per side`),
-      !tooLarge && tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of slices"),
+      !tooLarge && tooMuchMemory && memory.note("slices"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
       error && h("p", { className: "model-warning small" }, error),
       active
@@ -1013,7 +1031,8 @@ export function activate(appHost) {
     const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
     const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
     // Complex values: two floats per pixel of every plane (and configuration).
-    const tooMuchMemory = planes !== null && 8 * nx * ny * planes * (Number(potential.phonon_configs) || 1) > POTENTIAL.maxBytes;
+    const memory = host.useResources(everyOk ? 8 * nx * ny * (planes ?? 1) * (Number(potential.phonon_configs) || 1) : null);
+    const tooMuchMemory = memory.tooLarge;
     const valid = energyOk && apertureOk && ctfId !== undefined && everyOk && !tooMuchMemory;
     const run = async () => {
       setError(null);
@@ -1052,7 +1071,7 @@ export function activate(appHost) {
         row("Potential", potentialLabel(potential), "The potential this run is made from"),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
       !everyOk && h("p", { className: "model-warning small" }, `Every: 1 to ${Math.floor(slices / 2)} slices`),
-      tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of exit waves"),
+      tooMuchMemory && memory.note("exit waves"),
       !energyOk && h("p", { className: "model-warning small" }, `Energy: ${HRTEM.minEnergy}–${HRTEM.maxEnergy} kV`),
       energyOk && !apertureOk && h("p", { className: "model-warning small" }, `The CTF's aperture: up to ${limit.toFixed(0)} mrad at this sampling`),
       ctfs && !ctfs.length && h("p", { className: "small", style: { color: "var(--muted)" } }, "No CTF in the project: the run keeps the exit wave only"),
@@ -1170,7 +1189,8 @@ export function activate(appHost) {
     const planes = s.slices + 1;
     const tooLarge = tileOk && Math.max(nx, ny) > 4096;
     const phononConfigs = s.potential.phonon_configs || 1; // a wave per frozen phonon configuration
-    const tooMuchMemory = tileOk && nx * ny * planes * 8 * phononConfigs > POTENTIAL.maxBytes;
+    const memory = host.useResources(tileOk ? nx * ny * planes * 8 * phononConfigs : null);
+    const tooMuchMemory = memory.tooLarge;
     const small = probe && tileOk && Math.min(extentX, extentY) < WAVE.probeExtent;
     const valid = energyOk && alphaOk && lensOk && tileOk && positionOk && !tooLarge && !tooMuchMemory;
     const run = async () => {
@@ -1231,7 +1251,7 @@ export function activate(appHost) {
       !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${WAVE.maxTile}`),
       !positionOk && h("p", { className: "model-warning small" }, `Position: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
       tooLarge && h("p", { className: "model-warning small" }, "Limit: 4096 pixels per side"),
-      !tooLarge && tooMuchMemory && h("p", { className: "model-warning small" }, "Limit: 2 GB of planes"),
+      !tooLarge && tooMuchMemory && memory.note("planes"),
       small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
       error && h("p", { className: "model-warning small" }, error),

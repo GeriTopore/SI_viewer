@@ -1420,6 +1420,26 @@ export class ApiError extends Error {
   }
 }
 
+/** How much of the computer the app uses (``threads``: as used, also when automatic). */
+export interface AppSettings {
+  memory_gb: number;
+  simulation_gb: number;
+  threads: number;
+  frame_cache_gb: number;
+}
+
+/** The settings, and what the computer has (sizes in bytes). */
+export interface SettingsInfo {
+  values: AppSettings;
+  system: {
+    cpus: number;
+    cores: number | null;
+    memory: { total: number; free: number; app: number };
+    disk: { name: string; total: number; free: number };
+    graphics: { name: string; memory: number } | null;
+  };
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -2063,6 +2083,9 @@ export const api = {
     request<DatasetAndFile>(`/api/datasets/${id}/alignment`, { method: "PUT", body: JSON.stringify({ active }) }),
   removeAlignment: (id: string) => request<DatasetAndFile>(`/api/datasets/${id}/alignment`, { method: "DELETE" }),
   exportFormats: () => request<Record<string, ExportFormat[]>>("/api/export-formats"),
+  settings: () => request<SettingsInfo>("/api/settings"),
+  changeSettings: (patch: Partial<AppSettings>) => request<SettingsInfo>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+  resetSettings: () => request<SettingsInfo>("/api/settings", { method: "DELETE" }),
   mpStatus: () => request<MpStatus>("/api/materials-project"),
   mpSaveKey: (key: string) => request<void>("/api/materials-project/key", { method: "PUT", body: JSON.stringify({ key }) }),
   mpForgetKey: () => request<void>("/api/materials-project/key", { method: "DELETE" }),

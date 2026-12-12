@@ -443,3 +443,38 @@ have no code of their own for it.
   in the `.cif`. The cells are calculated, typically 1–3% too large (more
   between the layers of layered crystals).
 - **Tests:** `test_materials_project.py`, with the API replaced.
+
+### 4.29 Settings window (Performance built; the other tabs planned)
+
+The gear in the top bar. A bar of the computer's memory shows what other
+programs and SI Viewer use now, what the limits let SI Viewer add and what is
+left; it follows the sliders, and turns red when the limits allow more than
+there is. Below the settings: processors, graphics card, disk.
+
+- **Performance (built):** memory for open data (4 GB), the largest simulation
+  result (2 GB), processor threads (all but two) and the in-situ frame cache
+  (1.5 GB a series). Used at once for what is opened or started next; a run
+  under way keeps what it started with.
+- **Kept** in `~/.si-viewer/settings.json` (`settings.py`), only what was
+  changed, not in the browser, whose storage is lost with the port.
+  `--in-memory` wins for its run and isn't saved.
+- **The computer** (`system.py`) is the backend's. In a cluster job its
+  processors (affinity, `NCPUS`, `SLURM_CPUS_PER_TASK`) and memory (cgroup).
+- **Threads** are those of the abTEM worker, disk detection, pattern
+  background and Dask (so HyperSpy's lazy work).
+- **Plugins** read `ctx.threads` and `ctx.max_result_bytes`; their frontend
+  `host.useResources(bytes)`, which also gives the size of the result shown to
+  the window (*This run: 2.25 GB, too large*).
+- A simulation uses about twice its result in memory (measured: 4.8 GB for
+  2.25 GB), which the memory bar counts.
+- The window is a modal `<dialog>`, so the browser keeps the keyboard focus in
+  it. Values are typed or set with the slider; one out of range becomes the
+  nearest allowed.
+- **Planned tabs:** Display (theme with *same as system*, text size, default
+  colormap, contrast clipping, how the FFT opens), Files (first folder, where
+  structures go, a warning before closing with unsaved work), Connections (the
+  Materials Project key), Plugins (abTEM's version, install and repair, GPU),
+  About (versions, *Copy system information*).
+- Not offered: limits that protect accuracy or stability (4096 pixels a side),
+  and what belongs to one process (slice thickness).
+- **Tests:** `test_settings.py`.

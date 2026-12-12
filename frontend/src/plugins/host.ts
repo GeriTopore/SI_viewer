@@ -1,4 +1,4 @@
-import React, { useMemo, type ReactNode } from "react";
+import React, { useEffect, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
@@ -7,6 +7,7 @@ import { useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
 import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
 import { colormapLut } from "../viewer/colormaps";
+import { GB, gb, useSettings } from "../state/settings";
 import { useUi, type BottomTab, type BrowserPick } from "../state/ui";
 import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
 import { useImagePreviews, type ImagePreview } from "./imagePreviews";
@@ -128,6 +129,26 @@ export interface PluginHost {
   /** Show ``preview`` in place of the image dataset ``id`` in the viewer
    * (or beside it, ``compare``); null: the image again. */
   setImagePreview: (id: string, preview: ImagePreview | null) => void;
+  /** The threads to compute with, and whether a simulation's result of ``bytes``
+   * (null: not known) is ``tooLarge`` for the Settings window, which shows its
+   * size; ``note(what)``: the warning, with a button that opens the window. */
+  useResources: (bytes: number | null) => { threads: number; tooLarge: boolean; note: (what: string) => ReactNode };
+}
+
+function useResources(bytes: number | null) {
+  const values = useSettings((s) => s.info?.values);
+  useEffect(() => {
+    useSettings.setState({ resultSize: bytes });
+    return () => useSettings.setState({ resultSize: null });
+  }, [bytes]);
+  const limit = (values?.simulation_gb ?? 2) * GB;
+  return {
+    threads: values?.threads ?? Math.max(1, (navigator.hardwareConcurrency || 4) - 2),
+    tooLarge: bytes !== null && bytes > limit,
+    note: (what: string) => React.createElement("p", { className: "model-warning small" },
+      `${gb(bytes ?? 0)} of ${what}; limit ${gb(limit)} `,
+      React.createElement("button", { className: "link-button process-link", onClick: () => useSettings.getState().setOpen(true) }, "Change…")),
+  };
 }
 
 const useLines = (view: string) => {
@@ -263,6 +284,7 @@ export async function loadPlugins() {
         getViewRect: (key) => useViewRects.getState().rects[key] ?? null,
         setViewRect: (key, rect) => useViewRects.getState().set(key, rect),
         setImagePreview: (id, preview) => useImagePreviews.getState().set(id, preview),
+        useResources,
       } satisfies PluginHost);
     } catch (e) {
       console.error(`Plugin ${plugin.id} failed to load`, e);

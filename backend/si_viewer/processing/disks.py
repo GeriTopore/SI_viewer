@@ -10,12 +10,13 @@ viewer's convention): a disk centred on pixel (i, j) is at (i + 0.5, j + 0.5).
 
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
+
+from .. import settings
 
 # The columns of a Bragg vectors table: one row per disk.
 VECTOR_FIELDS = ("scan_y", "scan_x", "ky", "kx", "score")
@@ -126,7 +127,7 @@ def find_all(
         return np.concatenate(parts) if parts else np.empty((0, 5))
 
     rows: list[np.ndarray | None] = [None] * ny
-    with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
+    with ThreadPoolExecutor(max_workers=settings.threads()) as pool:
         futures = {pool.submit(row, iy): iy for iy in range(ny)}
         done = 0
         try:

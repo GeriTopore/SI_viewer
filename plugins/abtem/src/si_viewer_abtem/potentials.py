@@ -11,8 +11,6 @@ from pydantic import BaseModel, Field, model_validator
 MAX_GPTS = 4096
 MAX_PHONON_CONFIGS = 64
 DEFAULT_PHONON_SIGMA = 0.1  # Å, the frozen phonons walkthrough's
-# The slices are kept in memory and in the analysis file.
-MAX_STACK_BYTES = 2 * 1024**3
 UNITS = "V·Å"
 # Stack processes that don't apply to a potential's slices.
 HIDDEN_PROCESSES = ["align", "rebin"]

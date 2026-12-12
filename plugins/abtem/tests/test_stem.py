@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import si_viewer_abtem.plugin as abtem
 import si_viewer_abtem.stem as stem
+from si_viewer import settings
 from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import DatasetKind, Session
@@ -347,7 +348,7 @@ def test_convergence_beyond_the_sampling_is_refused(setup):
 
 def test_too_much_polar_data_is_refused(setup, monkeypatch):
     client, potential, project, _ = setup
-    monkeypatch.setattr(stem, "MAX_STACK_BYTES", 1024)
+    monkeypatch.setattr(settings, "simulation_bytes", lambda: 1024)
     r = client.post(_url(potential), json=_body(sampling=0.01))
     assert r.status_code == 422 and "GB" in r.json()["detail"]
     assert list((project / "runs").iterdir()) == []

@@ -16,6 +16,7 @@ dependencies:
   - websockets
   - requests          # the Materials Project's API
   - spglib            # the symmetry of its structures
+  - psutil            # memory and processors, for the Settings window
   - pytest
   - httpx             # FastAPI TestClient
   - cmocean           # kemstem's colormaps

@@ -317,7 +317,7 @@ Each phase ends with something usable.
   projected potential exactly; there is no separate projected object. Masks and
   kemstem need a single image, so they aren't offered on a Potential.
   New settings add a Potential; the same settings reuse it. Limits: 4096 pixels
-  per side, 2 GB of slices.
+  per side, and the largest result in Settings (2 GB unless changed) of slices.
 - Frozen phonons (built): a Potential setting (abTEM `FrozenPhonons`: 0 or 1
   configurations is off, up to 64; σ in Å per direction, default 0.1; seed). The
   Potential stack is the mean over configurations (built one at a time). Runs on

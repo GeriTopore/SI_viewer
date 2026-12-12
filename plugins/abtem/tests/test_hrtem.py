@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import si_viewer_abtem.plugin as abtem
+from si_viewer import settings
 from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import DatasetKind, Session
@@ -285,7 +286,7 @@ def test_runs_without_phonons_keep_their_old_form(setup):
 def test_too_many_configurations_are_refused(setup, monkeypatch):
     client, potential, project, _ = setup
     phonons = _phonon_potential(client, potential, configs=64)
-    monkeypatch.setattr(abtem, "MAX_STACK_BYTES", 1024)
+    monkeypatch.setattr(settings, "simulation_bytes", lambda: 1024)
     r = client.post(_url(phonons), json={})
     assert r.status_code == 422 and "64 configs" in r.json()["detail"]
     assert list((project / "runs").iterdir()) == []

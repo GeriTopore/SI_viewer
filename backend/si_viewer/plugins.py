@@ -23,6 +23,7 @@ from typing import Callable, Iterable, Sequence
 from fastapi import APIRouter, FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from . import settings
 from .jobs import Job
 
 API_VERSION = 1
@@ -108,6 +109,16 @@ class PluginContext:
         target = entry.path / f"{entry.path.name}.hspy"
         views = read_project(target)[1] if target.exists() else {}
         return save_project(self.session, target, views, "link", [entry.id])
+
+    @property
+    def threads(self) -> int:
+        """The threads to compute with, as the user set them."""
+        return settings.threads()
+
+    @property
+    def max_result_bytes(self) -> int:
+        """The largest simulation result to keep, as the user set it."""
+        return settings.simulation_bytes()
 
     def submit_process(
         self,

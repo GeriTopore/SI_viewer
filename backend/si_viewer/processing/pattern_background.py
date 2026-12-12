@@ -13,12 +13,13 @@
 
 from __future__ import annotations
 
-import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
+
+from .. import settings
 
 Method = Literal["median kernel", "difference of gaussians", "radial median", "h-dome"]
 
@@ -78,7 +79,7 @@ def subtract_all(
         for ix in range(nx):
             out[iy, ix] = subtract(block[ix], opts, centre_at(iy, ix))
 
-    with ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 2) - 1)) as pool:
+    with ThreadPoolExecutor(max_workers=settings.threads()) as pool:
         futures = [pool.submit(row, iy) for iy in range(ny)]
         done = 0
         try:

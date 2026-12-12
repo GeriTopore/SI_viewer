@@ -12,7 +12,6 @@ const STEM = {
   minSampling: 0.01,
   step: 1,
   maxGpts: 4096,
-  maxBytes: 2 * 1024 ** 3,
   batchBytes: 256 * 1024 ** 2,
   // A segmented detector's rings and segments per ring at most (the backend's).
   maxRings: 8,
@@ -389,12 +388,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     const tiledX = s.gpts[0] * tiles[0];
     const tiledY = s.gpts[1] * tiles[1];
     const tooLarge = tileOk && Math.max(tiledX, tiledY) > STEM.maxGpts;
-    const tooMuchPolar = polarBytes !== null && polarBytes > STEM.maxBytes;
+    const resources = host.useResources(polarBytes);
+    const tooMuchPolar = resources.tooLarge;
     const small = tileOk && Math.min(cellX * tiles[0], cellY * tiles[1]) < STEM.probeExtent;
     let memory = null;
     if (tileOk && positions && polarBytes !== null) {
-      const threads = Math.max(1, (navigator.hardwareConcurrency || 4) - 2);
-      const waves = Math.min(threads * STEM.batchBytes, positions[0] * positions[1] * tiledX * tiledY * 8 * 4);
+      const waves = Math.min(resources.threads * STEM.batchBytes, positions[0] * positions[1] * tiledX * tiledY * 8 * 4);
       memory = tiledX * tiledY * s.slices * 4 + polarBytes + waves;
     }
     const valid = energyOk && alphaOk && tileOk && regionOk && samplingOk && (!annular || stepOk) && !segProblem
@@ -508,7 +507,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       segProblem && h("p", { className: "model-warning small" }, segProblem),
       pixProblem && h("p", { className: "model-warning small" }, pixProblem),
       tooLarge && h("p", { className: "model-warning small" }, `Limit: ${STEM.maxGpts} pixels per side`),
-      tooMuchPolar && h("p", { className: "model-warning small" }, `Limit: 2 GB of ${pixelated ? "4D" : "polar"} data`),
+      tooMuchPolar && resources.note(`${pixelated ? "4D" : "polar"} data`),
       small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
       error && h("p", { className: "model-warning small" }, error),

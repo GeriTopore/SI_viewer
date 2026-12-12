@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import json
 import math
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -24,7 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 from . import engine
 from .ctfs import ANGSTROM_PER_MM
 from .models import periods, read_model
-from .potentials import MAX_GPTS, MAX_STACK_BYTES, to_signal
+from .potentials import MAX_GPTS, to_signal
 from .runs import ANGSTROM_PER_UM, clear_unfinished, finish_run, max_semiangle, new_run, wavelength
 
 STEM_KIND = "stem"
@@ -337,9 +336,9 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             bins = body.segmented.rings * body.segmented.segments if body.detector == "segmented" else int(limit // body.step)
             what = f"{bins} bins"
         polar = shape[0] * shape[1] * bins * 4
-        if polar > MAX_STACK_BYTES:
+        if polar > ctx.max_result_bytes:
             raise HTTPException(
-                422, f"{shape[0]} × {shape[1]} positions × {what} is {polar / 1024**3:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
+                422, f"{shape[0]} × {shape[1]} positions × {what} is {polar / 1024**3:.1f} GB: the limit is {ctx.max_result_bytes / 1024**3:g} GB",
             )
         return {"potential": potential_settings, "cell": cell, "sampling": sampling, "shape": shape, "limit": limit}
 
@@ -506,7 +505,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             "detector": body.detector,
             "segmented": body.segmented.model_dump() if body.detector == "segmented" else None,
             "pixelated": body.pixelated.model_dump() if body.detector == "pixelated" else None,
-            "workers": max(1, (os.cpu_count() or 2) - 2),
+            "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         title = f"STEM {body.energy_kv:g} kV, {body.semiangle:g} mrad, Δf {body.defocus:g} Å"

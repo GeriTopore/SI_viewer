@@ -14,7 +14,6 @@ from __future__ import annotations
 import atexit
 import base64
 import json
-import os
 import shutil
 import tempfile
 import uuid
@@ -33,7 +32,7 @@ from si_viewer.session import classify
 from . import __version__, engine
 from .models import build_model, model_atoms, model_summary, preview, write_model
 from .potentials import (
-    HIDDEN_PROCESSES, MAX_GPTS, MAX_STACK_BYTES, STACK_NAMES, UNITS, PotentialSettings, configs_of, grid, normalized,
+    HIDDEN_PROCESSES, MAX_GPTS, STACK_NAMES, UNITS, PotentialSettings, configs_of, grid, normalized,
     stack_bytes, title_of, to_signal, to_stack,
 )
 from .runs import (
@@ -314,9 +313,9 @@ def register(ctx: PluginContext) -> None:
         nx, ny, slices = grid(model.plugin["settings"]["cell"], body)
         if max(nx, ny) > MAX_GPTS:
             raise HTTPException(422, f"{nx} × {ny} pixels: the limit is {MAX_GPTS} per side")
-        if stack_bytes(nx, ny, slices) > MAX_STACK_BYTES:
+        if stack_bytes(nx, ny, slices) > ctx.max_result_bytes:
             size = stack_bytes(nx, ny, slices) / 1024**3
-            raise HTTPException(422, f"{nx} × {ny} × {slices} slices is {size:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB")
+            raise HTTPException(422, f"{nx} × {ny} × {slices} slices is {size:.1f} GB: the limit is {ctx.max_result_bytes / 1024**3:g} GB")
 
         folder = Path(tempfile.gettempdir()) / "si-viewer-abtem" / model.id
         shutil.rmtree(folder, ignore_errors=True)
@@ -325,7 +324,7 @@ def register(ctx: PluginContext) -> None:
             **wanted,
             "model": str(item_file(model)),
             "output": str(folder / "slices.npy"),
-            "workers": max(1, (os.cpu_count() or 2) - 2),
+            "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
 
@@ -593,10 +592,10 @@ def register(ctx: PluginContext) -> None:
             raise HTTPException(422, f"{nx} × {ny} pixels: the limit is {MAX_GPTS} per side")
         # Complex values, two floats per pixel of each plane (of each frozen phonon configuration).
         wave_bytes = 2 * stack_bytes(nx, ny, planes) * (configs or 1)
-        if wave_bytes > MAX_STACK_BYTES:
+        if wave_bytes > ctx.max_result_bytes:
             size = wave_bytes / 1024**3
             shape = f"{nx} × {ny} × {planes} planes" + (f" × {configs} configs" if configs else "")
-            raise HTTPException(422, f"{shape} is {size:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB")
+            raise HTTPException(422, f"{shape} is {size:.1f} GB: the limit is {ctx.max_result_bytes / 1024**3:g} GB")
 
         if not run_under_way():
             clear_unfinished(entry.path)
@@ -613,7 +612,7 @@ def register(ctx: PluginContext) -> None:
             "cs": body.cs_um * ANGSTROM_PER_UM,
             "tile": body.tile,
             "position": body.position,
-            "workers": max(1, (os.cpu_count() or 2) - 2),
+            "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         title = (
@@ -715,10 +714,10 @@ def register(ctx: PluginContext) -> None:
         combos = combinations(s)
         nx, ny = gpts
         n = planes * len(combos)
-        if stack_bytes(nx, ny, n) > MAX_STACK_BYTES:
+        if stack_bytes(nx, ny, n) > ctx.max_result_bytes:
             raise HTTPException(
                 422, f"{nx} × {ny} × {n} images is {stack_bytes(nx, ny, n) / 1024**3:.1f} GB: "
-                f"the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB",
+                f"the limit is {ctx.max_result_bytes / 1024**3:g} GB",
             )
         folder = Path(tempfile.gettempdir()) / "si-viewer-abtem"
         folder.mkdir(parents=True, exist_ok=True)
@@ -915,9 +914,9 @@ def register(ctx: PluginContext) -> None:
         nx, ny = source.plugin["settings"]["gpts"]
         planes = max(len(exit_planes), 1)
         wave_bytes = 2 * stack_bytes(nx, ny, planes) * (configs or 1)
-        if wave_bytes > MAX_STACK_BYTES:
+        if wave_bytes > ctx.max_result_bytes:
             shape = f"{nx} × {ny}" + (f" × {planes} planes" if exit_planes else "") + (f" × {configs} configs" if configs else "")
-            raise HTTPException(422, f"{shape} is {wave_bytes / 1024**3:.1f} GB: the limit is {MAX_STACK_BYTES / 1024**3:.0f} GB")
+            raise HTTPException(422, f"{shape} is {wave_bytes / 1024**3:.1f} GB: the limit is {ctx.max_result_bytes / 1024**3:g} GB")
 
         if not run_under_way():
             clear_unfinished(entry.path)
@@ -929,7 +928,7 @@ def register(ctx: PluginContext) -> None:
             "folder": str(folder),
             "energy": energy_kv * 1e3,
             "exit_planes": exit_planes,
-            "workers": max(1, (os.cpu_count() or 2) - 2),
+            "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         title = f"HRTEM {energy_kv:g} kV"

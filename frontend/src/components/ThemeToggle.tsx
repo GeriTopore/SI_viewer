@@ -26,7 +26,7 @@ const SunIcon = () => (
 );
 
 const MoonIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+  <svg width="16" height="16" viewBox="-0.3 0.3 16 16" aria-hidden>
     <path d="M13.5 10.2A6 6 0 0 1 5.8 2.5a6 6 0 1 0 7.7 7.7z" fill="currentColor" />
   </svg>
 );

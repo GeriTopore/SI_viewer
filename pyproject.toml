@@ -19,6 +19,8 @@ dependencies = [
     # The Materials Project: its API, and the symmetry of its structures.
     "requests",
     "spglib",
+    # What the computer has, for the Settings window.
+    "psutil",
     "sparse",
     "tifffile",
     "pillow",

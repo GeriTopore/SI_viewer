@@ -123,6 +123,7 @@ Each feature area has its own file under `plan/`:
 | 4.27b | Ptycho objects and the 3D view (built, `ui-features`) | [plan/phase-imaging.md](plan/phase-imaging.md) |
 | 4.27c | Ideas from tomviz for Ptycho data (not planned yet) | [plan/phase-imaging.md](plan/phase-imaging.md) |
 | 4.28 | Structures from the Materials Project (built) | [plan/datasets-and-projects.md](plan/datasets-and-projects.md) |
+| 4.29 | Settings window (Performance built; the other tabs planned) | [plan/datasets-and-projects.md](plan/datasets-and-projects.md) |
 | — | Line scans cut from a spectrum image (built) | [plan/datasets-and-projects.md](plan/datasets-and-projects.md) |
 
 ### 4.9 Later (not in the first draft)

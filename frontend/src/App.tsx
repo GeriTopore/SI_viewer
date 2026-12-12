@@ -9,6 +9,7 @@ import { FileBrowser } from "./components/FileBrowser";
 import { CollapsedStrip } from "./components/PaneToggle";
 import { RightPanel } from "./components/RightPanel";
 import { OpenFile } from "./components/OpenFile";
+import { SettingsButton } from "./components/SettingsWindow";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { Toast } from "./components/Toast";
 import { useDatasets, useFocusedDataset } from "./state/datasets";
@@ -95,6 +96,7 @@ export function App() {
         <OpenFile />
         <span className="topbar-spacer" />
         <ShortcutsHelp />
+        <SettingsButton />
         <ThemeToggle />
       </header>
       <LineDeleteDialog />

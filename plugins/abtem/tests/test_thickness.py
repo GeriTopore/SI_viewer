@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import si_viewer_abtem.plugin as abtem
-from si_viewer import propagation
+from si_viewer import propagation, settings
 from si_viewer.app import create_app
 from si_viewer.project import open_project, save_project
 from si_viewer.session import DatasetKind, Session
@@ -304,7 +304,7 @@ def test_too_many_images_are_refused(setup, monkeypatch):
     client, model, _, file_id = setup
     run = _hrtem(client, _potential(client, model), thickness_step=2)
     ctf = _ctf(client, file_id, sweep={"defocus": {"start": -20, "stop": 20, "step": 20}})
-    monkeypatch.setattr(abtem, "MAX_STACK_BYTES", 4 * 3 * 4 * 8)  # 9 images of 4 × 3 pixels are more
+    monkeypatch.setattr(settings, "simulation_bytes", lambda: 4 * 3 * 4 * 8)  # 9 images of 4 × 3 pixels are more
     r = client.post(f"/api/plugins/abtem/runs/{run}/images", json={"ctf": ctf})
     assert r.status_code == 422 and "4 × 3 × 9 images" in r.json()["detail"]
 

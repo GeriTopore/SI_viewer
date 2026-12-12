@@ -19,8 +19,9 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import (
     atomic, background, crop, curve_fit, datasets, decomposition, deconvolution, dpc, eds, eels, eels_fit, examples, export, files, fourd, fs, orientation, insitu, jobs, masks, materials_project, plot_export, process,
-    project, registration, thickness, zlp,
+    project, registration, settings as settings_api, thickness, zlp,
 )
+from . import settings
 from .auth import TokenAuth, new_token
 from .jobs import JobManager
 from .plugins import load_plugins
@@ -70,6 +71,7 @@ def create_app(session: Session | None = None, token: str | None = None, plugins
     app.include_router(decomposition.router)
     app.include_router(crop.router)
     app.include_router(materials_project.router)
+    app.include_router(settings_api.router)
     load_plugins(app, plugins)
 
     @app.get("/api/health", tags=["meta"])
@@ -106,18 +108,6 @@ def _warm_up() -> None:
     from .io.emd import ensure_velox_lite_support
 
     ensure_velox_lite_support()
-
-
-def set_in_memory_limit(nbytes: int) -> None:
-    """Data up to ``nbytes`` (spectrum images, 4D-STEM, py4DSTEM cubes) is
-    read into RAM when opened, larger stays lazy; stacks up to a quarter."""
-    from . import session as session_mod
-    from .io import py4dstem
-    from .processing import frames
-
-    session_mod.SI_IN_MEMORY_LIMIT = session_mod.DIFFRACTION4D_IN_MEMORY_LIMIT = int(nbytes)
-    py4dstem.IN_MEMORY_LIMIT = int(nbytes)
-    frames.STACK_IN_MEMORY_LIMIT = int(nbytes) // 4
 
 
 def _bind(host: str, port: int) -> socket.socket:
@@ -214,11 +204,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--exit-on-eof", action="store_true",
                         help="stop when standard input closes (e.g. the SSH connection that started it)")
     parser.add_argument("--in-memory", type=float, metavar="GB",
-                        help="read data up to this size into RAM when opened (default 4); larger stays on disk")
+                        help="read data up to this size into RAM when opened (default: as in Settings, 4); larger stays on disk")
     args = parser.parse_args(argv)
 
-    if args.in_memory is not None:
-        set_in_memory_limit(int(args.in_memory * (1 << 30)))
+    settings.load()
+    if args.in_memory is not None:  # for this run only
+        settings.use(settings.current.model_copy(update={"memory_gb": args.in_memory}))
     token = None if args.no_token else (args.token or new_token())
     if token is None and args.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: no token on {args.host}: anyone who can reach it can use the app.", file=sys.stderr)

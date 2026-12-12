@@ -16,7 +16,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 import si_viewer
-from si_viewer.app import create_app, set_in_memory_limit
+from si_viewer.app import create_app
+from si_viewer.settings import set_in_memory_limit
 from si_viewer.auth import cookie_name
 from si_viewer.session import Session
 

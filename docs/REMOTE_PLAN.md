@@ -85,6 +85,9 @@ is making that safe, easy, and fast enough, and fitting CX3's rules.
   any reverse proxy); harmless locally.
 
 ### 5.3 Fitting the machine
+(Built: the Settings window, PLAN.md 4.29, knows the job's processors and memory.
+Threads follow the job; the memory limits are set there by hand.)
+
 - Threads from the job: `NCPUS` / `OMP_NUM_THREADS` / the cgroup's CPU
   quota → numpy/numba/dask thread counts (today they see the whole node).
 - Memory from the job (`PBS` mem or the cgroup limit) → the in-memory

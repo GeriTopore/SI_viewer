@@ -136,7 +136,9 @@ def symmetric_cif(lattice, positions, elements, name: str, symprec: float = 0.1,
     atoms = (np.asarray(lattice, float), np.asarray(positions, float), [atomic_numbers[e] for e in elements])
     try:
         cell = spglib.standardize_cell(atoms, to_primitive=False, no_idealize=False, symprec=symprec)
-        symmetry = spglib.get_symmetry_dataset(cell, symprec=symprec) if cell is not None else None
+        # The cell now has its symmetry exactly: looked for loosely again, one it
+        # only nearly has could be found, and readers would add or merge atoms.
+        symmetry = spglib.get_symmetry_dataset(cell, symprec=1e-3) if cell is not None else None
     except spglib.SpglibError:
         symmetry = None
     if symmetry is None:

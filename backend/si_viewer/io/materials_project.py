@@ -94,8 +94,10 @@ def _get(params: dict, key: str | None = None) -> dict:
         raise MaterialsProjectError("The Materials Project did not answer in time", 504) from None
     except requests.RequestException:
         raise MaterialsProjectError("The Materials Project can't be reached: no connection?", 502) from None
-    if r.status_code in (401, 403):
+    if r.status_code == 401:
         raise MaterialsProjectError("The Materials Project rejected the API key", 409)
+    if r.status_code == 403:  # not the key: a blocked address or network
+        raise MaterialsProjectError("The Materials Project refused the connection", 502)
     if r.status_code == 429:
         raise MaterialsProjectError("Too many requests: try again in a moment", 503)
     if r.status_code in (400, 422):

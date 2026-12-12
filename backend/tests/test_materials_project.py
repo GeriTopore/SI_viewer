@@ -1,5 +1,6 @@
 """Structures from the Materials Project, its API replaced by canned answers."""
 
+import io
 import os
 import sys
 
@@ -159,7 +160,8 @@ def test_results(with_key, api):
 @pytest.mark.parametrize("answer, status, said", [
     (requests.ConnectionError(KEY), 502, "can't be reached"),
     (requests.Timeout(KEY), 504, "in time"),
-    (Answer(status=403), 409, "rejected the API key"),
+    (Answer(status=401), 409, "rejected the API key"),
+    (Answer(status=403), 502, "refused the connection"),
     (Answer(status=429), 503, "Too many requests"),
     (Answer(status=302), 502, "302"),
     (Answer(status=500), 502, "500"),
@@ -255,6 +257,21 @@ def test_symmetric_cif(name, tmp_path):
         return len(pairs) / len(a), np.mean([x for *_, x in pairs])
 
     assert distances(drawn) == pytest.approx(distances(atoms), rel=2e-3)
+
+
+def test_symmetric_cif_keeps_every_atom():
+    """Crystals distorted by about the tolerance: never a symmetry that the
+    atoms only nearly have, which makes readers add or merge some."""
+    perfect = CELLS["SrTiO3"][1]
+    rng = np.random.default_rng(0)
+    for _ in range(150):
+        atoms = perfect.copy()
+        shift = rng.normal(size=(len(atoms), 3))
+        shift /= np.linalg.norm(shift, axis=1)[:, None]
+        atoms.positions += shift * rng.uniform(0.03, 0.15)
+        text = symmetric_cif(atoms.cell.array, atoms.get_scaled_positions(), atoms.get_chemical_symbols(), "x")
+        symbols = read(io.StringIO(text), format="cif").get_chemical_symbols()
+        assert symbols.count("Sr") == symbols.count("Ti") == symbols.count("O") / 3
 
 
 def test_symmetric_cif_unknown_element():

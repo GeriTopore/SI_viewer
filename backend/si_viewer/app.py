@@ -223,17 +223,18 @@ def main(argv: list[str] | None = None) -> None:
     if token is None and args.host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: no token on {args.host}: anyone who can reach it can use the app.", file=sys.stderr)
 
+    try:
+        sock = _bind(args.host, args.port)
+    except OSError as e:
+        sys.exit(f"Can't use port {args.port}: {e.strerror}\n"
+                 "If SI Viewer is already running there, stop it (Ctrl+C in its terminal) or start this one with --port 0.")
+
     threading.Thread(target=_warm_up, daemon=True).start()
     session = Session()
     for path in args.files:
         session.open_file(path)
     app = create_app(session, token=token)
 
-    try:
-        sock = _bind(args.host, args.port)
-    except OSError as e:
-        sys.exit(f"Can't use port {args.port}: {e.strerror}\n"
-                 "If SI Viewer is already running there, stop it (Ctrl+C in its terminal) or start this one with --port 0.")
     port = sock.getsockname()[1]
     shown = f"[{args.host}]" if ":" in args.host else args.host
     url = f"http://{shown}:{port}/" + (f"?token={token}" if token else "")

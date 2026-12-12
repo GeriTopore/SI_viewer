@@ -146,19 +146,16 @@ def coarsening(shape: tuple[int, int], sigma: float) -> float:
     return float(_kemstem().coarsening_length(shape[0], sigma))
 
 
-def _array_pixel(f, shape):
-    """Frequency → pixel of the centred FFT array (zero at N // 2): where the
-    filter goes."""
-    return to_pixels([f], shape)[0]
+def _strain_kemstem():
+    """kemstem, checked to be one whose phases and strains count the FFT's
+    pixels from N // 2 (October 2026; the version number, 0.0.6, didn't
+    change). An older one gives odd-sized images a false strain."""
+    import inspect
 
-
-def _half_pixel(f, shape):
-    """Frequency → kemstem's pixel convention for references and strain
-    (zero at N / 2): ``(f·H + H/2, f·W + W/2)``. With these, the lock-in
-    reference, the GPA carrier and the strain scale are the peak's true
-    frequency also for odd sizes."""
-    h, w = shape
-    return np.array([f[0] * h + h / 2, f[1] * w + w / 2])
+    k = _kemstem()
+    if "basis" not in inspect.signature(k.calculate_strain_tensor).parameters:
+        raise ValueError("Fourier filtering needs a newer kemstem: run git pull in its clone, then restart SI Viewer")
+    return k
 
 
 def fourier_maps(image: np.ndarray, peaks: dict[int, tuple[float, float]], outputs: set[str],
@@ -167,8 +164,9 @@ def fourier_maps(image: np.ndarray, peaks: dict[int, tuple[float, float]], outpu
     """kemstem's Fourier filtering of the normalised image round each peak
     (``fourier_filter``), and from it: the amplitude |filtered|, the grating
     Re(filtered), the phase (``phaselock`` or ``gpa``, wrapped to 0–2π),
-    ε∥ and ε⊥ (``phase_to_strain``), and, for the two peaks ``tensor``, εxx,
-    εyy, εxy and ωxy (``calculate_strain_tensor``). ``peaks``: number (1-based,
+    ε∥ and ε⊥ (``phase_to_strain``; ε⊥ is the planes' local rotation in
+    radians), and, for the two peaks ``tensor``, εxx, εyy, εxy and ωxy
+    (``calculate_strain_tensor``, along the image's x and y). ``peaks``: number (1-based,
     as listed) → frequency, for every peak used; ``per_peak``: the peaks
     ``outputs`` are made for (default all). Returns dicts ``output``,
     ``peaks`` (numbers), ``title`` and ``data`` (float32)."""
@@ -178,9 +176,10 @@ def fourier_maps(image: np.ndarray, peaks: dict[int, tuple[float, float]], outpu
         g = np.array([peaks[tensor[0]], peaks[tensor[1]]])
         if tensor[0] == tensor[1] or abs(np.linalg.det(g)) < 1e-12:
             raise ValueError("The strain tensor needs two peaks in different directions")
-    k = _kemstem()
+    k = _strain_kemstem()
     ft = fourier_pattern(image, opts.edge)
     shape = ft.shape
+    at = {n: to_pixels([f], shape)[0] for n, f in peaks.items()}
     lock = opts.lock_sigma or 2 * opts.sigma
     need_phase = bool({"phase", "strain"} & outputs)
     numbers = sorted(set(per_peak) | set(tensor or ()))
@@ -195,21 +194,20 @@ def fourier_maps(image: np.ndarray, peaks: dict[int, tuple[float, float]], outpu
     for i, n in enumerate(numbers):
         if report:
             report(i / steps, f"Peak {n}")
-        f = peaks[n]
-        filtered, _, _ = k.fourier_filter(ft, _array_pixel(f, shape), opts.sigma)
+        filtered, _, _ = k.fourier_filter(ft, at[n], opts.sigma)
         mine = n in per_peak
         if "amplitude" in outputs and mine:
             add("amplitude", [n], f"Amplitude g{n}", np.abs(filtered))
         if "grating" in outputs and mine:
             add("grating", [n], f"Grating g{n}", np.real(filtered))
         if (need_phase and mine) or (tensor and n in tensor):
-            ph = (k.phaselock(filtered, _half_pixel(f, shape), lock) if opts.phase == "lockin"
-                  else np.mod(k.gpa(filtered, _half_pixel(f, shape)), 2 * np.pi))
+            ph = (k.phaselock(filtered, at[n], lock) if opts.phase == "lockin"
+                  else np.mod(k.gpa(filtered, at[n]), 2 * np.pi))
             phases[n] = ph
             if "phase" in outputs and mine:
                 add("phase", [n], f"Phase g{n}", ph)
             if "strain" in outputs and mine:
-                par, perp = k.phase_to_strain(ph, _half_pixel(f, shape), opts.mask_threshold)
+                par, perp = k.phase_to_strain(ph, at[n], opts.mask_threshold)
                 add("strain-par", [n], f"ε∥ g{n}", par)
                 add("strain-perp", [n], f"ε⊥ g{n}", perp)
     if tensor:
@@ -217,7 +215,7 @@ def fourier_maps(image: np.ndarray, peaks: dict[int, tuple[float, float]], outpu
             report(len(numbers) / steps, "Strain tensor")
         a, b = tensor
         exx, eyy, exy, oxy = k.calculate_strain_tensor(
-            phases[a], phases[b], _half_pixel(peaks[a], shape), _half_pixel(peaks[b], shape), opts.mask_threshold)
+            phases[a], phases[b], at[a], at[b], opts.mask_threshold, basis="image")
         label = f"g{a}, g{b}"
         for output, title, data in (("exx", "εxx", exx), ("eyy", "εyy", eyy), ("exy", "εxy", exy), ("oxy", "ωxy", oxy)):
             add(output, [a, b], f"{title} ({label})", data)

@@ -4,7 +4,6 @@ import { formatValue, inAngstrom } from "../format";
 import {
   deletePeak, makeFourierMaps, peakAt, refinePeaks, useAtomic, useAtomicState, usedPeaks, type FftPeak,
 } from "../state/atomic";
-import { cropDataset } from "../state/datasets";
 import { useUi } from "../state/ui";
 
 /** Images only (not maps of a spectrum image). */
@@ -149,7 +148,7 @@ const OUTPUTS: [AtomicOutput, string, string][] = [
   ["amplitude", "Amplitude", "|filtered image|: where the lattice planes are (domains)"],
   ["grating", "Grating", "The filtered image's real part: lattice fringes"],
   ["phase", "Phase", "The planes' local phase (lock-in or GPA), 0–2π"],
-  ["strain", "Strain ε∥, ε⊥", "Phase gradient along and across the peak direction"],
+  ["strain", "Strain ε∥, ε⊥", "ε∥: the planes' spacing change; ε⊥: their local rotation (radians)"],
 ];
 
 /** Fourier filtering round the peaks used (kemstem), and the phase and
@@ -160,7 +159,7 @@ function FourierFiltering({ d }: { d: DatasetSummary }) {
   const set = (f: Partial<FourierSettings>) => patch({ fourier: { ...st.fourier, ...f } });
   const used = usedPeaks(st);
   const px = pixelSize(d);
-  const [rows, cols] = [d.axes[0]?.size ?? 0, d.axes[1]?.size ?? 0];
+  const rows = d.axes[0]?.size ?? 0;
   // kemstem's coarsening length (it uses the first axis).
   const r = (rows / (2 * Math.PI * st.fourier.sigma)) * Math.sqrt(Math.log(4));
   const tensorOk = used.length === 2;
@@ -171,7 +170,6 @@ function FourierFiltering({ d }: { d: DatasetSummary }) {
   const toggle = (o: AtomicOutput, on: boolean) =>
     patch({ outputs: on ? [...st.outputs, o] : st.outputs.filter((x) => x !== o) });
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
-  const square = Math.min(rows, cols);
 
   return (
     <>
@@ -193,7 +191,7 @@ function FourierFiltering({ d }: { d: DatasetSummary }) {
         ))}
         <label
           className="q-check"
-          title={tensorOk ? "εxx, εyy, εxy and the rotation ωxy from the two peaks used" : "Use exactly two peaks in different directions"}
+          title={tensorOk ? "εxx, εyy, εxy (along the image's x and y) and the rotation ωxy from the two peaks used" : "Use exactly two peaks in different directions"}
         >
           <input type="checkbox" checked={tensor} disabled={!tensorOk} onChange={(e) => patch({ tensor: e.target.checked })} />
           Strain tensor
@@ -235,21 +233,6 @@ function FourierFiltering({ d }: { d: DatasetSummary }) {
             </label>
           )}
         </>
-      )}
-      {rows !== cols && (st.outputs.includes("strain") || tensor) && (
-        <div className="process-actions">
-          <span className="muted small">kemstem assumes a square image</span>
-          <button
-            onClick={() => {
-              const x0 = Math.floor((cols - square) / 2);
-              const y0 = Math.floor((rows - square) / 2);
-              void cropDataset(d, { region: { kind: "rect", x0, y0, x1: x0 + square, y1: y0 + square } });
-            }}
-            title={`A ${square}×${square} copy of its centre, under it`}
-          >
-            Crop to a square
-          </button>
-        </div>
       )}
       {st.fourierError && <p className="field-error">{st.fourierError}</p>}
       {running && st.job ? (

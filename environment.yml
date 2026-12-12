@@ -25,4 +25,5 @@ dependencies:
       - -e ../rigidRegistration
       # Atomic-resolution analysis (M22): the local kemstem clone, editable;
       # its example images are the Examples menu's kemstem entries.
+      # Commit d83042a (October 2026) or later: older ones are refused for strain.
       - -e ../kemstem

@@ -110,11 +110,12 @@ projects.
 - Inputs are normalised (`normalize`) and optionally pre-blurred
   (Gaussian σ). The same pre-processing is used for every image in a
   comparison (notebook 3).
-- kemstem assumes square images (`coarsening_length` uses `shape[0]`, and
-  `fit_grating`'s interpolation assumes a square). Non-square images get a
-  "Crop to a square" offer, using the existing crop.
+- kemstem's `coarsening_length` uses `shape[0]`, and `fit_grating`'s
+  interpolation assumes a square image. Its phases and strains are right on
+  non-square images since October 2026.
 - kemstem is installed editable from the local clone (`environment.yml`:
-  `-e ../kemstem`), with `cmocean`; scikit-learn and scikit-image were
+  `-e ../kemstem`; commit `d83042a` or later, the version number doesn't
+  change), with `cmocean`; scikit-learn and scikit-image were
   already present.
 - **Licence:** kemstem is GPL-3.0. SI Viewer can only bundle it, for example
   in the M8 installers, under a GPL-compatible licence. Decide before
@@ -210,17 +211,18 @@ projects.
   - Glue (`processing/atomic.fourier_maps`):
     - kemstem's `fourier_filter`, then `phaselock`/`gpa`,
       `phase_to_strain` and `calculate_strain_tensor`.
-    - The filter is centred on the FFT array's pixel (zero at N // 2).
-    - The references and strain get kemstem's N / 2 convention for the
-      same frequency. Passing them array pixels, as the notebooks do,
-      gives odd-sized images a false strain: −2 % on a 255 px test lattice,
-      about 0.3 % on the 2031-row example.
-  - Non-square images, when strain is asked for:
-    - "kemstem assumes a square image", with "Crop to a square" (the
-      existing crop of the centred square).
-    - `phase_to_strain` scales by the first axis.
+    - Peaks are given as the FFT array's pixels (zero at N // 2), for the
+      filter, the references and the strain. kemstem before October 2026
+      (`d45681c`) counted from N / 2 for the last two; with it odd-sized
+      images would get a false strain, so it is refused.
+    - ε⊥ is the local rotation of the planes in radians. Maps made with
+      the older kemstem have half of it.
+    - The tensor is asked for along the image's axes (`basis="image"`;
+      kemstem's own default is now along g1).
   - Checks:
     - Equal to the notebook's calls on a 512² crop.
+    - A lattice stretched 1 % along x on a non-square image gives εxx 1 %,
+      the rest 0.
     - GPA phase in 0–2π.
     - Collinear peaks are refused.
     - In the browser on the strain example, εxx separates film and

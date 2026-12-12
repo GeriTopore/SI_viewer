@@ -109,8 +109,7 @@ STRAIN = "rI_1341 2.6 Mx B_C270_0_HAADF.tif"
 
 @pytest.fixture(scope="module")
 def film():
-    """A 512 × 512 crop (even: kemstem's N/2 and the array's N//2 agree) of
-    the relaxed film, across the interface."""
+    """A 512 × 512 crop of the relaxed film, across the interface."""
     import hyperspy.api as hs
 
     return hs.load(kemstem_data() / STRAIN).data[700:1212, 700:1212].astype(np.float64)
@@ -150,7 +149,7 @@ def test_fourier_maps_match_kemstem(film):
     ph1 = kemstem.phaselock(fim1, p1, sigma=24)
     ph2 = kemstem.phaselock(fim2, p2, sigma=24)
     par, perp = kemstem.phase_to_strain(ph1, p1)
-    exx, eyy, exy, oxy = kemstem.calculate_strain_tensor(ph1, ph2, p1, p2)
+    exx, eyy, exy, oxy = kemstem.calculate_strain_tensor(ph1, ph2, p1, p2, basis="image")
     for key, ref in (("amplitude", np.abs(fim1)), ("grating", np.real(fim1)), ("strain-par", par),
                      ("strain-perp", perp), ("exx", exx), ("eyy", eyy), ("exy", exy), ("oxy", oxy)):
         assert np.allclose(by[key]["data"], ref, atol=1e-5 * max(1, np.abs(ref).max())), key
@@ -173,8 +172,7 @@ def test_gpa_and_checks(film):
 
 
 def test_odd_sizes_measure_no_false_strain(film):
-    """A peak exactly on an FFT pixel of an odd-sized, unstrained lattice:
-    ε∥ ≈ 0 (kemstem's N/2 references, given the true frequency)."""
+    """A peak exactly on an FFT pixel of an odd-sized, unstrained lattice: ε∥ ≈ 0."""
     n = 255
     yy, xx = np.mgrid[:n, :n]
     f = (0, 25 / n)  # 25 cycles across
@@ -182,6 +180,27 @@ def test_odd_sizes_measure_no_false_strain(film):
     [par] = [m for m in atomic.fourier_maps(lattice, {1: f}, {"strain"}, atomic.FourierOptions(sigma=6))
              if m["output"] == "strain-par"]
     assert abs(np.median(par["data"])) < 1e-3
+
+
+def test_strain_of_a_non_square_image():
+    """A lattice stretched by 1 % along x only, on a non-square image: the
+    tensor is along the image's axes, whatever the peaks' directions."""
+    h, w = 240, 361
+    yy, xx = np.mgrid[:h, :w]
+    g1, g2 = (0.1, 0.1), (-0.1, 0.1)  # (fy, fx) of the unstrained lattice
+    lattice = sum(np.cos(2 * np.pi * (fy * yy + fx * xx / 1.01)) for fy, fx in (g1, g2))
+    made = atomic.fourier_maps(lattice, {1: g1, 2: g2}, set(), atomic.FourierOptions(sigma=10), [], (1, 2))
+    got = {m["output"]: np.median(m["data"][60:-60, 60:-60]) for m in made}
+    assert got["exx"] == pytest.approx(0.01, abs=1e-3)
+    assert [got[k] for k in ("eyy", "exy", "oxy")] == pytest.approx([0, 0, 0], abs=1e-3)
+
+
+def test_an_older_kemstem_is_refused(film, monkeypatch):
+    import kemstem
+
+    monkeypatch.setattr(kemstem, "calculate_strain_tensor", lambda phase1, phase2, p1, p2, mask_threshold=None: None)
+    with pytest.raises(ValueError, match="newer kemstem"):
+        atomic.fourier_maps(film, {1: (0.1, 0.1)}, {"strain"}, atomic.FourierOptions())
 
 
 def _wait(client, job, timeout=120):

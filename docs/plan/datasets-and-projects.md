@@ -409,3 +409,37 @@ the new data on request, with its pixel settings following the new grid.
 - **Next:** images and stacks (drift correction, masks), the atomic-column
   processes (picks, cells, neighbourhoods), centring results (beam shifts,
   origin map), DPC, digital dark fields; time binning of in-situ series.
+
+### 4.28 Structures from the Materials Project (built)
+
+A crystal structure is found online and saved as a `.cif`, which then opens
+like any other: the 3D view, templates, orientation maps and the abTEM plugin
+have no code of their own for it.
+
+- **In the app:** *Materials Project…* in the file browser (Open…, and where
+  a `.cif` is picked, as in abTEM's *Load structure*). A formula (`SrTiO3`,
+  `*` for any element), elements (`Sr-Ti-O`: exactly these; `Sr, Ti`: among
+  others) or an ID (`mp-149`). The most stable first, 200 at most. With
+  nothing searched: the structures downloaded before.
+- **The API is called directly** (`io/materials_project.py`, `requests`), not
+  through `mp-api` as py4DSTEM does: that brings about 30 packages (pymatgen,
+  pyarrow, pandas, boto3) and needs Python 3.12, for one search and one
+  download.
+- **Symmetry:** the API gives plain atoms, in a primitive cell.
+  `structure.symmetric_cif` finds the symmetry with spglib (with the
+  Materials Project's own tolerance) and writes the conventional cell, the
+  space group with its operations and one atom per site. Without them
+  orix would take the crystal as P1. Sites shared between elements are refused.
+- **The key** is the user's: `MP_API_KEY`, else `~/.si-viewer/materials_project.key`
+  (plain text, readable by its user only) on the backend's machine, so the
+  remote one with `si-viewer remote`. Saved once the Materials Project
+  accepts it; sent only there (redirects are not followed), never back to the
+  browser nor in a message.
+- **Offline:** files are kept in `~/.si-viewer/structures/` and used again,
+  with no key or network. One is never downloaded over (an analysis may be
+  linked to it): delete it to get a newer version.
+- **Data:** entries for non-commercial use only are left out (`license=BY-C`,
+  the API's default). ID, database version, licence and citation are comments
+  in the `.cif`. The cells are calculated, typically 1–3% too large (more
+  between the layers of layered crystals).
+- **Tests:** `test_materials_project.py`, with the API replaced.

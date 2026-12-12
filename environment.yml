@@ -14,6 +14,8 @@ dependencies:
   - fastapi
   - uvicorn
   - websockets
+  - requests          # the Materials Project's API
+  - spglib            # the symmetry of its structures
   - pytest
   - httpx             # FastAPI TestClient
   - cmocean           # kemstem's colormaps

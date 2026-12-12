@@ -18,10 +18,10 @@ class StructureError(ValueError):
     """A CIF that can't be read, in plain English."""
 
 
-def phase_from_cif(text: str, name: str):
-    """The orix ``Phase`` of the CIF ``text`` (as ``Phase.from_cif``)."""
+def _read_cif(text: str, name: str):
+    """The whole cell of the CIF ``text`` (a diffpy ``Structure``), its
+    positions as in the file, and its space group's number (None: not given)."""
     from diffpy.structure.parsers import p_cif
-    from orix.crystal_map import Phase
 
     parser = p_cif.P_cif()
     try:
@@ -30,7 +30,16 @@ def phase_from_cif(text: str, name: str):
         raise StructureError(f"{name} can't be read as a CIF: {e}") from None
     if structure is None or len(structure) == 0:
         raise StructureError(f"{name} has no atoms")
-    space_group = getattr(getattr(parser, "spacegroup", None), "number", None)
+    return structure, getattr(getattr(parser, "spacegroup", None), "number", None)
+
+
+def phase_from_cif(text: str, name: str):
+    """The orix ``Phase`` of the CIF ``text`` (as ``Phase.from_cif``). Its
+    atoms' ``xyz`` are along orix's axes: in a cell without right angles they
+    are not the fractional positions of the file (``_read_cif``)."""
+    from orix.crystal_map import Phase
+
+    structure, space_group = _read_cif(text, name)
     return Phase(name, space_group, structure=structure)
 
 
@@ -74,7 +83,7 @@ def structure_info(signal) -> dict:
     ``cell`` (a, b, c in Å; α, β, γ in degrees), ``composition`` (atoms per
     cell, by occupancy) and ``sites`` (element, fractional xyz, occupancy)."""
     phase = phase_of(signal)
-    s = phase.structure
+    s, _ = _read_cif(signal.metadata.get_item(CIF_ITEM), phase.name)
     composition: Counter = Counter()
     for atom in s:
         composition[atom.element] += float(atom.occupancy)
@@ -92,6 +101,70 @@ def structure_info(signal) -> dict:
             for a in s
         ],
     }
+
+
+# ---------- a CIF from a list of atoms ----------
+
+
+def _symmetry_operation(rotation, translation) -> str:
+    """A symmetry operation as a CIF writes it (``-y,x-y,1/3+z``)."""
+    from fractions import Fraction
+
+    parts = []
+    for row, shift in zip(rotation, translation):
+        shift = Fraction(float(shift) % 1).limit_denominator(24) % 1
+        part = str(shift) if shift else ""
+        for factor, axis in zip(row, "xyz"):
+            if factor:
+                part += ("-" if factor < 0 else "+" if part else "") + axis
+        parts.append(part)
+    return ",".join(parts)
+
+
+def symmetric_cif(lattice, positions, elements, name: str, symprec: float = 0.1, comments=()) -> str:
+    """The CIF of a crystal given as plain atoms: ``lattice`` (a, b, c as rows,
+    Å), fractional ``positions`` and ``elements``. spglib finds the symmetry
+    within ``symprec`` (Å), and the CIF holds the conventional cell, the space
+    group with its operations, and one atom of each site."""
+    import spglib
+    from ase.data import atomic_numbers, chemical_symbols
+    from ase.geometry import cell_to_cellpar
+
+    unknown = sorted({e for e in elements if e not in atomic_numbers})
+    if unknown:
+        raise StructureError(f"{name} has an unknown element: {', '.join(unknown)}")
+    atoms = (np.asarray(lattice, float), np.asarray(positions, float), [atomic_numbers[e] for e in elements])
+    try:
+        cell = spglib.standardize_cell(atoms, to_primitive=False, no_idealize=False, symprec=symprec)
+        symmetry = spglib.get_symmetry_dataset(cell, symprec=symprec) if cell is not None else None
+    except spglib.SpglibError:
+        symmetry = None
+    if symmetry is None:
+        raise StructureError(f"The symmetry of {name} can't be found")
+    lattice, positions, numbers = cell
+    cellpar = cell_to_cellpar(lattice)
+    lines = [
+        *(f"# {c}" for c in comments),
+        f"data_{name.replace(' ', '_')}",
+        *(f"_cell_length_{k} {v:.6f}" for k, v in zip("abc", cellpar[:3])),
+        *(f"_cell_angle_{k} {v:.6f}" for k, v in zip(("alpha", "beta", "gamma"), cellpar[3:])),
+        f"_space_group_name_H-M_alt '{symmetry.international}'",
+        f"_space_group_IT_number {symmetry.number}",
+        "loop_",
+        "_space_group_symop_operation_xyz",
+        *(f"'{_symmetry_operation(r, t)}'" for r, t in zip(symmetry.rotations, symmetry.translations)),
+        "loop_",
+        "_atom_site_label",
+        "_atom_site_type_symbol",
+        "_atom_site_fract_x",
+        "_atom_site_fract_y",
+        "_atom_site_fract_z",
+        "_atom_site_occupancy",
+    ]
+    for n, i in enumerate(np.unique(symmetry.equivalent_atoms), 1):
+        element = chemical_symbols[numbers[i]]
+        lines.append(f"{element}{n} {element} " + " ".join(f"{x:.8f}" for x in positions[i]) + " 1")
+    return "\n".join(lines) + "\n"
 
 
 # ---------- the atoms to draw (the abTEM plugin's reader, with ASE) ----------

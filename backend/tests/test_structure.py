@@ -74,6 +74,38 @@ def test_cif_as_a_phase(tmp_path):
     assert any(e["name"] == "Au.cif" and e.get("supported", True) for e in entries)
 
 
+WURTZITE = """data_ZnO
+_cell_length_a 3.25
+_cell_length_b 3.25
+_cell_length_c 5.2
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 120
+_symmetry_space_group_name_H-M 'P 63 m c'
+_symmetry_Int_Tables_number 186
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+Zn1 Zn 0.33333 0.66667 0 1
+O1 O 0.33333 0.66667 0.38 1
+"""
+
+
+def test_sites_of_a_hexagonal_cell(tmp_path):
+    """Fractional positions as in the file, not along orix's axes."""
+    (tmp_path / "ZnO.cif").write_text(WURTZITE)
+    s = _open(TestClient(create_app()), tmp_path / "ZnO.cif")["structure"]
+    assert s["cell"] == [3.25, 3.25, 5.2, 90.0, 90.0, 120.0] and s["spacegroup"]["number"] == 186
+    assert sorted((a["element"], *(round(x, 3) for x in a["xyz"])) for a in s["sites"]) == [
+        ("O", 0.333, 0.667, 0.38), ("O", 0.667, 0.333, 0.88),
+        ("Zn", 0.333, 0.667, 0.0), ("Zn", 0.667, 0.333, 0.5),
+    ]
+
+
 def test_bad_cif(tmp_path):
     (tmp_path / "bad.cif").write_text("data_x\n_cell_length_a 1\n")
     r = TestClient(create_app()).post("/api/files", json={"path": str(tmp_path / "bad.cif")})

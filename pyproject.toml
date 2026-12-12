@@ -16,6 +16,9 @@ dependencies = [
     "pyxem>=0.21",
     # Crystal structures: atoms, colours and radii for the 3D view.
     "ase",
+    # The Materials Project: its API, and the symmetry of its structures.
+    "requests",
+    "spglib",
     "sparse",
     "tifffile",
     "pillow",

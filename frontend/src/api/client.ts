@@ -1396,6 +1396,24 @@ export interface Health {
   versions: Record<string, string>;
 }
 
+/** A material of the Materials Project. */
+export interface MpMaterial {
+  material_id: string;
+  formula: string;
+  spacegroup: { number: number; symbol: string } | null;
+  /** In the primitive cell. */
+  atoms: number | null;
+  /** eV/atom; 0: stable. */
+  energy_above_hull: number | null;
+  theoretical: boolean;
+}
+
+/** Where the API key comes from (the key itself is never sent), and the structures usable offline. */
+export interface MpStatus {
+  key: "environment" | "saved" | null;
+  downloaded: (Pick<MpMaterial, "material_id" | "formula" | "spacegroup"> & { path: string })[];
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -2045,6 +2063,14 @@ export const api = {
     request<DatasetAndFile>(`/api/datasets/${id}/alignment`, { method: "PUT", body: JSON.stringify({ active }) }),
   removeAlignment: (id: string) => request<DatasetAndFile>(`/api/datasets/${id}/alignment`, { method: "DELETE" }),
   exportFormats: () => request<Record<string, ExportFormat[]>>("/api/export-formats"),
+  mpStatus: () => request<MpStatus>("/api/materials-project"),
+  mpSaveKey: (key: string) => request<void>("/api/materials-project/key", { method: "PUT", body: JSON.stringify({ key }) }),
+  mpForgetKey: () => request<void>("/api/materials-project/key", { method: "DELETE" }),
+  mpSearch: (q: string) =>
+    request<{ results: MpMaterial[]; total: number }>(`/api/materials-project/search?${new URLSearchParams({ q })}`),
+  /** Download a structure: the path of its .cif. */
+  mpDownload: (id: string) =>
+    request<{ path: string }>(`/api/materials-project/structures/${encodeURIComponent(id)}`, { method: "POST" }),
   listExamples: () => request<ExampleInfo[]>("/api/examples"),
   openExample: (id: string) => request<FileSummary>(`/api/examples/${id}`, { method: "POST" }),
   /** A folder's subfolders and openable files, or with ``ext`` its files with that extension. */

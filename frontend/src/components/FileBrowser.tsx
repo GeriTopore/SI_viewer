@@ -5,6 +5,7 @@ import { baseName, useDatasets } from "../state/datasets";
 import { useUi } from "../state/ui";
 import { bytesLabel } from "../format";
 import { CloseIcon, UpIcon } from "./Icons";
+import { MaterialsProjectSearch } from "./MaterialsProjectSearch";
 import { MOD } from "../keyboard";
 
 /** Modal for picking one or more files (or a whole folder) on the backend's
@@ -34,6 +35,8 @@ export function FileBrowser() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Looking in the Materials Project instead of on the disk.
+  const [materials, setMaterials] = useState(false);
   const listRef = useRef<HTMLUListElement>(null);
 
   /** Closes it; ``picked`` is the answer to whoever asked for a path. */
@@ -194,6 +197,10 @@ export function FileBrowser() {
 
   const selectedPaths = entries.filter((e) => selected.has(e.path)).map((e) => e.path);
 
+  if (materials) {
+    return <MaterialsProjectSearch onPick={(p) => openPathsAndClose([p])} onBack={() => setMaterials(false)} onClose={close} />;
+  }
+
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div
@@ -265,6 +272,11 @@ export function FileBrowser() {
               <span className="muted small">{pick.title} (.{pick.ext})</span>
             )}
             <div className="fb-actions">
+              {pick.kind === "file" && pick.ext === "cif" && (
+                <button className="secondary" onClick={() => setMaterials(true)} title="Find a crystal structure online">
+                  Materials Project…
+                </button>
+              )}
               <button
                 className="primary"
                 disabled={!listing || (pick.kind === "new-folder" ? !pickName.trim() : selectedPaths.length !== 1)}
@@ -365,6 +377,9 @@ export function FileBrowser() {
             .emd, .tif/.tiff, .hspy, .dm3/.dm4, .bcf, .h5 (py4DSTEM), .mib, .blo, .cif · {MOD}- or Shift-click to select several
           </span>
           <div className="fb-actions">
+            <button className="secondary" onClick={() => setMaterials(true)} title="Find a crystal structure online">
+              Materials Project…
+            </button>
             <button
               className="secondary"
               disabled={!dataFiles.length || !listing}

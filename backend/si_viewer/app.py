@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import (
-    atomic, background, crop, curve_fit, datasets, decomposition, deconvolution, dpc, eds, eels, eels_fit, examples, export, files, fourd, fs, orientation, insitu, jobs, masks, plot_export, process,
+    atomic, background, crop, curve_fit, datasets, decomposition, deconvolution, dpc, eds, eels, eels_fit, examples, export, files, fourd, fs, orientation, insitu, jobs, masks, materials_project, plot_export, process,
     project, registration, thickness, zlp,
 )
 from .auth import TokenAuth, new_token
@@ -69,6 +69,7 @@ def create_app(session: Session | None = None, token: str | None = None, plugins
     app.include_router(dpc.router)
     app.include_router(decomposition.router)
     app.include_router(crop.router)
+    app.include_router(materials_project.router)
     load_plugins(app, plugins)
 
     @app.get("/api/health", tags=["meta"])
@@ -123,8 +124,15 @@ def _bind(host: str, port: int) -> socket.socket:
     """A listening socket on ``host``:``port`` (0: a free port)."""
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((host, port))
+    # On Windows SO_REUSEADDR would share a port already in use, and the
+    # browser would reach the other server.
+    option = socket.SO_EXCLUSIVEADDRUSE if sys.platform == "win32" else socket.SO_REUSEADDR
+    sock.setsockopt(socket.SOL_SOCKET, option, 1)
+    try:
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        raise
     sock.listen(128)
     return sock
 
@@ -221,7 +229,11 @@ def main(argv: list[str] | None = None) -> None:
         session.open_file(path)
     app = create_app(session, token=token)
 
-    sock = _bind(args.host, args.port)
+    try:
+        sock = _bind(args.host, args.port)
+    except OSError as e:
+        sys.exit(f"Can't use port {args.port}: {e.strerror}\n"
+                 "If SI Viewer is already running there, stop it (Ctrl+C in its terminal) or start this one with --port 0.")
     port = sock.getsockname()[1]
     shown = f"[{args.host}]" if ":" in args.host else args.host
     url = f"http://{shown}:{port}/" + (f"?token={token}" if token else "")

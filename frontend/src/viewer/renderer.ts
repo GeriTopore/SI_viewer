@@ -16,6 +16,12 @@ export interface DisplayParams {
   colormap: string;
   /** The limits are kept symmetric about 0 (lo = −hi), e.g. for strain. */
   symmetric?: boolean;
+  /** The limits stay as they are when the image changes: set by hand, or the
+   * contrast toggle switched off here (see ``contrastModeOf``). */
+  held?: boolean;
+  /** Its view goes through images of different ranges (a sweep, a PCA's maps):
+   * each gets auto contrast even with the app's toggle off. */
+  follows?: boolean;
 }
 
 /** Image data for one layer; may be binned relative to the full image. */

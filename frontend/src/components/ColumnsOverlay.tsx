@@ -11,7 +11,7 @@ import { useDisplay } from "../state/display";
 import { formatValue } from "../format";
 import { colormapLut } from "../viewer/colormaps";
 import type { DisplayParams } from "../viewer/renderer";
-import { autoContrast } from "../views/useImageDisplay";
+import { autoContrast, useContrastToggle } from "../views/useImageDisplay";
 import { pixelSize } from "./AtomicSection";
 import { displacementText } from "./PldSection";
 import type { PanelLayer } from "./LayersPanel";
@@ -255,12 +255,13 @@ function ItemDots({ table, tableKey, item, info, r }: {
   const { group } = info;
   const props = itemProps(useLayers((s) => s.props[key]), info);
   const display = useDisplay((s) => s.display[key]);
+  const toggle = useContrastToggle();
   const by = props.colourBy;
   const values = useMemo(() => (by ? columnValues(table, by) : null), [table, by]);
   // Limits from its values when first coloured by them (or the fit changed).
   useEffect(() => {
     if (by && props.visible) autoContrast(key, valuesFrame(table, by, group), `${by}:${tableKey}`, () => "viridis");
-  }, [by, table, key, group, tableKey, props.visible]);
+  }, [by, table, key, group, tableKey, props.visible, toggle, display?.held]);
   const rr = r * (props.size ?? 1);
   const coloured = !!(values && display);
   const plain = useMemo(
@@ -291,6 +292,7 @@ function ItemBonds({ table, item, info }: { table: ColumnPoints; item: DatasetSu
   const key = item.id;
   const props = itemProps(useLayers((s) => s.props[key]), info);
   const display = useDisplay((s) => s.display[key]);
+  const toggle = useContrastToggle();
   const entry = useBondTables((s) => s.tables[item.id]);
   useEffect(() => {
     if (props.visible) ensureBonds(item);
@@ -299,7 +301,7 @@ function ItemBonds({ table, item, info }: { table: ColumnPoints; item: DatasetSu
   const by = props.colourBy === "length" || props.colourBy === "angle" ? props.colourBy : undefined;
   useEffect(() => {
     if (p && by && props.visible) autoContrast(key, bondFrame(p, by), `${by}:${entry?.key}`, () => "inferno");
-  }, [p, by, key, entry?.key, props.visible]);
+  }, [p, by, key, entry?.key, props.visible, toggle, display?.held]);
   const paths = useMemo(() => {
     if (!p || !props.visible) return [];
     const lut = by && display ? colormapLut(display.colormap) : null;
@@ -363,6 +365,7 @@ function ItemVectors({ table, item, info }: { table: ColumnPoints; item: Dataset
   const key = item.id;
   const props = itemProps(useLayers((s) => s.props[key]), info);
   const display = useDisplay((s) => s.display[key]);
+  const toggle = useContrastToggle();
   const entry = useVectorTables((s) => s.tables[item.id]);
   useEffect(() => {
     if (props.visible) ensureVectors(item);
@@ -375,7 +378,7 @@ function ItemVectors({ table, item, info }: { table: ColumnPoints; item: Dataset
     if (by === "direction") {
       if (!all[key] || !CYCLIC.includes(all[key].colormap)) initDisplay(key, { lo: 0, hi: 360, gamma: 1, colormap: "hsv" });
     } else autoContrast(key, vectorFrame(p, "magnitude"), `magnitude:${entry?.key}`, () => "inferno");
-  }, [p, by, key, entry?.key, props.visible, display === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [p, by, key, entry?.key, props.visible, display === undefined, toggle, display?.held]); // eslint-disable-line react-hooks/exhaustive-deps
   const spacing = useMemo(() => typicalSpacing(table), [table]);
   const shape = props.shape ?? "triangle";
   const mode = props.length ?? "sqrt";

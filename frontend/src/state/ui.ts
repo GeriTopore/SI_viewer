@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { COLORMAPS, isColour } from "../viewer/colormaps";
+import type { ContrastMode } from "../viewer/contrast";
 
 /** How the FFT is shown: amplitude |F|, or log(1 + |F|²). */
 export type FftScale = "linear" | "log";
@@ -148,6 +149,10 @@ interface UiState {
   setImageColormap: (name: string) => void;
   /** Pixels clipped by auto contrast at each end (%). */
   contrastClip: number;
+  /** The contrast toggle: every image gets its auto or min–max limits each
+   * time it changes; null: limits stay (see ``contrastModeOf``). */
+  contrastMode: ContrastMode | null;
+  setContrastMode: (mode: ContrastMode | null) => void;
   setContrastClip: (clip: number) => void;
   listMode: ListMode;
   /** Dataset type groups folded in the list, by `typeGroupKey` (file path + type). */
@@ -341,6 +346,11 @@ export const useUi = create<UiState>((set, get) => ({
   setContrastClip: (contrastClip) => {
     save("si-viewer.contrastClip", String(contrastClip));
     set({ contrastClip });
+  },
+  contrastMode: (["auto", "full"] as const).find((m) => m === load<string>("si-viewer.contrastMode", "off")) ?? null,
+  setContrastMode: (contrastMode) => {
+    save("si-viewer.contrastMode", contrastMode ?? "off");
+    set({ contrastMode });
   },
   listMode: load<ListMode>("si-viewer.listMode", "list"),
   collapsedTypes: loadCollapsedTypes(),

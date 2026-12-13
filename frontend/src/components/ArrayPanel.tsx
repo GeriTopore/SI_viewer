@@ -56,7 +56,7 @@ export function ArrayPanel({
         const cur = display[key];
         if (!cur) initDisplay(key, fixed);
         else if (cur.lo !== fixed.lo || cur.hi !== fixed.hi) setDisplay(key, { lo: fixed.lo, hi: fixed.hi });
-      } else autoContrast(key, l.frame, version, () => l.colormap ?? "gray");
+      } else autoContrast(key, l.frame, version, () => l.colormap ?? "gray", { toggle: false });
     }
   }, [layers, version, viewKey]);
 

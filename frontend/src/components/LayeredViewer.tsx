@@ -12,7 +12,7 @@ import { useLayersTab } from "../state/layersTab";
 import { isColour } from "../viewer/colormaps";
 import type { DisplayParams } from "../viewer/renderer";
 import { imageGeometry, type ImageGeometry } from "../views/geometry";
-import { autoContrast, useImageDisplay } from "../views/useImageDisplay";
+import { autoContrast, useContrastToggle, useImageDisplay } from "../views/useImageDisplay";
 import { useOverlayFrames } from "../views/useOverlayFrames";
 import { ContrastControls } from "./ContrastControls";
 import { ImageView, type Interaction, type Pt, type Transform, type ViewLayer } from "./ImageView";
@@ -69,6 +69,8 @@ export interface BaseImage {
   dataset?: DatasetSummary;
   /** Version of the data in ``frame``: contrast is redone when it changes. */
   version?: string;
+  /** It goes through images of different ranges: each gets its own contrast. */
+  follows?: boolean;
   /** The colormap it starts with (e.g. a DPC stack's circular one). */
   colormap?: () => string;
   /** The dataset it shows (e.g. a stack), for its region menu (crop). */
@@ -180,6 +182,10 @@ export interface StackLayer {
   frame: Frame | null;
   /** Contrast is redone when this changes (not for the next frame). */
   version?: string;
+  /** It goes through images of different ranges: each gets its own contrast. */
+  follows?: boolean;
+  /** The image its contrast comes from (default: ``frame``). */
+  contrastFrame?: Frame | null;
   /** Its panel can be closed (deselecting the dataset); default true. */
   removable?: boolean;
   /** The panel's size and calibration (default: the dataset's image plane),
@@ -285,7 +291,9 @@ export function LayeredViewer({
     base?.frame ?? null,
     base?.colormap ?? (baseDataset ? () => initialColormap(baseDataset) : undefined),
     base?.version ?? (baseDataset && contrastVersion(baseDataset)),
+    base?.follows,
   );
+  useContrastToggle(); // the images below follow it too
 
   // Each image gets auto contrast (and its element colour) once its data
   // arrives, and again when it's filtered.
@@ -294,10 +302,15 @@ export function LayeredViewer({
       const f = overlayFrames[d.id];
       if (f) autoContrast(d.id, f, contrastVersion(d), () => initialColormap(d));
     }
+    // Panels sharing one contrast take the first one's.
+    const done = new Set(base?.frame ? [base.key] : []);
     for (const s of stacks) {
-      if (s.frame) autoContrast(s.displayKey, s.frame, s.version ?? contrastVersion(s.dataset), () => s.colormap ?? initialColormap(s.dataset));
+      const f = s.contrastFrame ?? s.frame;
+      if (!f || done.has(s.displayKey)) continue;
+      done.add(s.displayKey);
+      autoContrast(s.displayKey, f, s.version ?? contrastVersion(s.dataset), () => s.colormap ?? initialColormap(s.dataset), { follows: s.follows });
     }
-  }); // every render: cheap, it only acts when a version changes
+  }); // every render: cheap, it only acts when an image or its version changes
 
   const baseProps = layerProps[baseLayerKey(viewKey)] ?? DEFAULT_LAYER;
   // Survey images show where their spectrum image was taken.

@@ -5,7 +5,7 @@ import { formatValue, niceScaleBar } from "../format";
 import { useUi } from "../state/ui";
 import { VOLUME_DEFAULTS, useVolume3d } from "../state/volume3d";
 import { colormapLut } from "../viewer/colormaps";
-import { autoRange, sortedSample } from "../viewer/contrast";
+import { contrastModeOf, limitsOf, symmetricOf } from "../viewer/contrast";
 import type { DisplayParams } from "../viewer/renderer";
 import { slabNormal, type Slab } from "../volume3d/slab";
 import { ContrastControls } from "./ContrastControls";
@@ -17,8 +17,6 @@ import type { SnapshotPanel } from "../viewer/snapshot";
 const MARGIN = 16;
 const AXIS_W = 52;
 const TICK_PX = 40;
-// Decades a log10 section shows below its brightest at first (the viewer's).
-const LOG_DECADES = 4;
 // The longest side of a saved section stretched to the view's shape (px).
 const EXPORT_MAX_SIDE = 4096;
 const ZOOM = { max: 64, speed: 0.003 };
@@ -117,31 +115,26 @@ export function DepthSection({
     return out.map((v) => (Number.isNaN(v) ? (Number.isFinite(floor) ? floor : 0) : v));
   }, [section, log, phase]);
 
-  // Auto contrast for every new section (the slab moved, Linear / Log): the
-  // viewer's clip, a log10 section up to its brightest, a phase
-  // symmetric about 0. Colormap and gamma are kept; limits set by hand last
-  // until the section changes.
-  useEffect(() => {
-    if (!values) return;
-    const sorted = sortedSample(values);
-    if (!sorted.length) return;
-    let [lo, hi] = autoRange(sorted, useUi.getState().contrastClip);
-    if (phase) {
-      hi = Math.max(Math.abs(sorted[0]), Math.abs(sorted[sorted.length - 1]));
-      lo = -hi;
-    } else if (log) {
-      hi = sorted[sorted.length - 1];
-      lo = Math.max(lo, hi - LOG_DECADES);
-    }
-    const now = useVolume3d.getState().byId[stateKey]?.sectionDisplay;
-    keep({ sectionDisplay: { gamma: 1, colormap, ...now, lo, hi: hi > lo ? hi : lo + 1, ...(phase && { symmetric: true }) } });
-  }, [values]); // eslint-disable-line react-hooks/exhaustive-deps
-  const switchLog = (on: boolean) => keep({ sectionLog: on });
-
   const frame = useMemo(
     () => (values && section ? { data: values, width: section.width, height: section.depth, bin: 1, log } : null),
     [values], // eslint-disable-line react-hooks/exhaustive-deps
   );
+
+  // Contrast for every new section (the slab moved, Linear / Log), auto or
+  // min–max as the viewer's toggle, a phase symmetric about 0. Colormap and
+  // gamma are kept; limits set by hand are held.
+  const all = useUi((s) => s.contrastMode);
+  const clip = useUi((s) => s.contrastClip);
+  const mode = display ? contrastModeOf({ held: display.held, follows: true }, all) : (all ?? "auto");
+  useEffect(() => {
+    if (!frame || !mode) return;
+    const now = useVolume3d.getState().byId[stateKey]?.sectionDisplay;
+    let [lo, hi] = limitsOf(frame, now?.colormap ?? colormap, phase ? "full" : mode, clip);
+    if (phase || now?.symmetric) [lo, hi] = symmetricOf(lo, hi);
+    keep({ sectionDisplay: { gamma: 1, colormap, ...now, lo, hi, follows: true, ...(phase && { symmetric: true }) } });
+  }, [frame, mode, clip]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Held limits are of the other scale: the new one starts afresh.
+  const switchLog = (on: boolean) => keep({ sectionLog: on, ...(display && { sectionDisplay: { ...display, held: false } }) });
 
   useEffect(() => {
     const c = canvas.current;

@@ -1,11 +1,12 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePlugins } from "../plugins/host";
 import { CurveModelInfo } from "./CurveModelInfo";
 import { FourDCalibrationInfo } from "./FourDCalibrationInfo";
 import { StructureInfo } from "./StructureInfo";
-import { api, type DatasetSummary, type EelsRole, type MicroscopeInfo, type Technique } from "../api/client";
+import { api, type DatasetSummary, type DataType, type EelsRole, type MicroscopeInfo, type Technique } from "../api/client";
 import { useExportFormats } from "../download";
 import { allDatasets, useDatasets, useFocusedDataset } from "../state/datasets";
+import { useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
 import { EditableTitle } from "./RenameInput";
 import { ALGORITHMS, algorithmOf } from "../state/pca";
@@ -29,7 +30,7 @@ export function Inspector() {
         </dd>
         <dt>Type</dt>
         <dd>
-          {isThickness(d)
+          {d.data_types?.length ? <DataTypeControl d={d} /> : isThickness(d)
             ? d.kind === "spectrum" ? "Thickness profile" : "Thickness map"
             : isZlpShift(d)
               ? d.kind === "spectrum" ? "ZLP shift profile" : "ZLP shift map"
@@ -306,8 +307,8 @@ function SeriesInfo({ d }: { d: DatasetSummary }) {
   );
 }
 
-/** The signal type as text, with where it came from, and a "Change…" popover. */
-function TechniqueControl({ d }: { d: DatasetSummary }) {
+/** A choice as text with a "Change…" popover. */
+function ChoiceControl<T extends string | null>({ d, text, ...choice }: { d: DatasetSummary; text: string } & Choice<T>) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
 
@@ -330,17 +331,71 @@ function TechniqueControl({ d }: { d: DatasetSummary }) {
 
   return (
     <span className="technique-control" ref={ref}>
-      <span>{d.technique ?? "Unknown"}</span>
+      <span>{text}</span>
       <button
         className="link-button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        title="Change the signal type"
+        title={`Change the ${choice.name}`}
       >
         Change…
       </button>
-      {open && <TechniquePopover d={d} anchor={ref} onClose={() => setOpen(false)} />}
+      {open && <ChoicePopover {...choice} anchor={ref} onClose={() => setOpen(false)} />}
     </span>
+  );
+}
+
+/** Whether a spectrum is EDS or EELS. */
+function TechniqueControl({ d }: { d: DatasetSummary }) {
+  const replaceFile = useDatasets((s) => s.replaceFile);
+  const files = useDatasets((s) => s.files);
+  return (
+    <ChoiceControl<Technique | null>
+      d={d}
+      text={d.technique ?? "Unknown"}
+      name="signal type"
+      options={TECHNIQUE_OPTIONS}
+      value={d.technique}
+      apply={async (choice) => {
+        replaceFile((await api.setTechnique(d.id, choice)).file);
+        // A changed signal type can unlink a spectrum image from its group (the others' files too).
+        if (d.eels?.linked.length) await useDatasets.getState().syncFiles();
+      }}
+      warning={(choice) => {
+        if (d.technique !== "EDS" || choice === "EDS") return null;
+        const maps = allDatasets(files).filter((x) => x.file_id === d.file_id && x.parent_id === d.id && x.origin !== "file").length;
+        return (
+          <>
+            {maps > 0 && (
+              <p className="field-error">
+                Its {maps} computed and fitted {maps === 1 ? "map" : "maps"} will be deleted.
+              </p>
+            )}
+            {(d.eds?.elements.length ?? 0) > 0 && <p className="muted small">Its elements and fits won't be used.</p>}
+          </>
+        );
+      }}
+    />
+  );
+}
+
+const DATA_TYPES: Record<DataType, string> = { stack: "Stack", ptycho: "Ptycho", spectrum_image: "Spectrum image" };
+
+/** What 3D data is, where the file doesn't say (e.g. a bare TIFF). */
+function DataTypeControl({ d }: { d: DatasetSummary }) {
+  const now: DataType = d.ptycho ? "ptycho" : d.kind === "spectrum_image" ? "spectrum_image" : "stack";
+  return (
+    <ChoiceControl<DataType>
+      d={d}
+      text={DATA_TYPES[now]}
+      name="data type"
+      options={d.data_types!.map((t) => [t, DATA_TYPES[t]])}
+      value={now}
+      apply={async (type) => {
+        useDatasets.getState().replaceFile((await api.setDataType(d.id, type)).file);
+        useDisplay.getState().resetDisplay([d.id]); // a type starts in its own colormap
+      }}
+    />
   );
 }
 
@@ -387,19 +442,27 @@ function LossControl({ d }: { d: DatasetSummary }) {
 
 const TECHNIQUE_OPTIONS: [Technique | null, string][] = [["EDS", "EDS"], ["EELS", "EELS"], [null, "Unknown"]];
 
-/** Choose another signal type; nothing is sent until "Change". */
-function TechniquePopover({
-  d,
+interface Choice<T> {
+  /** What is chosen, e.g. "signal type". */
+  name: string;
+  options: [T, string][];
+  value: T;
+  apply: (choice: T) => Promise<void>;
+  /** What changing to ``choice`` loses. */
+  warning?: (choice: T) => ReactNode;
+}
+
+/** Choose another value; nothing is sent until "Change". */
+function ChoicePopover<T extends string | null>({
+  name,
+  options,
+  value,
+  apply,
+  warning,
   anchor,
   onClose,
-}: {
-  d: DatasetSummary;
-  anchor: RefObject<HTMLElement>;
-  onClose: () => void;
-}) {
-  const replaceFile = useDatasets((s) => s.replaceFile);
-  const files = useDatasets((s) => s.files);
-  const [choice, setChoice] = useState<Technique | null>(d.technique);
+}: Choice<T> & { anchor: RefObject<HTMLElement>; onClose: () => void }) {
+  const [choice, setChoice] = useState<T>(value);
   const [busy, setBusy] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -414,22 +477,13 @@ function TechniquePopover({
     });
   }, [anchor]);
 
-  const leavingEds = d.technique === "EDS" && choice !== "EDS";
-  const maps = leavingEds
-    ? allDatasets(files).filter((x) => x.file_id === d.file_id && x.parent_id === d.id && x.origin !== "file").length
-    : 0;
-  const elements = leavingEds ? (d.eds?.elements.length ?? 0) : 0;
-  const changed = choice !== d.technique;
-
-  const apply = async () => {
+  const change = async () => {
     setBusy(true);
     try {
-      replaceFile((await api.setTechnique(d.id, choice)).file);
-      // A changed signal type can unlink a spectrum image from its group (the others' files too).
-      if (d.eels?.linked.length) await useDatasets.getState().syncFiles();
+      await apply(choice);
       onClose();
     } catch (e) {
-      useLayers.getState().notify(`Could not set the signal type: ${(e as Error).message}`);
+      useLayers.getState().notify(`Could not change the ${name}: ${(e as Error).message}`);
       setBusy(false);
     }
   };
@@ -439,28 +493,23 @@ function TechniquePopover({
       className="technique-popover"
       ref={boxRef}
       role="dialog"
-      aria-label="Change the signal type"
+      aria-label={`Change the ${name}`}
       style={pos ?? { visibility: "hidden" }}
     >
-      <div className="technique-options" role="radiogroup" aria-label="Signal type">
-        {TECHNIQUE_OPTIONS.map(([value, label]) => (
+      <div className="technique-options" role="radiogroup" aria-label={name[0].toUpperCase() + name.slice(1)}>
+        {options.map(([v, label]) => (
           <label key={label}>
-            <input type="radio" name="technique" checked={choice === value} onChange={() => setChoice(value)} />
+            <input type="radio" name="choice" checked={choice === v} onChange={() => setChoice(v)} />
             {label}
           </label>
         ))}
       </div>
-      {maps > 0 && (
-        <p className="field-error">
-          Its {maps} computed and fitted {maps === 1 ? "map" : "maps"} will be deleted.
-        </p>
-      )}
-      {elements > 0 && <p className="muted small">Its elements and fits won't be used.</p>}
+      {warning?.(choice)}
       <div className="technique-actions">
         <button className="link-button" onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <button className="secondary small-button" onClick={apply} disabled={!changed || busy}>
+        <button className="secondary small-button" onClick={change} disabled={choice === value || busy}>
           Change
         </button>
       </div>

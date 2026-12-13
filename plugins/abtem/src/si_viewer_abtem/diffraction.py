@@ -25,7 +25,7 @@ from . import engine
 from .ctfs import ANGSTROM_PER_MM, set_sweep_axis
 from .potentials import MAX_GPTS, configs_of, normalized
 from .runs import (  # noqa: F401 - ProbeLine, line_positions, MAX_LINE_POINTS: kept importable from here
-    ANGSTROM_PER_UM, MAX_LINE_POINTS, ProbeLine, clear_unfinished, exit_planes_of, finish_run, line_positions, max_semiangle,
+    ANGSTROM_PER_UM, MAX_LINE_POINTS, ProbeLine, ThicknessRange, clear_unfinished, finish_run, line_positions, max_semiangle,
     new_run, position_axis, thickness_axis,
 )
 from .stem import MAX_TILE, QUANTITY, RESULT_PATTERNS, add_signal, pattern_shape, set_k_axes
@@ -49,17 +49,15 @@ class SaedSettings(BaseModel):
     block_direct: bool = False
 
 
-class CbedSettings(BaseModel):
+class CbedSettings(ThicknessRange):
     """A probe formed by a CTF of the project, at ``position`` (Å on the tiled
     cell; None: its centre), or at each position along ``line``, through the
-    potential. With ``thickness_step``, the pattern is kept after every that
-    many slices."""
+    potential. With a thickness range, the pattern is kept after each of its planes."""
 
     ctf: str
     position: list[float] | None = Field(None, min_length=2, max_length=2)
     line: ProbeLine | None = None
     tile: list[int] = Field(default=[1, 1], min_length=2, max_length=2)
-    thickness_step: int | None = Field(None, ge=1)  # slices
     max_angle: float | None = Field(None, gt=0, le=1000)  # mrad; None: the sampling's limit
 
 
@@ -180,7 +178,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
     @router.post("/potentials/{dataset_id}/cbed")
     def post_cbed(dataset_id: str, body: CbedSettings) -> dict:
         """A probe through the potential, as a job. Its result is a CBED run
-        under the potential holding the pattern (with ``thickness_step``, the
+        under the potential holding the pattern (with a thickness range, the
         pattern after every that many slices, as a stack through thickness),
         and the pattern as an image under it."""
         source = potential_object(dataset_id)
@@ -224,11 +222,10 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         if not all(0 <= p <= e for xy in positions for p, e in zip(xy, extent)):
             raise HTTPException(422, f"Position: within {extent[0]:.1f} × {extent[1]:.1f} Å")
         slices = source.plugin["settings"]["slices"]
-        exit_planes = []
-        if body.thickness_step:
-            exit_planes = exit_planes_of(slices, body.thickness_step)
-            if len(exit_planes) < 2:
-                raise HTTPException(422, f"Every: 1 to {slices // 2} slices")
+        try:
+            exit_planes = body.exit_planes(slices)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
         too_big(pattern_shape(lens.energy_kv, max_angle, tiled, pixel), max(len(exit_planes), 1) * len(positions))
 
         if not run_under_way():
@@ -238,7 +235,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             "energy_kv": lens.energy_kv, "semiangle": lens.semiangle, "defocus": lens.defocus, "cs_um": lens.cs_um,
             "ctf": ctf.id, "ctf_title": ctf.title, "ctf_settings": lens.model_dump(), "tile": body.tile, "position": position,
             "line": body.line.model_dump() if body.line else None,
-            "max_angle": max_angle, "thickness_step": body.thickness_step, "potential": potential_settings,
+            "max_angle": max_angle, **body.thickness(), "potential": potential_settings,
         }
         request = {
             **potential_settings,

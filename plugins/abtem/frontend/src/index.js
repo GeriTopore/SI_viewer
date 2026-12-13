@@ -2,7 +2,8 @@
 
 import { MAX_ATOMS, MAX_REPEAT, countAtoms, distinctColors, expandAtoms, findBonds } from "./structure.js";
 import { ON_AXIS, formatZone, isHexagonal, parseZone, toFourIndex, zoneFinder, zoneVector } from "./zone.js";
-import { MAX_SWEEP, STEM_BADGES, activateStem, rangeCount } from "./stem.js";
+import { STEM_BADGES, activateStem } from "./stem.js";
+import { MAX_SWEEP, savedValues, spanOf, sweepControls, sweepOf, thicknessText, typedOf, typedValues } from "./sweep.js";
 import { DIFFRACTION_BADGES, MAX_LINE_POINTS, activateDiffraction, linePositions } from "./diffraction.js";
 import { processIcons } from "./icons.js";
 
@@ -77,7 +78,7 @@ const CTF_DEFAULTS = {
   cc_mm: 1.2, energy_spread: 0.35,
   // The probe's source (Gaussian σ, Å).
   source_size: 0,
-  // Parameters swept over a range ({param: {start, stop, step}}): the CTF is then a stack.
+  // Parameters swept over a range or values ({param: {start, stop, step} or {values}}): the CTF is then a stack.
   sweep: {},
 };
 // The CTF parameters that can be swept, with the step a range starts with.
@@ -197,10 +198,17 @@ const STYLE = `
 .model-form .cell-input { width: 48px; }
 .model-form .model-repeats { display: inline-flex; gap: 3px; }
 .model-form .model-zone { display: inline-flex; align-items: center; gap: 4px; }
+.model-form .sweep.on { display: flex; flex-wrap: wrap; }
+.model-form .sweep-boxes { flex: 1 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0; }
+.model-form .sweep-boxes .cell-input { width: 52px; }
+.model-form .sweep-boxes .sweep-list { flex: 1; min-width: 0; height: auto; max-height: 88px; padding: 3px 4px; line-height: 16px; resize: none; field-sizing: content; }
+.model-form .sweep .icon-button { height: var(--control); margin-left: -4px; padding: 0; font-size: 13px; }
 .model-form .model-zone button { padding: 1px 6px; font-size: 11px; white-space: nowrap; }
+.model-form .model-zone:not(.edit-buttons) .secondary { min-height: var(--control); }
 .model-form .primary { margin-top: 6px; }
-.model-form .edit-buttons { margin-top: 6px; }
-.model-form .edit-buttons .primary { margin-top: 0; border: 1px solid var(--accent); }
+.model-form .edit-buttons, .model-form .process-actions { margin-top: 6px; }
+.model-form .edit-buttons .primary, .model-form .process-actions .primary { margin-top: 0; }
+.model-form .edit-buttons .primary { border: 1px solid var(--accent); }
 .model-form .model-warning, .engine-form .model-warning { color: var(--danger, #e5484d); }
 .project-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .ctf-view { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -235,7 +243,9 @@ const STYLE = `
 .stem-schematic .seg-axes text { fill: var(--muted); font-size: 9px; }
 .stem-schematic figcaption { font-variant-numeric: tabular-nums; }
 .layer-row.stem-detector { grid-template-columns: 16px 1fr 52px 52px 18px; }
-.layer-row.stem-range { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-top: 0; }
+.layer-row.stem-range { grid-template-columns: auto auto auto 1fr; gap: 4px 8px; padding-top: 0; }
+.layer-row.stem-range.on { grid-template-columns: auto 1fr; align-items: start; }
+.layer-row.stem-range > .muted { line-height: var(--control); }
 .layer-row.stem-detector .layer-swatch { cursor: default; }
 .layer-row.stem-detector .stem-angle { padding: 0 4px; font-variant-numeric: tabular-nums; color: var(--muted); }
 `;
@@ -255,6 +265,7 @@ const cssColor = ([r, g, b]) => `rgb(${Math.round(r * 255)} ${Math.round(g * 255
 
 export function activate(appHost) {
   const { React } = appHost;
+  const { RangeCell, useThickness } = sweepControls(React);
   const h = React.createElement;
   // Every process gets its tile's picture (icons.js).
   const icons = processIcons(React);
@@ -1008,7 +1019,7 @@ export function activate(appHost) {
 
   const ctfLabel = (c) => {
     const df = c.settings.sweep?.defocus;
-    return `${c.title} · Δf ${df ? `${num(df.start, 1)}–${num(df.stop, 1)}` : num(c.settings.defocus, 1)} Å`;
+    return `${c.title} · Δf ${df ? spanOf(savedValues(df), (v) => num(v, 1), "–") : num(c.settings.defocus, 1)} Å`;
   };
 
   /** A CTF and how its focal spread is treated: the choice shared by HRTEM
@@ -1097,21 +1108,19 @@ export function activate(appHost) {
     const energyOk = kv >= HRTEM.minEnergy && kv <= HRTEM.maxEnergy;
     const limit = energyOk ? (wavelength(kv) / (2 * potential.sampling)) * ANTIALIAS * 1000 : null;
     const apertureOk = !chosen || chosen.settings.semiangle === null || (limit !== null && chosen.settings.semiangle <= limit);
-    // Thickness as a range: the exit wave kept every ``every`` slices (null: the exit wave only).
+    // Thickness as a range: the exit wave kept after some of the slices.
     const { slices, gpts: [nx, ny] } = d.plugin.settings;
-    const [every, setEvery] = React.useState(initial?.thickness_step ? String(initial.thickness_step) : null);
-    const everyN = Number(every);
-    const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
-    const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
+    const thickness = useThickness(initial, slices);
+    const { planes } = thickness;
     // Complex values: two floats per pixel of every plane (and configuration).
-    const memory = host.useResources(everyOk ? 8 * nx * ny * (planes ?? 1) * (Number(potential.phonon_configs) || 1) : null);
+    const memory = host.useResources(!thickness.problem ? 8 * nx * ny * (planes ?? 1) * (Number(potential.phonon_configs) || 1) : null);
     const tooMuchMemory = memory.tooLarge;
-    const valid = energyOk && apertureOk && ctfId !== undefined && everyOk && !tooMuchMemory;
+    const valid = energyOk && apertureOk && ctfId !== undefined && !thickness.problem && !tooMuchMemory;
     const run = async (replace) => {
       setError(null);
       try {
         await finish(await host.runJob(`${API}/potentials/${d.id}/hrtem`, {
-          energy_kv: kv, ctf: ctfId ?? null, coherence, thickness_step: every === null ? null : everyN,
+          energy_kv: kv, ctf: ctfId ?? null, coherence, ...thickness.body,
         }, (j) => { if (mounted.current) setJob(j); }), replace);
       } catch (e) {
         if (mounted.current) setError(e.message);
@@ -1130,20 +1139,13 @@ export function activate(appHost) {
             className: "cell-input", type: "number", value: energy, disabled: active, "aria-label": "HRTEM energy",
             min: HRTEM.minEnergy, max: HRTEM.maxEnergy, onChange: (e) => setEnergy(e.target.value),
           })),
-        row("Thickness", h("span", { className: "model-zone" },
-          every === null && h("span", { className: "muted small" }, "Exit wave"),
-          h("button", {
-            className: "secondary", "aria-pressed": every !== null, disabled: active || slices < 2, title: "Keep the exit wave every n slices",
-            onClick: () => setEvery(every === null ? String(Math.max(1, Math.floor(slices / 10))) : null),
-          }, "Range")), "The exit wave only, or its planes through the thickness"),
-        every !== null && row("Every (slices)", h("input", {
-          className: "cell-input", type: "number", value: every, disabled: active, "aria-label": "Slices between planes",
-          min: 1, max: Math.floor(slices / 2), step: 1, onChange: (e) => setEvery(e.target.value),
-        })),
-        planes !== null && row("Planes", planes),
+        thickness.rows({
+          row, off: "Exit wave", keep: "Keep the exit wave at several thicknesses", disabled: active,
+          title: "The exit wave only, or its planes through the thickness",
+        }),
         row("Potential", potentialLabel(potential), "The potential this run is made from"),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
-      !everyOk && h("p", { className: "model-warning small" }, `Every: 1 to ${Math.floor(slices / 2)} slices`),
+      thickness.problem && h("p", { className: "model-warning small" }, thickness.problem),
       tooMuchMemory && memory.note("exit waves"),
       !energyOk && h("p", { className: "model-warning small" }, `Energy: ${HRTEM.minEnergy}–${HRTEM.maxEnergy} kV`),
       energyOk && !apertureOk && h("p", { className: "model-warning small" }, `The CTF's aperture: up to ${limit.toFixed(0)} mrad at this sampling`),
@@ -1160,7 +1162,7 @@ export function activate(appHost) {
   /** What an HRTEM run's Info tab shows and sets. */
   const hrtemRows = (s) => [
     infoRow("Energy", `${s.energy_kv} kV`),
-    infoRow("Thickness", s.thickness_step ? `every ${s.thickness_step} slices` : "Exit wave"),
+    infoRow("Thickness", thicknessText(s) ?? "Exit wave"),
     infoRow("Potential", potentialLabel(s.potential)),
   ];
 
@@ -1539,9 +1541,9 @@ export function activate(appHost) {
     const [fields, setFields] = React.useState(() => Object.fromEntries(
       Object.entries(saved).filter(([k]) => k !== "sweep").map(([k, v]) => [k, v === null ? "" : String(v)]),
     ));
-    // The ranges being edited, as typed: {param: {from, to, step}}.
+    // The sweeps being edited, as typed (``typedOf``), by parameter.
     const [ranges, setRanges] = React.useState(() => Object.fromEntries(
-      Object.entries(saved.sweep).map(([k, r]) => [k, { from: String(r.start), to: String(r.stop), step: String(r.step) }]),
+      Object.entries(saved.sweep).map(([k, r]) => [k, typedOf(r)]),
     ));
     const [error, setError] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
@@ -1570,15 +1572,13 @@ export function activate(appHost) {
       if (v.trim() === "" || !Number.isFinite(x)) valid = false;
       parsed[k] = x;
     }
-    // Each range's values (null: not a range); together at most MAX_SWEEP.
-    parsed.sweep = {};
+    // Each sweep's values (null: they can't be swept); together at most MAX_SWEEP.
+    parsed.sweep = sweepOf(ranges);
     let combinations = 1;
-    for (const [k, r] of Object.entries(ranges)) {
-      const [start, stop, step] = [r.from, r.to, r.step].map((x) => (x.trim() === "" ? NaN : Number(x)));
-      const count = rangeCount(start, stop, step);
-      if (count === null) valid = false;
-      combinations *= count ?? 1;
-      parsed.sweep[k] = { start, stop, step };
+    for (const r of Object.values(ranges)) {
+      const values = typedValues(r);
+      if (!values) valid = false;
+      combinations *= values?.length ?? 1;
     }
     const sweeping = Object.keys(ranges).length > 0;
     if (combinations > MAX_SWEEP) valid = false;
@@ -1632,30 +1632,17 @@ export function activate(appHost) {
       h("dt", { key: `${label}-t`, title }, label),
       h("dd", { key: `${label}-d` }, value),
     ];
-    // A swept parameter's cell: from, to and step instead of its value (``plain``), and the toggle between them.
+    // A parameter that can be swept: its value (``plain``), or a range around it.
     const sweepable = (param, plain) => {
       const { name, step } = CTF_SWEEPS.find((s) => s.param === param);
-      const r = ranges[param];
-      const setRange = (field) => (e) => setRanges((rs) => ({ ...rs, [param]: { ...rs[param], [field]: e.target.value } }));
-      const toggle = () => setRanges(({ [param]: on, ...rest }) => {
-        if (on) return rest;
-        const v = Number.isFinite(parsed[param]) ? parsed[param] : 0;
-        // An aperture must stay open (> 0).
-        const lowest = param === "defocus" || param === "cs_um" || param === "c5_mm" ? -Infinity : param === "semiangle" ? step : 0;
-        return { ...rest, [param]: {
-          from: String(+Math.max(lowest, v - 2 * step).toFixed(4)), to: String(+(v + 2 * step).toFixed(4)), step: String(step),
-        } };
+      const v = Number.isFinite(parsed[param]) ? parsed[param] : 0;
+      // An aperture must stay open (> 0).
+      const lowest = param === "defocus" || param === "cs_um" || param === "c5_mm" ? -Infinity : param === "semiangle" ? step : 0;
+      return h(RangeCell, {
+        name, plain, disabled: busy, range: ranges[param] ?? null,
+        setRange: (r) => setRanges(({ [param]: _, ...rest }) => (r ? { ...rest, [param]: r } : rest)),
+        begin: { from: String(+Math.max(lowest, v - 2 * step).toFixed(4)), to: String(+(v + 2 * step).toFixed(4)), step: String(step) },
       });
-      const count = r && rangeCount(...Object.values(parsed.sweep[param]));
-      return h("span", { className: "model-zone", style: r ? { flexWrap: "wrap" } : undefined },
-        r ? [["from", "from"], ["to", "to"], ["step", "step"]].map(([field, word]) => h("input", {
-          key: field, className: "cell-input", type: "number", value: r[field], "aria-label": `${name} ${word}`,
-          title: word, style: { width: 52 }, onChange: setRange(field), disabled: busy,
-        })) : plain,
-        r && h("span", { className: "muted small" }, count ?? "—"),
-        h("button", {
-          className: "secondary", "aria-pressed": !!r, title: `Sweep ${name}`, onClick: toggle, disabled: busy,
-        }, "Range"));
     };
     const kv = parsed.energy_kv;
     const canScherzer = inRange && parsed.cs_um > 0;
@@ -1724,7 +1711,7 @@ export function activate(appHost) {
   const ctfRows = (s) => {
     const value = (k, digits = 4) => {
       const r = s.sweep?.[k];
-      return r ? `${num(r.start, digits)} to ${num(r.stop, digits)}, step ${num(r.step, digits)}` : num(s[k], digits);
+      return r ? (r.values ? spanOf(r.values, (v) => num(v, digits)) : `${num(r.start, digits)} to ${num(r.stop, digits)}, step ${num(r.step, digits)}`) : num(s[k], digits);
     };
     return [
       infoRow("Energy", `${num(s.energy_kv)} kV`),
@@ -2051,7 +2038,7 @@ export function activate(appHost) {
         row("Potential", potentialLabel(s.potential)),
         row("Grid", s.gpts.join(" × ")),
         row("Slices", s.slices),
-        s.thickness_step && row("Thickness", `every ${s.thickness_step} slices · ${s.sweep[0].values.length} planes`),
+        thicknessText(s) && row("Thickness", `${thicknessText(s)} · ${s.sweep[0].values.length} planes`),
         s.configs > 0 && row("Configs", s.configs),
         row("Exit intensity", num(s.exit_intensity, 4)),
         row("abTEM", s.abtem),

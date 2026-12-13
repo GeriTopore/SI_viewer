@@ -17,14 +17,14 @@ from pathlib import Path
 
 import numpy as np
 from fastapi import HTTPException, Response
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from . import engine
 from .ctfs import (
-    ANGSTROM_PER_MM, MAX_COMBINATIONS, SweepRange, axes_of, combinations, points, set_sweep_axis, sweep_axes, sweep_stack,
-    sweep_values, value_count,
+    ANGSTROM_PER_MM, MAX_COMBINATIONS, Sweep, SweepRange, SweepValues, axes_of, combinations, points, set_sweep_axis, span_text,
+    sweep_axes, sweep_of, sweep_stack, sweep_values, value_count,
 )
 from .models import periods, read_model
 from .potentials import HIDDEN_PROCESSES, MAX_GPTS, stack_bytes, to_signal, to_stack
@@ -72,8 +72,17 @@ class DoseRange(SweepRange):
     step: float = Field(gt=0, le=MAX_DOSE)
 
 
-def check_sweep(sweep: dict[str, SweepRange], params: tuple, check) -> None:
-    """Raise ValueError unless each range of ``sweep`` (a field of ``params``)
+class DoseValues(SweepValues):
+    """Values that can reach a dose."""
+
+    values: list[Annotated[float, Field(ge=0, le=MAX_DOSE)]] = Field(max_length=1000)
+
+
+DoseSweep = sweep_of(DoseRange, DoseValues)
+
+
+def check_sweep(sweep: dict[str, SweepRange | SweepValues], params: tuple, check) -> None:
+    """Raise ValueError unless each setting of ``sweep`` (a field of ``params``)
     has two values or more, together at most MAX_COMBINATIONS combinations,
     and ``check({field: value})`` accepts every one."""
     if not sweep:
@@ -84,7 +93,7 @@ def check_sweep(sweep: dict[str, SweepRange], params: tuple, check) -> None:
         if param not in names:
             raise ValueError(f"{param} can't be swept")
         if value_count(r) < 2:
-            raise ValueError(f"{names[param]}: at least two values (from, to and step)")
+            raise ValueError(f"{names[param]}: at least two values")
         total *= value_count(r)
     if total > MAX_COMBINATIONS:
         raise ValueError(f"{total} combinations: the limit is {MAX_COMBINATIONS}")
@@ -204,14 +213,14 @@ class StemSettings(BaseModel):
 
 
 class AddDetector(BaseModel):
-    """An annulus to generate an image of. ``sweep``: ranges of ``inner`` and/or
-    ``outer``, whose every combination gives a frame (the angle given is then
-    the range's first value)."""
+    """An annulus to generate an image of. ``sweep``: ranges or values of
+    ``inner`` and/or ``outer``, whose every combination gives a frame (the
+    angle given is then the first value)."""
 
     name: str = Field("Detector", min_length=1, max_length=24)
     inner: float = Field(ge=0, le=2000)
     outer: float = Field(gt=0, le=2000)
-    sweep: dict[str, SweepRange] = Field(default_factory=dict)
+    sweep: dict[str, Sweep] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _ordered(self):
@@ -249,7 +258,7 @@ class PostSettings(BaseModel):
     source_size: float = Field(0.0, ge=0, le=MAX_SOURCE)
     dose: float | None = Field(None, ge=0, le=MAX_DOSE)
     seed: int | None = Field(None, ge=0, le=2**31 - 1)
-    sweep: dict[str, DoseRange] = Field(default_factory=dict)
+    sweep: dict[str, DoseSweep] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _something(self):
@@ -288,7 +297,7 @@ class PostSettings(BaseModel):
     def label(self) -> str:
         """What was done, e.g. "3 × 3, 0.05 Å, σ 0.4 Å, 1e+06 e⁻/Å²"; a
         swept setting by its range ("Dose 1e+04 to 5e+04 e⁻/Å²")."""
-        swept = {a["param"]: f"{a['name']} {a['values'][0]:g} to {a['values'][-1]:g} {a['units']}" for a in self.axes()}
+        swept = {a["param"]: f"{a['name']} {span_text(a['values'])} {a['units']}" for a in self.axes()}
         parts = [
             f"{self.tile[0]} × {self.tile[1]}" if self.tiled else None,
             f"{self.interpolate:g} Å" if self.interpolate else None,
@@ -419,7 +428,7 @@ def label_of(name: str) -> str:
 
 
 def title_of(d: Detector | AddDetector) -> str:
-    swept = {a["param"]: f"{a['values'][0]:g} to {a['values'][-1]:g}" for a in d.axes()} if isinstance(d, AddDetector) else {}
+    swept = {a["param"]: span_text(a['values']) for a in d.axes()} if isinstance(d, AddDetector) else {}
     if swept:  # e.g. "HAADF inner 50 to 90, outer 150 mrad"
         return f"{d.name} " + ", ".join(f"{p} {swept.get(p) or format(getattr(d, p), 'g')}" for p in ("inner", "outer")) + " mrad"
     return f"{d.name} {d.inner:g}–{d.outer:g} mrad"
@@ -717,7 +726,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             } for c in combos]} if run_axes else {}),
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        swept = " × ".join(f"{a['name']} {a['values'][0]:.4g} to {a['values'][-1]:.4g} {a['units']}" for a in run_axes)
+        swept = " × ".join(f"{a['name']} {span_text(a['values'])} {a['units']}" for a in run_axes)
         title = f"STEM {body.energy_kv:g} kV, " + (swept or f"{body.semiangle:g} mrad, Δf {body.defocus:g} Å")
         if body.algorithm == "prism":
             title += ", PRISM" + (f" interpolation {body.interpolation}" if body.interpolation > 1 else "")

@@ -342,6 +342,41 @@ class ReshapeMixin:
             and tuple(d.signal.axes_manager.navigation_shape) == scan  # else no longer the same scan
         ]
 
+    # ---------- what 3D data is ----------
+
+    def set_data_type(self, ds: Dataset, data_type: str) -> None:
+        """Say by hand what 3D data is (one of ``ds.data_types``), where the
+        file doesn't, e.g. a bare TIFF: a "stack" of images, a "ptycho" object
+        (slices through the sample thickness) or a "spectrum_image" (the stack
+        axis is the energy). The values stay as they are; only the axes' roles
+        change."""
+        now = ds.data_type
+        if data_type not in ds.data_types:
+            raise ValueError(f"{ds.title} can't be changed to {data_type.replace('_', ' ')}")
+        if data_type == now:
+            return
+        if "spectrum_image" in (now, data_type):
+            if any(ds.id in (d.parent_id, d.derived_from) for d in self.siblings(ds)):
+                raise ValueError("delete what was made from it first")
+            self._leave(ds)
+            ds.eels_role = ds.eels_role_source = ds.technique_source = None
+            ds.materialise()
+            apply_technique(ds.signal, None)
+            # HyperSpy's natural axis order: frame, x, y of a stack; x, y, energy of a spectrum image.
+            signal_axes, nav_axes = ([0], [1, 2]) if data_type == "spectrum_image" else ([0, 1], [2])
+            ds.replace_signal(ds.signal.transpose(signal_axes=signal_axes, navigation_axes=nav_axes, optimize=True))
+            ds.kind = DatasetKind.SPECTRUM_IMAGE if data_type == "spectrum_image" else DatasetKind.STACK
+            ds.filters = {}  # smoothing images isn't smoothing spectra
+        ds.ptycho = data_type == "ptycho"
+        am = ds.signal.axes_manager
+        (axis,) = am.signal_axes if ds.kind is DatasetKind.SPECTRUM_IMAGE else am.navigation_axes
+        if ds.ptycho:
+            axis.name = "depth"
+        elif str(axis.name).lower() in _session.DEPTH_AXIS_NAMES:
+            axis.name = ""
+        ds.ops.append(_op({"op": "type", "type": data_type}))
+        self._view_changed(ds)
+
     @staticmethod
     def _check_factors(ds: Dataset, factors: list[int]) -> None:
         """ValueError unless ``factors`` has one factor per axis of ``ds``, each

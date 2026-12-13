@@ -56,6 +56,20 @@ Part of [the plan](../PLAN.md). Sections keep their numbers from it.
     about 0". Locked symmetric, there is one ± field; dragging a line sets
     ±|value|; dragging between the lines does nothing; Auto and Min–max are
     made symmetric; "±" shows between the limits.
+  - **Auto and Min–max are toggles** (one at a time, off at first, kept in the
+    browser): with one on, every image gets those limits each time it changes
+    (a stack's frame, an in-situ series, another dataset). One setting for the
+    whole app (`ui.contrastMode`). Off, limits stay as they are.
+  - Limits set by hand switch it off for that image only
+    (`DisplayParams.held`, saved with the project); pressing a toggle there
+    picks it up again.
+  - Views through images of different ranges (a sweep, a PCA's maps, 4D-STEM
+    patterns and virtual images, an energy window's map, the cross-section)
+    have Auto on from the start (`DisplayParams.follows`) and can be switched
+    off one by one. The FFT has a toggle of its own.
+  - The rule is `contrastModeOf` and the limits `limitsOf`
+    (`viewer/contrast.ts`); views apply them through `autoContrast`
+    (`views/useImageDisplay.ts`), the toolbar only sets the toggle.
   - The lock is part of the layer's display (`DisplayParams.symmetric`).
     Maps drawn with the diverging map (strain, rotation) start locked.
 

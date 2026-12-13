@@ -437,8 +437,15 @@ Each phase ends with something usable.
   fastest) with `plugin.stack.sweep` = [{param, name, units, values}]; the
   viewer shows a slider per parameter. Not yet: profile/probe tabs use the base
   values (STEM: 4g).
-  Each frame is auto-contrasted as a slider moves.
+  Each frame is auto-contrasted as a slider moves (Auto can be switched off).
   Code: `ctfs.py`, `plugin.py`, `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
+  **Custom values:** every *Range* has *Steps* (from, to, step) or *Values* (a
+  typed list, used in increasing order, each once): {start, stop, step} or
+  {values} (`ctfs.sweep_of`). Thickness (HRTEM, CBED) too: `thickness_step` or
+  `thickness_slices` (`runs.ThicknessRange`). Unevenly spaced values have no
+  step, so the stack's axis counts the frames; sliders, labels and titles show
+  the values. The forms share `sweep.js` (`RangeCell`, `useThickness`): swept,
+  a setting's boxes are over *Steps | Values*, the number of values and ×.
 - 4f (built, sweeps milestone 2): *Grid* on a sweep stack shows a panel per
   value of one or two axes (Columns, Rows; the others stay on their sliders),
   at most 64 panels, each auto-contrasted or with *Same contrast*. *Extract*

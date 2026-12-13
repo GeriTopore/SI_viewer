@@ -229,3 +229,22 @@ def test_set_technique_errors(client):
     ds = _open_api(client, _spectra("Energy", (4, 5, 300), -10.0, 1.0, "eV"))
     assert _put(client, ds, "CL").status_code == 422
     assert client.put("/api/datasets/nope/technique", json={"technique": "EDS"}).status_code == 404
+
+
+@pytest.mark.parametrize("level", ["link", "results"])
+@pytest.mark.parametrize(("name", "start", "units", "chosen"), [
+    ("Position", 0.0, "nm", "EELS"), ("Position", 0.0, "nm", "EDS"), ("Energy loss", -10.0, "eV", None),
+])
+def test_a_chosen_technique_is_kept_in_a_project(tmp_path, level, name, start, units, chosen):
+    from si_viewer.processing.technique import technique_of
+    from si_viewer.project import open_project, save_project
+
+    _spectra(name, (4, 5, 300), start, 1.0, units).save(tmp_path / "si.hspy")
+    session, (d,) = _open(tmp_path / "si.hspy")
+    assert technique_of(d.signal) != chosen
+    session.set_technique(d, chosen)
+    other = Session()
+    open_project(other, save_project(session, tmp_path / "p.hspy", level=level))
+    again = other.datasets[d.id].summary()
+    assert (again["technique"], again["technique_source"]) == (chosen, "user")
+    assert again["eels"] == d.summary()["eels"]

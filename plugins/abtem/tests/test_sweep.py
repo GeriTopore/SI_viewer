@@ -16,7 +16,10 @@ from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import DatasetKind, Session
 from si_viewer_abtem import engine
-from si_viewer_abtem.ctfs import CtfSettings, SweepRange, combinations, sweep_axes, sweep_stack, sweep_values, worker_request
+from si_viewer_abtem.ctfs import (
+    CtfSettings, SweepRange, combinations, span_text, step_of, sweep_axes, sweep_stack, sweep_values, worker_request,
+)
+from si_viewer_abtem.stem import AddDetector, PostSettings
 
 from test_projects import STO
 from test_thickness import _by_id, _ctf, _hrtem, _potential, _wait
@@ -113,7 +116,45 @@ def test_sweep_values_axes_and_combinations():
     assert "sweep" not in worker_request(s)
 
 
+def test_custom_values():
+    s = CtfSettings(sweep={"defocus": {"values": [20, 0, 5, 5.0000001, 20]}, "cs_um": {"start": 1, "stop": 2, "step": 1}})
+    # In increasing order, each once; a range and values can be swept together, and are saved as given.
+    assert [a["values"] for a in sweep_axes(s)] == [[0, 5, 20], [1, 2]]
+    assert len(combinations(s)) == 6
+    assert CtfSettings(**s.model_dump()) == s and s.model_dump()["sweep"]["cs_um"] == {"start": 1, "stop": 2, "step": 1}
+    assert [step_of(v) for v in ([0, 5, 20], [0, 0.1, 0.2], [7])] == [None, 0.1, 1.0]
+    assert [span_text(v) for v in ([0, 5, 20], [0, 10, 20], [0, 1, 2, 3, 4, 9])] == ["0, 5, 20", "0 to 20", "0 to 9"]
+    assert span_text([10001, 10002, 10003]) == "10001 to 10003"  # large, close values stay apart
+
+
+def test_custom_values_of_a_detector_and_a_dose():
+    d = AddDetector(inner=50, outer=100, sweep={"outer": {"values": [100, 200, 120]}})
+    assert d.limits() == [[50, 100], [50, 120], [50, 200]]
+    with pytest.raises(ValidationError, match="outer 40"):
+        AddDetector(inner=50, outer=100, sweep={"outer": {"values": [40, 200]}})
+    # A dose goes beyond what a CTF's setting can (1e5).
+    p = PostSettings(sweep={"dose": {"values": [1e4, 1e7, 1e6]}})
+    assert p.axes()[0]["values"] == [1e4, 1e6, 1e7] and p.label() == "Dose 10000, 1e+06, 1e+07 e⁻/Å²"
+    with pytest.raises(ValidationError, match="Dose: start above 0"):
+        PostSettings(sweep={"dose": {"values": [0, 1e6]}})
+
+
+def test_a_stack_of_custom_values_shows_them(setup):
+    client, _, _, file_id = setup
+    r = client.post(f"/api/plugins/abtem/projects/{file_id}/ctfs", json={"sweep": {"defocus": {"values": [0, 5, 20]}}})
+    made = _dataset(client, r.json()["dataset_id"])
+    assert made["plugin"]["stack"]["sweep"][0]["values"] == [0, 5, 20]
+    # Uneven values have no step: the axis numbers the frames, never a wrong defocus.
+    assert (made["axes"][0]["name"], made["axes"][0]["scale"], made["axes"][0]["units"]) == ("Combination", 1.0, "")
+
+
 @pytest.mark.parametrize("bad, message", [
+    ({"defocus": {"values": [5]}}, "Δf: at least two values"),
+    ({"defocus": {"values": [5, 5]}}, "Δf: at least two values"),
+    ({"defocus": {"values": []}}, "Δf: at least two values"),
+    ({"defocus": {"values": list(range(101))}}, "101 combinations: the limit is 100"),
+    ({"semiangle": {"values": [0, 10]}}, "Aperture 0"),
+    ({"defocus": {"values": [0, 1e6]}}, "less than or equal to 100000"),
     ({"defocus": {"start": 0, "stop": 100, "step": 1}}, "101 combinations: the limit is 100"),
     ({"defocus": {"start": 0, "stop": 10, "step": 1}, "cs_um": {"start": 0, "stop": 10, "step": 1}}, "121 combinations"),
     ({"defocus": {"start": 0, "stop": 5, "step": 10}}, "Δf: at least two values"),

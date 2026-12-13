@@ -180,7 +180,11 @@ def test_the_series_routes_are_gone(setup):
     assert client.post(f"/api/plugins/abtem/runs/{run}/defocus-series", json=body).status_code in (404, 405)
 
 
-@pytest.mark.parametrize("bad", [{"thickness_step": 0}, {"thickness_step": 1.5}, {"thickness_step": 4}, {"thickness_step": 7}])
+@pytest.mark.parametrize("bad", [
+    {"thickness_step": 0}, {"thickness_step": 1.5}, {"thickness_step": 4}, {"thickness_step": 7},
+    {"thickness_slices": []}, {"thickness_slices": [3]}, {"thickness_slices": [3, 3]}, {"thickness_slices": [0, 3]},
+    {"thickness_slices": [2, 7]}, {"thickness_slices": [1.5, 3]}, {"thickness_step": 2, "thickness_slices": [1, 3]},
+])
 def test_bad_thickness_steps(setup, bad):
     client, model, project, _ = setup
     potential = _potential(client, model)
@@ -222,6 +226,16 @@ def test_a_thickness_range_keeps_the_exit_waves(setup):
     kept = again.datasets[amplitude.id]
     assert kept.kind is DatasetKind.STACK and kept.plugin["stack"]["start"] == "last"
     assert kept.signal.axes_manager.navigation_axes[0].name == "t"
+
+
+def test_chosen_thicknesses_keep_those_exit_waves(setup):
+    client, model, project, _ = setup
+    potential = _potential(client, model)
+    run, datasets = _run_of(client, potential, thickness_slices=[6, 1, 3])
+    settings = datasets[run]["plugin"]["settings"]
+    assert settings["thickness_slices"] == [1, 3, 6] and settings["thickness_step"] is None
+    assert len(settings["sweep"][0]["values"]) == 3
+    assert json.loads((project / settings["run"] / "seen.json").read_text())["exit_planes"] == [0, 2, 5]
 
 
 def test_without_a_thickness_step_nothing_changes(setup):

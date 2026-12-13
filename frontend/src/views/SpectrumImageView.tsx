@@ -11,13 +11,12 @@ import { RoiOverlay } from "../components/RoiOverlay";
 import { SeriesLegend } from "../components/SeriesLegend";
 import { SpectrumPlot, type EnergyRange, type Marker, type PlotWindow, type SpectrumSeries } from "../components/SpectrumPlot";
 import { allDatasets, useDatasets, cropDataset } from "../state/datasets";
-import { defaultColormap, useDisplay } from "../state/display";
+import { useDisplay } from "../state/display";
 import { baseLayerKey, useLayers } from "../state/layers";
 import { CURSOR2_COLOR, CURSOR_COLOR, CURSOR_SIZES, containsPoint, getSiState, scaleShape, shapeBounds, shapeToRegion, useSi, useSiState, type Reduce, type Tool } from "../state/si";
 import { reducing, useInsitu } from "../state/insitu";
 import type { MenuItem } from "../components/ContextMenu";
 import type { Pt } from "../components/ImageView";
-import { autoRange, sortedSample } from "../viewer/contrast";
 import { isColour } from "../viewer/colormaps";
 import { bytesLabel, formatValue, insituViewLabel } from "../format";
 import { imageGeometry, isAbort } from "./geometry";
@@ -254,19 +253,6 @@ export function SpectrumImageView({ ds, images }: { ds: DatasetSummary; images: 
   // A navigator image shares its display settings (contrast, element colour)
   // with the dataset itself; the virtual image has its own.
   const navKey = isVirtual ? `${ds.id}:total` : isAdf ? `${ds.id}:adf` : (sourceId ?? "");
-
-  // The virtual image is auto-contrasted whenever its window changes; the whole range keeps the viewer's own contrast.
-  const windowed = useRef(false);
-  useEffect(() => {
-    if (!isVirtual) windowed.current = false;
-    if (!isVirtual || !navFrame) return;
-    if (!main && !windowed.current) return;
-    windowed.current = !!main;
-    const [lo, hi] = autoRange(sortedSample(navFrame.data), useUi.getState().contrastClip);
-    const { display, setDisplay, initDisplay } = useDisplay.getState();
-    if (!display[navKey]) initDisplay(navKey, { lo, hi, gamma: 1, colormap: defaultColormap() });
-    else setDisplay(navKey, { lo, hi });
-  }, [navFrame]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const virtualName = linked ? `Virtual image · ${memberLabel(ds, group)}` : "Virtual image";
   const virtualLabel = main ? `${virtualName} (${rangeText(main)})` : virtualName;
@@ -696,7 +682,9 @@ export function SpectrumImageView({ ds, images }: { ds: DatasetSummary; images: 
                   label: isVirtual ? virtualLabel : (sources.find((s) => s.id === sourceId)?.label ?? "Navigator"),
                   frame: navFrame,
                   dataset: sourceDataset,
-                  version: sourceContrast,
+                  // The virtual image gets its own contrast whenever its window changes, and back on the whole range.
+                  version: isVirtual && main ? `${sourceContrast}:window` : sourceContrast,
+                  follows: isVirtual && !!main,
                 }
           }
           images={images.filter((d) => d.id !== sourceId)}

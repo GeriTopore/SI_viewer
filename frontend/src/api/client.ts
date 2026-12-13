@@ -808,6 +808,8 @@ export interface DatasetSummary {
   survey: { regions: SurveyRegion[] } | null;
   /** Slices through the sample thickness (a ptychography reconstruction): a 3D view too. */
   ptycho?: boolean;
+  /** What this data can be said to be, where the file doesn't (empty: it's known). */
+  data_types?: DataType[];
   /** Slices or planes through the sample thickness: the cross-section and 3D tab. */
   depth?: boolean;
   /** DPC images: how they were made. */
@@ -1258,6 +1260,9 @@ export interface DroppedItem {
 }
 
 /** A dataset change that may also have changed its file's maps. */
+/** What 3D data can be taken as (see ``DatasetSummary.data_types``). */
+export type DataType = "stack" | "ptycho" | "spectrum_image";
+
 export interface DatasetAndFile {
   dataset: DatasetSummary;
   file: FileSummary;
@@ -1701,6 +1706,8 @@ export const api = {
   /** Switching away from EDS may remove computed maps, hence the file. */
   setTechnique: (id: string, technique: Technique | null) =>
     request<DatasetAndFile>(`/api/datasets/${id}/technique`, { method: "PUT", body: JSON.stringify({ technique }) }),
+  setDataType: (id: string, type: DataType) =>
+    request<DatasetAndFile>(`/api/datasets/${id}/type`, { method: "PUT", body: JSON.stringify({ type }) }),
   setMapOptions: (id: string, options: Partial<MapOptions>) =>
     request<DatasetAndFile>(`/api/datasets/${id}/map-options`, { method: "PUT", body: JSON.stringify(options) }),
   eelsPartners: (id: string) => request<EelsPartner[]>(`/api/datasets/${id}/eels-partners`),

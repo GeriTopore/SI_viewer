@@ -1515,7 +1515,7 @@ button.primary:disabled {
 .histogram {
   display: flex;
   flex-direction: column;
-  flex: 1 1 150px;
+  flex: 1 1000 150px; /* shrinks first, then the gamma slider */
   min-width: 48px;
   max-width: 150px;
   container-type: inline-size;
@@ -1544,32 +1544,18 @@ button.primary:disabled {
   color: var(--muted);
 }
 
-/* Auto and Min–max: two small icon buttons, one above the other. */
+/* Auto and Min–max: icon toggles, at most one on. */
 .contrast-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex: none;
 }
 
 .contrast-buttons button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 16px;
+  width: 28px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--panel);
-  color: var(--muted);
-}
-
-.contrast-buttons button:hover:not(:disabled) {
-  color: var(--text);
-  border-color: var(--accent);
 }
 
 .gamma {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1581,10 +1567,12 @@ button.primary:disabled {
 .gamma-track {
   position: relative;
   display: inline-flex;
+  min-width: 24px;
 }
 
 .gamma input[type="range"] {
   width: 56px;
+  min-width: 0;
 }
 
 /* The value typed in: a bubble under the slider's handle. */
@@ -5700,7 +5688,9 @@ kbd {
 .technique-popover {
   position: fixed;
   z-index: 30;
-  width: 260px;
+  width: max-content;
+  min-width: 260px;
+  max-width: 320px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -5718,6 +5708,7 @@ kbd {
 }
 
 .technique-options label {
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 4px;

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Frame } from "../api/arrays";
 import { COLORMAPS, OVERLAY_COLOURS, colormapGradient, isColour } from "../viewer/colormaps";
-import { autoRange, fullRange, histogram, percentile, sortedSample } from "../viewer/contrast";
+import { contrastModeOf, histogram, percentile, sortedSample, symmetricOf, type ContrastMode } from "../viewer/contrast";
 import type { DisplayParams } from "../viewer/renderer";
 import { formatValue } from "../format";
 import { useUi } from "../state/ui";
@@ -11,6 +11,9 @@ interface Props {
   frame: Frame | null;
   display: DisplayParams | undefined;
   onChange: (patch: Partial<DisplayParams>) => void;
+  /** A view with a toggle of its own (the FFT: its range is nothing like an
+   * image's); default: the app's. */
+  toggle?: { mode: ContrastMode | null; set: (mode: ContrastMode | null) => void };
 }
 
 const BINS = 96;
@@ -19,21 +22,19 @@ const GRAB_PX = 5;
 
 type Drag = { kind: "lo" | "hi" } | { kind: "move"; at: number; lo: number; hi: number };
 
-/** ±the larger of |lo| and |hi|. */
-const symmetricOf = (lo: number, hi: number): [number, number] => {
-  const m = Math.max(Math.abs(lo), Math.abs(hi));
-  return [-m, m];
-};
 const SOLID = "__solid";
 
 /** Colormap, histogram with draggable min/max lines (dragging between them
  * moves the window; right-click to type the limits or lock them symmetric),
- * auto contrast and gamma. */
-export function ContrastControls({ frame, display, onChange }: Props) {
+ * the auto and min–max toggles and gamma. The limits themselves are set by
+ * the view showing the image (``autoContrast``); set by hand, they are held. */
+export function ContrastControls({ frame, display, onChange, toggle }: Props) {
   const sample = useMemo(() => (frame ? sortedSample(frame.data) : null), [frame]);
   const theme = useUi((s) => s.theme); // histogram colours come from CSS
   const accentName = useUi((s) => s.accent);
   const clip = useUi((s) => s.contrastClip);
+  const all = useUi((s) => s.contrastMode);
+  const setAll = useUi((s) => s.setContrastMode);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragging = useRef<Drag | null>(null);
   const [hoverZone, setHoverZone] = useState<"line" | "inside" | null>(null);
@@ -101,11 +102,19 @@ export function ContrastControls({ frame, display, onChange }: Props) {
     if (Math.min(dLo, dHi) <= Math.max(grab, 1.5)) return dLo <= dHi ? "lo" : "hi";
     return clientX > px(display.lo) && clientX < px(display.hi) ? "inside" : null;
   };
-  // Set the limits, kept symmetric when locked.
-  const setLimits = (lo: number, hi: number) => {
-    if (display.symmetric) [lo, hi] = symmetricOf(lo, hi);
-    onChange({ lo, hi });
+  const mode = toggle ? toggle.mode : contrastModeOf(display, all);
+  const pick = (m: ContrastMode) => {
+    if (toggle) toggle.set(mode === m ? null : m);
+    else if (mode === m) {
+      // Off everywhere; a view that follows its images by itself stops here only.
+      if (all) setAll(null);
+      if (!all || display.follows) onChange({ held: true });
+    } else {
+      if (all || m === "full" || !display.follows) setAll(m);
+      onChange({ held: false });
+    }
   };
+  const byHand = (limits: Partial<DisplayParams>) => onChange({ ...limits, held: true });
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -127,12 +136,12 @@ export function ContrastControls({ frame, display, onChange }: Props) {
     const v = valueAt(e.clientX);
     if (d.kind === "move") {
       const shift = v - d.at;
-      onChange({ lo: d.lo + shift, hi: d.hi + shift });
+      byHand({ lo: d.lo + shift, hi: d.hi + shift });
     } else if (display.symmetric) {
       const m = Math.abs(v);
-      onChange({ lo: -m, hi: m });
-    } else if (d.kind === "lo") onChange({ lo: Math.min(v, display.hi) });
-    else onChange({ hi: Math.max(v, display.lo) });
+      byHand({ lo: -m, hi: m });
+    } else if (d.kind === "lo") byHand({ lo: Math.min(v, display.hi) });
+    else byHand({ hi: Math.max(v, display.lo) });
   };
 
   const gammaSlider = Math.log2(display.gamma) / 2; // gamma 0.25–4 ↔ -1…1
@@ -183,28 +192,26 @@ export function ContrastControls({ frame, display, onChange }: Props) {
         <LimitsPopover
           at={limitsAt}
           display={display}
-          onChange={onChange}
+          onChange={(patch) => (patch.symmetric === undefined ? byHand(patch) : onChange(patch))}
           onClose={() => setLimitsAt(null)}
         />
       )}
 
-      <div className="contrast-buttons">
-        <button
-          disabled={!sample}
-          onClick={() => sample && setLimits(...autoRange(sample, clip))}
-          title={`Auto: clip ${clip} % at each end`}
-          aria-label="Auto contrast"
-        >
-          <RangeIcon inset />
-        </button>
-        <button
-          disabled={!sample}
-          onClick={() => sample && setLimits(...fullRange(sample))}
-          title="Min–max: the full data range"
-          aria-label="Full data range"
-        >
-          <RangeIcon />
-        </button>
+      <div className="segmented contrast-buttons" role="group" aria-label="Contrast">
+        {([["auto", "Auto contrast", toggle ? "Auto: follows each image" : `Auto: follows each image, clips ${clip} % at each end`],
+          ["full", "Min–max contrast", "Min–max: follows each image's full range"]] as const).map(([m, label, title]) => (
+          <button
+            key={m}
+            disabled={!sample}
+            className={mode === m ? "active" : undefined}
+            aria-pressed={mode === m}
+            aria-label={label}
+            title={title}
+            onClick={() => pick(m)}
+          >
+            <RangeIcon inset={m === "auto"} />
+          </button>
+        ))}
       </div>
 
       <GammaSlider gamma={display.gamma} value={gammaSlider} onChange={(gamma) => onChange({ gamma })} />

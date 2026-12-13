@@ -12,9 +12,9 @@ import math
 import shutil
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # Share of the Nyquist frequency abTEM keeps, to avoid aliasing.
 ANTIALIAS = 2 / 3
@@ -25,15 +25,49 @@ TMP_PREFIX = ".tmp-"
 Coherence = Literal["envelope", "focal-series"]
 
 
-class HrtemSettings(BaseModel):
+class ThicknessRange(BaseModel):
+    """The planes through the thickness a run keeps its result after: every
+    ``thickness_step`` slices, or after each number of slices in
+    ``thickness_slices``; with neither, only the exit."""
+
+    thickness_step: int | None = Field(None, ge=1)
+    thickness_slices: list[Annotated[int, Field(ge=1)]] | None = Field(None, max_length=10000)
+
+    @model_validator(mode="after")
+    def _one_kind(self):
+        if self.thickness_step and self.thickness_slices is not None:
+            raise ValueError("Thickness: a step or values, not both")
+        return self
+
+    def thickness(self) -> dict:
+        """The range as a run's settings keep it."""
+        values = None if self.thickness_slices is None else sorted(set(self.thickness_slices))
+        return {"thickness_step": self.thickness_step, "thickness_slices": values}
+
+    def exit_planes(self, slices: int) -> list[int]:
+        """The slice indices kept in a potential of ``slices`` (none: only the
+        exit). ValueError if they don't fit or are fewer than two."""
+        if self.thickness_slices is not None:
+            values = self.thickness()["thickness_slices"]
+            if len(values) < 2 or values[-1] > slices:
+                raise ValueError(f"Thickness: at least two values, 1 to {slices} slices")
+            return [n - 1 for n in values]
+        if not self.thickness_step:
+            return []
+        planes = exit_planes_of(slices, self.thickness_step)
+        if len(planes) < 2:
+            raise ValueError(f"Every: 1 to {slices // 2} slices")
+        return planes
+
+
+class HrtemSettings(ThicknessRange):
     """A plane wave through the potential the run is made from. With ``ctf``
     (a CTF of the project), its energy, and the image it forms is added. With
-    ``thickness_step``, the exit wave is kept after every that many slices."""
+    a thickness range, the exit wave is kept after each of its planes."""
 
     energy_kv: float = Field(300.0, ge=20, le=1000)  # without a CTF
     ctf: str | None = None
     coherence: Coherence = "envelope"
-    thickness_step: int | None = Field(None, ge=1)  # slices
 
 
 class ImageSettings(BaseModel):

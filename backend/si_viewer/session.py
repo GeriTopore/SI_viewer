@@ -499,6 +499,28 @@ class Dataset:
         return str(q) if q else None
 
     @property
+    def data_type(self) -> str:
+        """What the data is taken as: "ptycho", else its kind."""
+        return "ptycho" if self.ptycho else self.kind.value
+
+    @property
+    def data_types(self) -> list[str]:
+        """What the user can say this data is (see ``Session.set_data_type``):
+        empty unless it is 3D data that could be more than one thing. A
+        spectrum image the file itself says is EDS or EELS is not."""
+        s = self.signal
+        if self.plugin is not None or self.insitu is not None or self.alignment is not None:
+            return []
+        if s.metadata.get_item("Insitu.frames") is not None or s.data.dtype.kind not in "biuf":
+            return []
+        if self.kind is DatasetKind.STACK and (self.origin == "file" or self.copied_at is not None):
+            return ["stack", "ptycho", *(["spectrum_image"] if self.origin == "file" else [])]
+        if (self.kind is DatasetKind.SPECTRUM_IMAGE and self.origin == "file" and not self.is_line_scan
+                and self.technique_source in (None, "user")):
+            return ["stack", "ptycho", "spectrum_image"]
+        return []
+
+    @property
     def is_depth_stack(self) -> bool:
         """Slices or planes through the sample thickness (a ptychography
         reconstruction, a simulated potential or wave): a stack whose axis is
@@ -578,6 +600,7 @@ class Dataset:
             "derived_from": self.derived_from,
             "survey": self.survey,
             "ptycho": self.ptycho,
+            "data_types": self.data_types,
             "depth": self.is_depth_stack,
             "dpc": self.dpc,
             "pca": self.pca,
@@ -1328,6 +1351,8 @@ class Session(SpectraMixin, FourDMixin, AtomicMixin, StacksMixin, ReshapeMixin):
                     self._remove_tree(d)  # background removal, thickness and ZLP shifts are for EELS only
             if technique == "EELS":
                 self._set_role(ds)
+            if ds.origin == "file":  # anything else is stored with its signal type
+                ds.ops.append(_op({"op": "technique", "technique": technique}))
             self._view_changed(ds)
         ds.technique_source = "user"
 

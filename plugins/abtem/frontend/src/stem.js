@@ -2,6 +2,8 @@
 // detector: the scattering kept to the sampling's limit), images of a run's
 // detectors generated from its polar data, and post-processing of its images.
 
+import { MAX_SWEEP, angleRange, savedValues, spanOf, sweepControls, sweepOf, typedOf, typedValues } from "./sweep.js";
+
 const API = "/api/plugins/abtem";
 const ENERGY = { initial: 300, min: 20, max: 1000 };
 const STEM = {
@@ -77,43 +79,26 @@ export const STEM_BADGES = {
   segments: "#1f6f8b",
 };
 
-/** The number of values from ``from`` to ``to`` in ``step`` (null: fewer than two). */
-export const rangeCount = (from, to, step) => {
-  if (![from, to, step].every(Number.isFinite) || step <= 0) return null;
-  const n = Math.floor((to - from) / step + 1e-9) + 1;
-  return n >= 2 ? n : null;
-};
-/** The most combinations of a sweep (the backend's). */
-export const MAX_SWEEP = 100;
-/** The values of a range typed as text ({from, to, step}), or null if it isn't one. */
-const rangeValues = (r) => {
-  const [from, to, step] = [r.from, r.to, r.step].map((x) => (x.trim() === "" ? NaN : Number(x)));
-  const n = rangeCount(from, to, step);
-  return n === null ? null : Array.from({ length: n }, (_, i) => +(from + i * step).toFixed(6));
-};
-/** The ranges typed that are on, as the backend's sweep: {param: {start, stop, step}}. */
-const sweepOf = (ranges) => Object.fromEntries(Object.entries(ranges ?? {}).filter(([, r]) => r)
-  .map(([k, r]) => [k, { start: Number(r.from), stop: Number(r.to), step: Number(r.step) }]));
-/** A detector's angle, or its range if it is swept. */
-const angleText = (x, key) => (x.sweep?.[key] ? `${num(x.sweep[key].start, 2)}–${num(x.sweep[key].stop, 2)}` : num(x[key], 2));
+/** A detector's angle, or its values if it is swept. */
+const angleText = (x, key) => (x.sweep?.[key] ? spanOf(savedValues(x.sweep[key]), (v) => num(v, 2), "–") : num(x[key], 2));
 
-/** Detector rows with their angles: those typed (or a range's first value),
+/** Detector rows with their angles: those typed (or a sweep's first value),
  * else their preset's at convergence ``alpha`` (the outer cut to ``top``),
  * and whether they can be used: every inner angle below every outer one. */
 const resolved = (rows, alpha, top) => rows.map((r) => {
   const preset = DETECTORS.find((p) => p.name === r.preset) ?? CUSTOM;
-  const typed = (key, text) => (r.range?.[key] ? r.range[key].from : r[key] ?? text);
+  const typed = (key, text) => (r.range?.[key] ? String(typedValues(r.range[key])?.[0] ?? "") : r[key] ?? text);
   const inner = typed("inner", num(alpha > 0 ? preset.inner(alpha) : 0, 2));
   const outer = typed("outer", num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2));
-  const values = (key, text) => (r.range?.[key] ? rangeValues(r.range[key]) : text.trim() !== "" ? [Number(text)] : null);
+  const values = (key, text) => (r.range?.[key] ? typedValues(r.range[key]) : text.trim() !== "" ? [Number(text)] : null);
   const lows = values("inner", inner);
   const highs = values("outer", outer);
   const ok = !!lows && !!highs && lows.length * highs.length <= MAX_SWEEP && Math.min(...lows) >= 0 && Math.max(...lows) < Math.min(...highs);
-  return { ...r, inner, outer, ok, beyond: !!highs && Math.max(...highs) > top, combinations: lows && highs ? lows.length * highs.length : 0 };
+  return { ...r, inner, outer, lows, highs, ok, beyond: !!highs && Math.max(...highs) > top, combinations: lows && highs ? lows.length * highs.length : 0 };
 });
-/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set; a swept setting by its range. */
+/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set; a swept setting by its values. */
 const lensSummary = (s) => {
-  const at = (key, label, units, text) => (s.sweep?.[key] ? `${label}${num(s.sweep[key].start, 2)} to ${num(s.sweep[key].stop, 2)}${units}` : text);
+  const at = (key, label, units, text) => (s.sweep?.[key] ? `${label}${spanOf(savedValues(s.sweep[key]), (v) => num(v, 2))}${units}` : text);
   return [
     `${num(s.energy_kv)} kV`,
     at("semiangle", "", " mrad", `${num(s.semiangle, 1)} mrad`),
@@ -146,12 +131,10 @@ const sameRect = (r, q) => !!r && !!q && ["x0", "x1", "y0", "y1"].every((k) => M
 
 /** A number in short scientific notation (1.2e6). */
 const sci = (x) => Number(x.toPrecision(2)).toExponential().replace("e+", "e");
-/** A saved range ({start, stop, step}) as the form's text boxes ({from, to, step}). */
-const rangeText = (r) => ({ from: String(r.start), to: String(r.stop), step: String(r.step) });
-
 export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, editButtons, infoRow, made }) {
   const { React } = host;
   const h = React.createElement;
+  const { RangeCell } = sweepControls(React);
 
   const row = (label, value, title, key = label) => [
     h("dt", { key: `${key}-t`, title }, label),
@@ -166,24 +149,6 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     ...rows.filter((x) => x.ok && x.beyond).map((x) => h("p", { key: `${x.id}-beyond`, className: "model-warning small" }, `${x.name}: outer up to ${upTo}`)),
     ...rows.filter((x) => x.ok && swept(x)).map((x) => h("p", { key: `${x.id}-combinations`, className: "small" }, `${x.name}: ${x.combinations} combinations`)),
   ];
-
-  /** A setting as a range: its ``plain`` value box, or, with ``range`` ({from,
-   * to, step}, as typed), those three boxes and how many values they make
-   * (— if not a range); the Range button turns it on (``begin``) and off. */
-  function RangeCell({ name, label, range, setRange, begin, plain, disabled }) {
-    const edit = (field) => (e) => setRange({ ...range, [field]: e.target.value });
-    const values = range && rangeValues(range);
-    return h("span", { className: "model-zone", style: range ? { flexWrap: "wrap" } : undefined },
-      label && h("span", { className: "muted small" }, label),
-      range ? ["from", "to", "step"].map((field) => h("input", {
-        key: field, className: "cell-input", type: "text", inputMode: "decimal", value: range[field], "aria-label": `${name} ${field}`,
-        title: field, style: { width: 52 }, disabled, onChange: edit(field),
-      })) : plain,
-      range && h("span", { className: "muted small" }, values ? values.length : "—"),
-      h("button", {
-        className: "secondary", "aria-pressed": !!range, title: `Sweep ${name}`, disabled, onClick: () => setRange(range ? null : begin),
-      }, "Range"));
-  }
 
   /** The detectors: ``fixed`` ones already made (shown as they are), then
    * ``rows`` (``resolved``), renamed with a double-click and removed with ×,
@@ -241,13 +206,16 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
               className: "icon-button", title: `Remove ${x.name}`, disabled,
               onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
             }, "×")),
-          // Each angle can be a range instead: from the angle shown, in steps of 5 mrad.
-          h("li", { className: "layer-row stem-range" }, ["inner", "outer"].map((key) => h(RangeCell, {
-            key, name: `${x.name} ${key}`, label: key === "inner" ? "Inner" : "Outer", disabled,
-            range: x.range?.[key] ?? null,
-            setRange: (r) => edit(x.id, { range: { ...x.range, [key]: r } }),
-            begin: { from: x[key], to: num(Math.min(Number(x[key]) + 20, key === "outer" ? top : Infinity), 2), step: "5" },
-          })))))),
+          // Each angle can be a range instead, beside the other angle or its sweep's nearest value.
+          h("li", { className: `layer-row stem-range${swept(x) ? " on" : ""}` }, ["inner", "outer"].map((key) => h(React.Fragment, { key },
+            h("span", { className: "muted small" }, key === "inner" ? "Inner" : "Outer"),
+            h(RangeCell, {
+              name: `${x.name} ${key}`, disabled,
+              range: x.range?.[key] ?? null,
+              setRange: (r) => edit(x.id, { range: { ...x.range, [key]: r } }),
+              begin: angleRange(key, key === "outer" ? Math.max(...x.lows ?? [x.inner]) : Number(x.inner),
+                key === "inner" ? Math.min(...x.highs ?? [x.outer]) : Number(x.outer), top),
+            }))))))),
       !single && h("div", { className: "virtual-row" },
         h("button", {
           className: "secondary",
@@ -438,9 +406,9 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     // A CTF's sweep: a scan for each combination, all at the sampling of the widest probe.
     const lensSweep = lens?.sweep ?? {};
     const sweeping = Object.keys(lensSweep).length > 0;
-    const combinations = Object.values(lensSweep).reduce((n, r) => n * (rangeCount(r.start, r.stop, r.step) ?? 1), 1);
+    const combinations = Object.values(lensSweep).reduce((n, r) => n * savedValues(r).length, 1);
     const aperture = lensSweep.semiangle;
-    const widest = aperture ? aperture.start + ((rangeCount(aperture.start, aperture.stop, aperture.step) ?? 1) - 1) * aperture.step : null;
+    const widest = aperture ? Math.max(...savedValues(aperture)) : null;
     const alpha = widest ?? lens?.semiangle ?? 0;
     const energyOk = !!lens;
     const limit = (wavelength(kv) / (2 * s.potential.sampling)) * ANTIALIAS * 1000;
@@ -751,7 +719,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
       return [{
         id: "detector-edit", name: x.name, preset: DETECTORS.some((p) => p.name === x.name) ? x.name : null,
         inner: String(x.inner), outer: String(x.outer),
-        range: Object.fromEntries(Object.entries(x.sweep ?? {}).map(([k, r]) => [k, rangeText(r)])),
+        range: Object.fromEntries(Object.entries(x.sweep ?? {}).map(([k, r]) => [k, typedOf(r)])),
       }];
     });
     const setRows = (change) => setRowsState((old) => {
@@ -872,10 +840,10 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     const [interpolate, setInterpolate] = React.useState(initial?.interpolate > 0 ? String(initial.interpolate) : "");
     const [dose, setDose] = React.useState(initial?.dose > 0 ? String(initial.dose) : "");
     const [seed, setSeed] = React.useState("");
-    // The source size and the dose as ranges ({from, to, step} as typed; null: off), a frame for each combination.
+    // The source size and the dose as sweeps (as typed; null: off), a frame for each combination.
     const [ranges, setRanges] = React.useState({
-      source_size: initial?.sweep?.source_size ? rangeText(initial.sweep.source_size) : null,
-      dose: initial?.sweep?.dose ? rangeText(initial.sweep.dose) : null,
+      source_size: initial?.sweep?.source_size ? typedOf(initial.sweep.source_size) : null,
+      dose: initial?.sweep?.dose ? typedOf(initial.sweep.dose) : null,
     });
     const [compare, setCompare] = React.useState(false);
     // The noise drawn when no seed is given: the same for the preview and Apply (an edited image's own).
@@ -887,7 +855,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     const tile = [parsed(tileX) ?? 1, parsed(tileY) ?? 1];
     const values = { interpolate: parsed(interpolate), source: parsed(source), dose: parsed(dose), seed: parsed(seed) };
     const sweep = sweepOf(ranges);
-    const rangeLists = Object.values(ranges).filter(Boolean).map(rangeValues);
+    const rangeLists = Object.values(ranges).filter(Boolean).map(typedValues);
     const combinations = rangeLists.reduce((n, list) => n * (list?.length ?? 1), 1);
     const problem =
       !tile.every((n) => Number.isInteger(n) && n >= 1 && n <= TILE_MAX) ? `Tiling: whole numbers from 1 to ${TILE_MAX}`
@@ -895,7 +863,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
       : values.seed !== null && !(Number.isInteger(values.seed) && values.seed >= 0) ? "Seed: a whole number, 0 or more"
       : rangeLists.some((list) => !list || Math.min(...list) < 0) || combinations > MAX_SWEEP ? "Check the values"
       // A dose of 0 is no noise: that frame would be an intensity among counts.
-      : ranges.dose && Math.min(...(rangeValues(ranges.dose) ?? [0])) <= 0 ? "Dose: start above 0"
+      : ranges.dose && Math.min(...(typedValues(ranges.dose) ?? [0])) <= 0 ? "Dose: start above 0"
       : null;
     const tiled = tile[0] !== 1 || tile[1] !== 1;
     const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0 || rangeLists.length > 0;
@@ -1058,7 +1026,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
   /** A processed STEM image's parameters as Info rows. */
   const postRows = (s) => {
     const p = s.post;
-    const range = (key, text) => (p.sweep?.[key] ? `${text(p.sweep[key].start)}–${text(p.sweep[key].stop)}` : null);
+    const range = (key, text) => (p.sweep?.[key] ? spanOf(savedValues(p.sweep[key]), text, "–") : null);
     const sourceText = range("source_size", (x) => num(x, 3)) ?? (p.source_size > 0 ? num(p.source_size, 3) : null);
     const doseText = range("dose", sci) ?? (p.dose > 0 ? sci(p.dose) : null);
     return [
@@ -1093,7 +1061,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     return h("div", { className: "run-info" },
       h("dl", { className: "props" },
         row("Energy", `${s.energy_kv} kV`),
-        sweep.length > 0 && row("Sweep", sweep.map((a) => `${a.name} ${a.values[0]} to ${a.values[a.values.length - 1]} ${a.units}`).join(" × "),
+        sweep.length > 0 && row("Sweep", sweep.map((a) => `${a.name} ${spanOf(a.values)} ${a.units}`).join(" × "),
           `${sweep.reduce((n, a) => n * a.values.length, 1)} combinations`),
         !swept("semiangle") && row("Convergence", `${s.semiangle} mrad`),
         !swept("defocus") && row("Defocus", `${s.defocus} Å`),

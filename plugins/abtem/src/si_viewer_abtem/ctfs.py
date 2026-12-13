@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import itertools
 import math
+from typing import Annotated, Union
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Discriminator, Field, Tag, ValidationError, model_validator
 
 ANGSTROM_PER_UM = 1e4
 ANGSTROM_PER_MM = 1e7
@@ -28,13 +29,51 @@ class SweepRange(BaseModel):
     step: float = Field(gt=0, le=1e5)
 
 
-def value_count(r: SweepRange) -> int:
+class SweepValues(BaseModel):
+    """Values chosen one by one, used in increasing order, each once."""
+
+    values: list[Annotated[float, Field(ge=-1e5, le=1e5)]] = Field(max_length=1000)
+
+
+def sweep_of(steps: type[BaseModel], values: type[BaseModel]):
+    """The type of a swept setting: ``steps`` ({start, stop, step}) or
+    ``values`` ({values}), told apart by its fields, so an error is about the one given."""
+    def kind(r) -> str:
+        return "values" if (r.get("values") if isinstance(r, dict) else getattr(r, "values", None)) is not None else "steps"
+
+    return Annotated[Union[Annotated[steps, Tag("steps")], Annotated[values, Tag("values")]], Discriminator(kind)]
+
+
+Sweep = sweep_of(SweepRange, SweepValues)
+
+
+def value_count(r: SweepRange | SweepValues) -> int:
+    if isinstance(r, SweepValues):
+        return len(sweep_values(r))
     return math.floor((r.stop - r.start) / r.step + 1e-9) + 1
 
 
-def sweep_values(r: SweepRange) -> list[float]:
-    """``start``, ``start + step``, … up to ``stop`` (none if ``stop`` is before ``start``)."""
+def sweep_values(r: SweepRange | SweepValues) -> list[float]:
+    """``start``, ``start + step``, … up to ``stop`` (none if ``stop`` is
+    before ``start``), or the values chosen, in increasing order."""
+    if isinstance(r, SweepValues):
+        return sorted({round(v, 6) for v in r.values})
     return [round(r.start + i * r.step, 6) for i in range(max(value_count(r), 0))]
+
+
+def step_of(values: list[float]) -> float | None:
+    """The step between evenly spaced ``values``; None if they aren't."""
+    if len(values) < 2:
+        return 1.0
+    step = (values[-1] - values[0]) / (len(values) - 1)
+    return round(step, 6) if all(abs(v - values[0] - i * step) <= 1e-3 * step + 1e-6 for i, v in enumerate(values)) else None
+
+
+def span_text(values: list[float]) -> str:
+    """``values`` in a title: "0 to 120", or each one if they are few and unevenly spaced."""
+    if step_of(values) is None and len(values) <= 5:
+        return ", ".join(f"{v:g}" for v in values)
+    return f"{values[0]:g} to {values[-1]:g}"
 
 
 class CtfSettings(BaseModel):
@@ -58,8 +97,8 @@ class CtfSettings(BaseModel):
     source_size: float = Field(0.0, ge=0, le=100)  # Å
     max_angle: float = Field(40.0, gt=0, le=500)  # mrad shown
     profile_angle: float = Field(0.0, ge=-360, le=360)  # degrees: the profiles' direction
-    # Settings swept over ranges: every combination is a CTF (see ``combinations``).
-    sweep: dict[str, SweepRange] = Field(default_factory=dict)
+    # Settings swept over ranges or values: every combination is a CTF (see ``combinations``).
+    sweep: dict[str, Sweep] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _sweep_is_possible(self):
@@ -71,7 +110,7 @@ class CtfSettings(BaseModel):
         for param, r in self.sweep.items():
             n = value_count(r)
             if n < 2:
-                raise ValueError(f"{names[param]}: at least two values (from, to and step)")
+                raise ValueError(f"{names[param]}: at least two values")
             total *= n
         if total > MAX_COMBINATIONS:
             raise ValueError(f"{total} combinations: the limit is {MAX_COMBINATIONS}")
@@ -154,7 +193,7 @@ def title_of(s: CtfSettings) -> str:
     return f"CTF {s.energy_kv:g} kV"
 
 
-def axes_of(sweep: dict[str, SweepRange], params: tuple) -> list[dict]:
+def axes_of(sweep: dict[str, SweepRange | SweepValues], params: tuple) -> list[dict]:
     """The swept settings among ``params`` ((field, name, units), in the
     stack's axis order): {param, name, units, values}."""
     return [
@@ -198,11 +237,12 @@ def sweep_stack(axes: list[dict]) -> dict:
 
 def set_sweep_axis(signal, axes: list[dict]):
     """``signal``'s navigation axis as the sweep's: with one setting, its name,
-    units, step and first value; else the combination's number."""
+    units, step and first value; else, or if its values aren't evenly spaced
+    (an axis has one step), the combination's number."""
     axis = signal.axes_manager.navigation_axes[0]
-    if len(axes) == 1:
-        values = axes[0]["values"]
-        axis.name, axis.units, axis.scale, axis.offset = axes[0]["name"], axes[0]["units"], round(values[1] - values[0], 6) if len(values) > 1 else 1.0, values[0]
+    step = step_of(axes[0]["values"]) if len(axes) == 1 else None
+    if step is not None:
+        axis.name, axis.units, axis.scale, axis.offset = axes[0]["name"], axes[0]["units"], step, axes[0]["values"][0]
     else:
         axis.name, axis.units, axis.scale, axis.offset = "Combination", "", 1.0, 0.0
     return signal

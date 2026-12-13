@@ -162,6 +162,99 @@ def test_one_combination_of_a_sweep_is_an_image(tiffs):
     assert made.title.endswith("(t 2 Å · Δf 10 Å)")
 
 
+def test_the_type_of_a_bare_stack_is_chosen(tiffs):
+    client = TestClient(create_app())
+    session = client.app.state.session
+    d = _open(session, tiffs / "plain.tif")
+    data = np.array(d.signal.data)
+    assert d.summary()["data_types"] == ["stack", "ptycho", "spectrum_image"]
+
+    def put(t):
+        return client.put(f"/api/datasets/{d.id}/type", json={"type": t})
+
+    s = put("ptycho").json()["dataset"]
+    assert s["ptycho"] is True and s["depth"] is True and s["axes"][0]["name"] == "depth"
+    assert np.array_equal(d.signal.data, data)
+    client.patch(f"/api/datasets/{d.id}/axes", json=[{"index": 0, "scale": 5, "units": "Å"}])
+
+    # The stack axis becomes the energy axis: every value keeps its place and calibration.
+    s = put("spectrum_image").json()["dataset"]
+    assert s["kind"] == "spectrum_image" and s["ptycho"] is False and s["depth"] is False
+    assert s["navigation_shape"] == [50, 70] and s["signal_shape"] == [6]
+    assert s["axes"][2]["scale"] == 5 and s["axes"][2]["name"] == ""
+    assert np.array_equal(d.signal.data, np.moveaxis(data, 0, -1))
+    assert client.get(f"/api/datasets/{d.id}/frame").status_code == 200
+
+    session.set_technique(d, "EELS")
+    s = put("stack").json()["dataset"]
+    assert s["kind"] == "stack" and s["signal_type"] == "" and s["eels"] is None and s["depth"] is False
+    assert np.array_equal(d.signal.data, data)
+
+
+def test_the_type_is_not_chosen_where_it_is_known_or_in_use(tiffs):
+    client = TestClient(create_app())
+    session = client.app.state.session
+    d = _open(session, tiffs / "plain.tif")
+    region = {"kind": "rect", "x0": 5, "y0": 10, "x1": 25, "y1": 40}
+    made = session.get_dataset(client.post(f"/api/datasets/{d.id}/crop", json={"region": region}).json()["id"])
+    # Something was made from it: its axes keep their roles, but it can still be a Ptycho object.
+    r = client.put(f"/api/datasets/{d.id}/type", json={"type": "spectrum_image"})
+    assert r.status_code == 400 and d.kind is DatasetKind.STACK
+    assert client.put(f"/api/datasets/{d.id}/type", json={"type": "ptycho"}).status_code == 200
+    assert made.summary()["data_types"] == ["stack", "ptycho"]
+
+    tifffile.imwrite(tiffs / "image.tif", np.zeros((8, 9), "float32"))
+    image = _open(session, tiffs / "image.tif")
+    assert image.summary()["data_types"] == []
+    assert client.put(f"/api/datasets/{image.id}/type", json={"type": "ptycho"}).status_code == 400
+
+
+@pytest.mark.parametrize("level", ["link", "results"])
+@pytest.mark.parametrize("data_type", ["ptycho", "spectrum_image"])
+def test_a_chosen_type_is_kept_in_a_project(tiffs, tmp_path, level, data_type):
+    from si_viewer.project import open_project, save_project
+
+    session = Session()
+    d = _open(session, tiffs / "plain.tif")
+    session.set_data_type(d, data_type)
+    d.set_axis_calibration(0, scale=5, units="Å")
+    saved = save_project(session, tmp_path / "p.hspy", level=level)
+    other = Session()
+    open_project(other, saved)
+    again = other.datasets[d.id]
+    assert again.data_type == data_type and again.kind is d.kind
+    assert np.array_equal(again.signal.data, d.signal.data)
+    assert again.summary()["axes"] == d.summary()["axes"]
+
+
+def test_stacks_made_linked_eels_stay_so_in_a_project(tiffs, tmp_path):
+    from si_viewer.project import finish_open, open_project, realigned, save_project
+
+    tifffile.imwrite(tiffs / "core.tif", np.ones((8, 70, 50), "float32"))
+    session = Session()
+    low, core = _open(session, tiffs / "plain.tif"), _open(session, tiffs / "core.tif")
+    # An alignment taken off again before the type was changed.
+    frames = list(range(6))
+    info = {"frames": frames, "square": [2, 2, 40, 40], "drift": {"frames": frames, "x": [0.0] * 6, "y": [0.0] * 6}}
+    session.apply_alignment(low, realigned(low, info))
+    session.remove_alignment(low)
+    for d in (low, core):
+        session.set_data_type(d, "spectrum_image")
+        session.set_technique(d, "EELS")
+    session.set_eels_role(low, "low_loss")
+    session.set_eels_partner(core, low)
+    made = session.copy_as(low, "copy", "copy")
+    saved = save_project(session, tmp_path / "p.hspy", level="link")
+    other, deferred = Session(), []
+    open_project(other, saved, defer=deferred)
+    finish_open(other, deferred)
+    for d in (low, core, made):
+        again = other.datasets[d.id]
+        assert again.summary()["eels"] == d.summary()["eels"] and again.kind is d.kind
+        assert np.array_equal(again.signal.data, d.signal.data)
+    assert other.datasets[low.id].eels_linked == [core.id]
+
+
 def test_ptycho_is_kept_in_a_project(tiffs, tmp_path):
     from si_viewer.project import open_project, save_project
 

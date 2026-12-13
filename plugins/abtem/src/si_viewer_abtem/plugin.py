@@ -36,11 +36,11 @@ from .potentials import (
     stack_bytes, title_of, to_signal, to_stack,
 )
 from .runs import (
-    ANGSTROM_PER_UM, HrtemSettings, ImageSettings, WaveSettings, clear_unfinished, exit_planes_of, finish_run, max_semiangle,
+    ANGSTROM_PER_UM, HrtemSettings, ImageSettings, WaveSettings, clear_unfinished, finish_run, max_semiangle,
     line_positions, new_run, position_axis, thickness_axis,
 )
 from .ctfs import (
-    PSF_POINTS, CtfSettings, combinations, psf_signal, set_sweep_axis, stack_of, sweep_axes, sweep_stack,
+    PSF_POINTS, CtfSettings, combinations, psf_signal, set_sweep_axis, span_text, stack_of, sweep_axes, sweep_stack,
     title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request,
 )
 from .diffraction import CBED_KIND, register as register_diffraction
@@ -812,7 +812,7 @@ def register(ctx: PluginContext) -> None:
             raise HTTPException(502, str(e))
         # With frozen phonons the exit wave has a wave per configuration; the image is their mean.
         configs = result.get("configs", 0)
-        swept = " × ".join(f"{a['name']} {a['values'][0]:.4g} to {a['values'][-1]:.4g} {a['units']}" for a in axes)
+        swept = " × ".join(f"{a['name']} {span_text(a['values'])} {a['units']}" for a in axes)
         title = (
             f"Image · {ctf.title}, " + ", ".join(x for x in (None if s.sweep else f"Δf {s.defocus:g} Å", swept) if x)
             + (", focal series" if coherence == "focal-series" else "")
@@ -941,7 +941,7 @@ def register(ctx: PluginContext) -> None:
     @router.post("/potentials/{dataset_id}/hrtem")
     def post_hrtem(dataset_id: str, body: HrtemSettings) -> dict:
         """Run a plane wave through the potential, as a job. Its result is a
-        run under the potential holding the exit wave (with ``thickness_step``,
+        run under the potential holding the exit wave (with a thickness range,
         the exit wave after every that many slices, as stacks through
         thickness) and, with a CTF, the image it forms."""
         source = potential_object(dataset_id)
@@ -958,11 +958,10 @@ def register(ctx: PluginContext) -> None:
         if ctf:
             check_ctf_for(ctf, energy_kv, potential_settings["sampling"])
         slices = source.plugin["settings"]["slices"]
-        exit_planes = []
-        if body.thickness_step:
-            exit_planes = exit_planes_of(slices, body.thickness_step)
-            if len(exit_planes) < 2:
-                raise HTTPException(422, f"Every: 1 to {slices // 2} slices")
+        try:
+            exit_planes = body.exit_planes(slices)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
         # The exit wave of every frozen phonon configuration (and plane) is kept (complex).
         nx, ny = source.plugin["settings"]["gpts"]
         planes = max(len(exit_planes), 1)
@@ -974,7 +973,7 @@ def register(ctx: PluginContext) -> None:
         if not run_under_way():
             clear_unfinished(entry.path)
         run_id, folder = new_run(entry.path)
-        wanted = {"energy_kv": energy_kv, "potential": potential_settings, "thickness_step": body.thickness_step}
+        wanted = {"energy_kv": energy_kv, "potential": potential_settings, **body.thickness()}
         request = {
             **potential_settings,
             "gpts": source.plugin["settings"]["gpts"],

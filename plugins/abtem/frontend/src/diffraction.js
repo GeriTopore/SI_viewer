@@ -1,6 +1,8 @@
 // The abTEM plugin's diffraction: SAED patterns of an HRTEM run's exit wave,
 // CBED runs of a probe through a Potential, and the PACBED of 4D-STEM data.
 
+import { sweepControls, thicknessText } from "./sweep.js";
+
 const API = "/api/plugins/abtem";
 const ENERGY = { min: 20, max: 1000 };
 const MAX_TILE = 64;
@@ -74,6 +76,7 @@ export function nearestCentre(at, cell, tile) {
 export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potentialLabel, ParamsSection, editButtons, infoRow, made }) {
   const { React } = host;
   const h = React.createElement;
+  const { useThickness } = sweepControls(React);
 
   const rows = (label, value, title) => [
     h("dt", { key: `${label}-t`, title }, label),
@@ -157,7 +160,7 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       x0: num(initial.line.start[0], 3), y0: num(initial.line.start[1], 3),
       x1: num(initial.line.end[0], 3), y1: num(initial.line.end[1], 3), step: num(initial.line.step, 4),
     } : null));
-    const [every, setEvery] = React.useState(initial?.thickness_step ? String(initial.thickness_step) : null);
+    const thickness = useThickness(initial, s.slices);
     const [engine, setEngine] = React.useState(null);
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
@@ -315,16 +318,13 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       ? Object.keys(sites).find((l) => siteAt(l).every((v, i) => Math.abs(v - [px, py][i]) < 0.006)) ?? "" : "";
     const max = Number(angle);
     const angleOk = angle.trim() === "" || (max > 0 && (limit === null || max <= limit));
-    const { slices } = s;
-    const everyN = Number(every);
-    const everyOk = every === null || (Number.isInteger(everyN) && everyN >= 1 && 2 * everyN <= slices);
-    const planes = every !== null && everyOk ? Math.floor(slices / everyN) : null;
-    const valid = !!chosen && !why && tileOk && positionOk && lineOk && angleOk && everyOk;
+    const { planes } = thickness;
+    const valid = !!chosen && !why && tileOk && positionOk && lineOk && angleOk && !thickness.problem;
     const run = async (replace) => {
       setError(null);
       try {
         await finish(await host.runJob(`${API}/potentials/${d.id}/cbed`, {
-          ctf: ctfId, tile: [tx, ty], position: placed ? [px, py] : null, thickness_step: every === null ? null : everyN,
+          ctf: ctfId, tile: [tx, ty], position: placed ? [px, py] : null, ...thickness.body,
           line: line ? { start: [Number(line.x0), Number(line.y0)], end: [Number(line.x1), Number(line.y1)], step: Number(line.step) } : null,
           max_angle: angle.trim() === "" ? null : max,
         }, (j) => { if (mounted.current) setJob(j); }), replace);
@@ -383,14 +383,10 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
         },
         h("option", { value: "" }, "—"),
         Object.keys(sites).sort().map((l) => h("option", { key: l, value: l }, l))), "The atom column nearest the centre"),
-        rows("Thickness", h("span", { className: "model-zone" },
-          every === null && h("span", { className: "muted small" }, "Exit"),
-          h("button", {
-            className: "secondary", "aria-pressed": every !== null, disabled: active || slices < 2, title: "Keep the pattern every n slices",
-            onClick: () => setEvery(every === null ? String(Math.max(1, Math.floor(slices / 10))) : null),
-          }, "Range")), "The pattern at the exit only, or after planes through the thickness"),
-        every !== null && rows("Every (slices)", number("Slices between planes", every, setEvery, { min: 1, max: Math.floor(slices / 2), step: 1 })),
-        planes !== null && rows("Planes", planes),
+        thickness.rows({
+          row: rows, off: "Exit", keep: "Keep the pattern at several thicknesses", disabled: active,
+          title: "The pattern at the exit only, or after planes through the thickness",
+        }),
         rows("Largest angle (mrad)", number("Largest angle", angle, setAngle, { min: 0, max: limit ?? undefined, step: 1, placeholder: limit ? String(limit) : "" }),
           "Up to the sampling's limit"),
         rows("Potential", potentialLabel(s.potential), "The potential this run is made from"),
@@ -404,7 +400,7 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
         along && along.length > MAX_LINE_POINTS ? `Line: ${along.length} positions, at most ${MAX_LINE_POINTS}`
           : along && along.length < 2 ? "Line: longer than one step" : `Line: within ${extentX.toFixed(1)} × ${extentY.toFixed(1)} Å`),
       !angleOk && h("p", { className: "model-warning small" }, `Largest angle: up to ${limit} mrad`),
-      !everyOk && h("p", { className: "model-warning small" }, `Every: 1 to ${Math.floor(slices / 2)} slices`),
+      thickness.problem && h("p", { className: "model-warning small" }, thickness.problem),
       ctfs && !ctfs.length && h("p", { className: "model-warning small" }, "Add a CTF to the project: it forms the probe"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
       error && h("p", { className: "model-warning small" }, error),
@@ -430,7 +426,7 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
       ? infoRow("Line", `${s.line.start.map((x) => num(x, 3)).join(", ")} → ${s.line.end.map((x) => num(x, 3)).join(", ")} Å, every ${num(s.line.step, 3)} Å`)
       : infoRow("Position", s.position.map((x) => num(x, 3)).join(", ") + " Å"),
     infoRow("Largest angle", `${num(s.max_angle, 3)} mrad`),
-    infoRow("Thickness", s.thickness_step ? `Every ${s.thickness_step} slices` : "Exit"),
+    infoRow("Thickness", thicknessText(s) ?? "Exit"),
   ];
 
   /** The mean pattern of a pixelated run's 4D-STEM data: an image under it. */
@@ -460,7 +456,7 @@ export function activateDiffraction(host, { useProjectCtfs, CtfChoice, potential
         rows("Potential", potentialLabel(s.potential)),
         rows("Grid", s.gpts.join(" × ")),
         rows("Pattern", `${s.pattern_shape.join(" × ")} · 0–${num(s.max_angle, 3)} mrad · ${s.angular_sampling.map((x) => num(x, 3)).join(" × ")} mrad per pixel`),
-        s.thickness_step && rows("Thickness", `every ${s.thickness_step} slices · ${s.sweep[0].values.length} planes`),
+        thicknessText(s) && rows("Thickness", `${thicknessText(s)} · ${s.sweep.find((a) => a.param === "thickness").values.length} planes`),
         s.configs > 0 && rows("Configs", s.configs),
         rows("abTEM", s.abtem),
         rows("Folder", s.run)));

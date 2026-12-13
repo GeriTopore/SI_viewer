@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -191,6 +192,23 @@ def calibrate_axes(dataset_id: str, body: list[AxisCalibration], request: Reques
         except ValueError as e:
             raise HTTPException(422, str(e))
     return ds.summary()
+
+
+class TypeBody(BaseModel):
+    type: Literal["stack", "ptycho", "spectrum_image"]
+
+
+@router.put("/{dataset_id}/type")
+def put_type(dataset_id: str, body: TypeBody, request: Request) -> dict:
+    """Say what 3D data is, where the file doesn't (one of its
+    ``data_types``). Returns the dataset and its file."""
+    ds = _dataset(request, dataset_id)
+    session = request.app.state.session
+    try:
+        session.set_data_type(ds, body.type)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"dataset": ds.summary(), "file": session.file_of(ds).summary(session)}
 
 
 class TitleBody(BaseModel):

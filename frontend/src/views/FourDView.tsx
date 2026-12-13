@@ -22,7 +22,7 @@ import { useProcessShown, useUi } from "../state/ui";
 import { useFftBoxTool } from "./useFftBoxTool";
 import { useLineTool } from "./useLineTool";
 import { useNavigatorTools } from "./si/useNavigatorTools";
-import { autoContrast } from "./useImageDisplay";
+import { autoContrast, useContrastToggle } from "./useImageDisplay";
 import type { ImageGeometry } from "./geometry";
 import { ImageToolButtons, LayeredViewer, type ExtraLayers, type StackLayer } from "../components/LayeredViewer";
 import { useLayersTab } from "../state/layersTab";
@@ -1669,7 +1669,7 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
     activatedAt.current = performance.now();
     setScan({ source: id, ...(cursors.some((c) => c.id === id) && { lastCursor: id }) });
   };
-  // Contrast is redone for each new frame shown (its key), not when it is asked for.
+  // Contrast is redone for each new frame shown, not when it is asked for.
   // A group imaged as the colour COM: its own contrast, on the colour wheel.
   const isColourCom = (id: string) => viItems.find((i) => i.id === id)?.req.response === "com";
   const viStacks: StackLayer[] = visibleGroups.map((g) => ({
@@ -1678,7 +1678,8 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
     label: g.name,
     displayKey: `${ds.id}:vi:${g.id}${isColourCom(g.id) ? ":com" : ""}`,
     frame: viSet.frames[g.id]?.frame ?? null,
-    version: viSet.frames[g.id]?.key,
+    version: "",
+    follows: true,
     removable: false,
     geometry: scanG,
     ...(isColourCom(g.id) && { colormap: "hsv" }),
@@ -1724,8 +1725,9 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
   }, [merge, mergeBlend, visibleGroups.map((g) => g.id).join(), viSet.frames, mergeDisplays, layerProps]); // eslint-disable-line react-hooks/exhaustive-deps
   const mergeStacks: StackLayer[] = viStacks.map((s, i) => ({
     ...s,
-    // The same version: contrast stays set from the whole image.
+    // Contrast stays set from the whole image.
     frame: dominant?.[visibleGroups[i].id] ?? s.frame,
+    contrastFrame: s.frame,
     displayKey: mergeKey(visibleGroups[i].id),
     colormap: visibleGroups[i].color,
   }));
@@ -1738,7 +1740,8 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
     label: dpLabel(it.id),
     displayKey: `${ds.id}:dp:${it.id}${log ? ":log" : ""}`,
     frame: dpDrawn[it.id] ?? null,
-    version: `${dpSet.frames[it.id]?.key}|${log}`,
+    version: "",
+    follows: true,
     removable: false,
     geometry: patternG,
   }));
@@ -1776,12 +1779,13 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
   const listDpKey = (id: string) => `${ds.id}:list:dp:${id}${log ? ":log" : ""}`;
   const listViKey = (id: string) => `${ds.id}:list:vi:${id}${isColourCom(id) ? ":com" : ""}`;
   // Each image's contrast, redone for each new frame shown.
+  useContrastToggle();
   useEffect(() => {
     if (!list) return;
     for (const g of visibleGroups) {
-      if (drawnPattern) autoContrast(listDpKey(g.id), drawnPattern, `${pattern.shownKey}|${log}`);
+      if (drawnPattern) autoContrast(listDpKey(g.id), drawnPattern, "", undefined, { follows: true });
       const v = viSet.frames[g.id];
-      if (v) autoContrast(listViKey(g.id), v.frame, v.key, isColourCom(g.id) ? () => "hsv" : undefined);
+      if (v) autoContrast(listViKey(g.id), v.frame, "", isColourCom(g.id) ? () => "hsv" : undefined, { follows: true });
     }
   });
   // The tools on the list's images: kept under the same keys as Single's panes.
@@ -2056,7 +2060,8 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
             key: shownSaved ? `${shownSaved.id}${shownColour ? ":com" : ""}` : `${ds.id}:virtual${sent.response === "com" ? ":com" : ""}`,
             label: virtualLabel,
             frame: virtual.frame,
-            version: virtual.shownKey,
+            version: shownSaved ? virtual.shownKey : "",
+            follows: !shownSaved,
             source: shownSaved ?? ds,
             ...((shownSaved ? shownColour : sent.response === "com") && { colormap: () => "hsv" }),
           }}
@@ -2107,7 +2112,8 @@ export function FourDView({ ds, vectors = false }: { ds: DatasetSummary; vectors
             key: `${ds.id}:pattern${log ? ":log" : ""}`,
             label: patternLabel,
             frame: drawnPattern,
-            version: `${pattern.shownKey}|${log}`,
+            version: "",
+            follows: true,
           }}
           images={[]}
           stacks={grid ? dpStacks : undefined}

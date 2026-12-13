@@ -575,9 +575,11 @@ export function StackView({ ds, images, others = [] }: {
   const componentLabel = (i: number) => isPca || !sweep
     ? `Component ${i + 1}${pctOf(i)}`
     : gridAxes.map((k) => axisAt(sweep[k], unravel(sweep, i)[k])).join(" · ");
+  // A PCA's maps (and a lattice fit's components, a sweep's frames) differ in range: each is auto-contrasted as it is shown.
+  const perFrame = projection === "frame" && !!(isPca || fitParts || names?.sweep?.length);
   // A sweep's panels can share one contrast (redone when the other axes move).
   const panelDisplayKey = (i: number) => (isPca ? `${ds.id}:pc${i}` : sameContrast ? `${ds.id}:sweep` : `${ds.id}:sw${i}`);
-  const panelVersion = sameContrast && !isPca ? `${ds.filter_rev}:${components[0]}` : String(ds.filter_rev);
+  const panelVersion = String(ds.filter_rev);
   const fetchedPanel = usePanelFrames(
     [
       ...others.map((d) => ({ key: d.id, dataset: d, index })),
@@ -596,6 +598,7 @@ export function StackView({ ds, images, others = [] }: {
         displayKey: panelDisplayKey(i),
         frame: panelFrame(`${ds.id}#${q + 1}`),
         version: panelVersion,
+        follows: true,
         removable: false,
       }))
     : others.map((d) => ({
@@ -806,7 +809,7 @@ export function StackView({ ds, images, others = [] }: {
           images={[]}
           stacks={preview.compare ? [{
             dataset: ds, key: `${ds.id}#shown`, label: frameLabel, displayKey: `${ds.id}:${projection}`,
-            frame, geometry: g, version: String(ds.filter_rev), removable: false,
+            frame, geometry: g, version: String(ds.filter_rev), follows: perFrame, removable: false,
           }] : []}
           geometry={{ width: preview.width, height: preview.height, calX: cal(preview.sampling[0]), calY: cal(preview.sampling[1]) }}
           gridOnly={preview.compare}
@@ -827,6 +830,7 @@ export function StackView({ ds, images, others = [] }: {
                 label: componentLabel(components[0]),
                 frame: panelFrame(`${ds.id}#0`),
                 version: panelVersion,
+                follows: true,
                 colormap: () => initialColormap(ds),
                 source: ds,
               }
@@ -834,8 +838,8 @@ export function StackView({ ds, images, others = [] }: {
                 key: `${ds.id}:${projection}`,
                 label: ds.title,
                 frame,
-                // A PCA's maps (and a lattice fit's components, a sweep's frames) differ in range: each is auto-contrasted as it is shown.
-                version: (isPca || fitParts || names?.sweep?.length) && projection === "frame" ? `${ds.filter_rev}:${shown?.index ?? index}` : String(ds.filter_rev),
+                version: String(ds.filter_rev),
+                follows: perFrame,
                 colormap: () => initialColormap(ds),
                 source: ds,
               }

@@ -600,9 +600,11 @@ def open_project(
     if defer is not None:
         # A stack's drift correction is slow to redo, and its average is
         # stored: redone later, with what followed it on that stack.
+        # (A correction removed again to change the data's type isn't worth it.)
+        typed = {ds_id: seq for seq, ds_id, op in steps if op["op"] == "type"}
         first_align = {}
         for seq, ds_id, op in steps:
-            if op["op"] == "align":
+            if op["op"] == "align" and seq > typed.get(ds_id, -1):
                 first_align.setdefault(ds_id, seq)
         later = [t for t in steps if t[1] in first_align and t[0] >= first_align[t[1]]]
         steps = [t for t in steps if t not in later]
@@ -764,6 +766,7 @@ def _replay(session, ds, op: dict, repeat: bool) -> None:
     """Redo operation ``op`` on the raw dataset ``ds``. ``repeat``: the same
     operation was already redone for another dataset (a zero-loss alignment
     of a group is one operation)."""
+    from .processing.technique import apply_technique
     from .session import _rebin_in_place
 
     kind = op["op"]
@@ -791,6 +794,15 @@ def _replay(session, ds, op: dict, repeat: bool) -> None:
         session.apply_alignment(ds, realigned(ds, op["info"]))
     elif kind == "unalign":
         session.remove_alignment(ds)
+    elif kind == "type":
+        # It resets the EELS role and links: they are the saved ones already.
+        saved = {k: getattr(ds, k) for k in ("eels_role", "eels_role_source", "eels_group", "eels_linked")}
+        ds.eels_group = None  # leaves the others' links alone
+        session.set_data_type(ds, op["type"])
+        for k, v in saved.items():
+            setattr(ds, k, v)
+    elif kind == "technique":
+        apply_technique(ds.signal, op["technique"])
 
 
 def realigned(stack, info: dict, signed: bool = False) -> dict:

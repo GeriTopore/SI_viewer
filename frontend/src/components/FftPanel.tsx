@@ -8,7 +8,7 @@ import type { Frame } from "../api/arrays";
 import { bandpassValue, maskCutoff, maskValue, type Bandpass } from "../viewer/fourierMask";
 import { applyFilters, useFilterTarget } from "../state/filters";
 import { colormapLut, isColour } from "../viewer/colormaps";
-import { percentile, sortedSample } from "../viewer/contrast";
+import { fullRange, percentile, sortedSample, type ContrastMode } from "../viewer/contrast";
 import type { DisplayParams } from "../viewer/renderer";
 import { ContrastControls } from "./ContrastControls";
 import { useFftBoxes, useViewFftBoxes, type FftBox } from "../state/fftBoxes";
@@ -442,8 +442,8 @@ export function FftView({
   const [busy, setBusy] = useState(false);
 
   // Display: the scale, gamma and colormap persist. The range follows each
-  // FFT (median up to the 99.95th percentile) until set by hand; a manual
-  // range holds for this image and scale only.
+  // FFT (auto: median up to the 99.95th percentile; or min–max) until set by
+  // hand or switched off; a held range is for this image and scale only.
   const hann = useUi((s) => s.fftHann);
   const scale = useUi((s) => s.fftScale);
   const setScale = useUi((s) => s.setFftScale);
@@ -457,6 +457,7 @@ export function FftView({
   const [manual, setManual] = useState<{ lo: number; hi: number; scale: FftScale; label: string | null } | null>(null);
   const range = manual && manual.scale === scale && manual.label === label ? manual : null;
   useEffect(() => setManual(null), [scale, label]);
+  const [follow, setFollow] = useState<ContrastMode>("auto");
 
   // The displayed values (n × n) and their automatic range; the FFT itself
   // is not redone when only the scale changes.
@@ -472,17 +473,17 @@ export function FftView({
     const lo = percentile(sample, 50);
     const hi = percentile(sample, 99.95);
     const frame: Frame = { data, width: n, height: n, bin: 1 };
-    return { frame, auto: [lo, hi > lo ? hi : lo + 1] as [number, number] };
+    return { frame, auto: [lo, hi > lo ? hi : lo + 1] as [number, number], full: fullRange(data) };
   }, [shown, scale]);
 
   const display = useMemo(
     (): DisplayParams => ({
-      lo: range?.lo ?? view?.auto[0] ?? 0,
-      hi: range?.hi ?? view?.auto[1] ?? 1,
+      lo: range?.lo ?? view?.[follow][0] ?? 0,
+      hi: range?.hi ?? view?.[follow][1] ?? 1,
       gamma,
       colormap,
     }),
-    [range?.lo, range?.hi, view, gamma, colormap],
+    [range?.lo, range?.hi, view, follow, gamma, colormap],
   );
   const onDisplay = (patch: Partial<DisplayParams>) => {
     if (patch.lo !== undefined || patch.hi !== undefined) {
@@ -490,6 +491,13 @@ export function FftView({
     }
     if (patch.gamma !== undefined) setGamma(patch.gamma);
     if (patch.colormap !== undefined) setColormap(patch.colormap);
+  };
+  const toggle = {
+    mode: range ? null : follow,
+    set: (mode: ContrastMode | null) => {
+      if (mode) setFollow(mode);
+      setManual(mode ? null : { lo: display.lo, hi: display.hi, scale, label });
+    },
   };
   // The clicked spatial frequency (units⁻¹, x right, y down): kept as a
   // frequency so it stays put as the FFT is redone (pan, zoom, another
@@ -1035,13 +1043,8 @@ export function FftView({
                     Log
                   </button>
                 </div>
-                {range && (
-                  <button className="link-button" onClick={() => setManual(null)} title="Automatic range (or double-click the histogram)">
-                    Reset
-                  </button>
-                )}
               </div>
-              <ContrastControls frame={view?.frame ?? null} display={display} onChange={onDisplay} />
+              <ContrastControls frame={view?.frame ?? null} display={display} onChange={onDisplay} toggle={toggle} />
             </>
           )}
         </div>

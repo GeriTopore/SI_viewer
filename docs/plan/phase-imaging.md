@@ -98,6 +98,14 @@ through the sample thickness (`examples/ptycho/tSTO_raw_rolled.tif`: 30 ×
   the analysis, badge "Ptycho". ImageJ time series (T) stay plain stacks.
   Datasets made from one by `copy_as` (crop to a region, rebin as a copy,
   PCA denoise, aligned frames) are Ptycho too while they are still stacks.
+- **By hand** (`Session.set_data_type`, `PUT /api/datasets/{id}/type`): 3D data
+  whose file doesn't say what it is (a bare TIFF, e.g. PtyRAD's `objp_zstack`)
+  can be a Stack, a Ptycho object or a Spectrum image (the stack axis is the
+  energy): Info tab, Type, "Change…". `Dataset.data_types` lists the choices,
+  empty where the type is known. The values stay as they are; the change is an
+  entry in `Dataset.ops`, so a saved analysis replays it. To or from a Spectrum
+  image is refused once something was made from the data; copies can only be
+  Stack or Ptycho.
 - **Units** (`io.imagej_units`): the ImageJ description's `unit=` (e.g. nm,
   "micron" → µm) is given to the width, height and depth axes the reader left
   without units.
@@ -181,7 +189,7 @@ through the sample thickness (`examples/ptycho/tSTO_raw_rolled.tif`: 30 ×
     time, the latest sent as soon as the last returns (~0.1 s for a thin
     slab through the 2642-plane Si wave), each new section auto-contrasted
     (the viewer's 0.5 % clip; colormap and gamma kept; limits set by hand
-    last until the next change).
+    are held, Auto and Min–max as in the viewer, `plan/viewer.md` §4.2).
   - 2D has its own contrast (the viewer's controls, `volume3d.sectionDisplay`)
     and Linear / Log, a depth axis (Å shown as nm past 10 nm), a scale bar,
     the viewer's readout bar (position, value, zoom, Fit, Save PNG with the

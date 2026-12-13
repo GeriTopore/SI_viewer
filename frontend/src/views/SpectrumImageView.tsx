@@ -11,7 +11,7 @@ import { RoiOverlay } from "../components/RoiOverlay";
 import { SeriesLegend } from "../components/SeriesLegend";
 import { SpectrumPlot, type EnergyRange, type Marker, type PlotWindow, type SpectrumSeries } from "../components/SpectrumPlot";
 import { allDatasets, useDatasets, cropDataset } from "../state/datasets";
-import { useDisplay } from "../state/display";
+import { defaultColormap, useDisplay } from "../state/display";
 import { baseLayerKey, useLayers } from "../state/layers";
 import { CURSOR2_COLOR, CURSOR_COLOR, CURSOR_SIZES, containsPoint, getSiState, scaleShape, shapeBounds, shapeToRegion, useSi, useSiState, type Reduce, type Tool } from "../state/si";
 import { reducing, useInsitu } from "../state/insitu";
@@ -255,17 +255,16 @@ export function SpectrumImageView({ ds, images }: { ds: DatasetSummary; images: 
   // with the dataset itself; the virtual image has its own.
   const navKey = isVirtual ? `${ds.id}:total` : isAdf ? `${ds.id}:adf` : (sourceId ?? "");
 
-  // The virtual image is auto-contrasted whenever its window changes (it
-  // stays greyscale); the whole range keeps the viewer's own contrast.
+  // The virtual image is auto-contrasted whenever its window changes; the whole range keeps the viewer's own contrast.
   const windowed = useRef(false);
   useEffect(() => {
     if (!isVirtual) windowed.current = false;
     if (!isVirtual || !navFrame) return;
     if (!main && !windowed.current) return;
     windowed.current = !!main;
-    const [lo, hi] = autoRange(sortedSample(navFrame.data));
+    const [lo, hi] = autoRange(sortedSample(navFrame.data), useUi.getState().contrastClip);
     const { display, setDisplay, initDisplay } = useDisplay.getState();
-    if (!display[navKey]) initDisplay(navKey, { lo, hi, gamma: 1, colormap: "gray" });
+    if (!display[navKey]) initDisplay(navKey, { lo, hi, gamma: 1, colormap: defaultColormap() });
     else setDisplay(navKey, { lo, hi });
   }, [navFrame]); // eslint-disable-line react-hooks/exhaustive-deps
 

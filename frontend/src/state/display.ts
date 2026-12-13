@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { OVERLAY_COLOURS } from "../viewer/colormaps";
 import type { DisplayParams, ViewTransform } from "../viewer/renderer";
+import { useUi } from "./ui";
 
 // Display settings (contrast, colormap) and pan/zoom per view key, so each
 // dataset keeps its look when switching back and forth. Image datasets use
@@ -36,7 +37,7 @@ interface DisplayState {
   setImageLog: (id: string, log: boolean) => void;
 }
 
-export const DEFAULT_COLORMAP = "gray";
+export const defaultColormap = () => useUi.getState().imageColormap;
 
 // Window maps get these, none of them an element colour.
 const WINDOW_COLOURS = ["#2ec4b6", "#e0a96d", "#b8b8ff", "#e07a5f", "#81b29a", "#d4c26a", "#c77dff", "#7ae582"];

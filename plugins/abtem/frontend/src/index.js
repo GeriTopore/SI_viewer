@@ -23,6 +23,7 @@ const PREVIEW_DELAY_MS = 200;
 const MODEL_MAX_REPEAT = 200;
 const ENGINE_POLL_MS = 400;
 const ENGINE_SIZE = "600 MB";
+const GPU_SIZE = "1.2 GB";
 const POTENTIAL = {
   sampling: 0.05, slice: 1, minSampling: 0.01, maxSampling: 0.5, minSlice: 0.1, maxSlice: 10,
   // Frozen phonons: 0 or 1 configurations is off. σ (Å) is per direction.
@@ -90,16 +91,18 @@ const CTF_SWEEPS = [
   { param: "angular_spread", name: "Angular spread", units: "mrad", step: 0.5 },
 ];
 const MAX_SWEEP = 100;
+// A curve's blue, whatever the app's accent: the others must stay apart from it.
+const CURVE = "#4c8dff";
 // The CTF's curves, as abTEM names them.
 const CTF_CURVES = [
-  { key: "ctf", label: "CTF", color: "var(--accent)", dash: null },
+  { key: "ctf", label: "CTF", color: CURVE, dash: null },
   { key: "temporal envelope", label: "Temporal", color: "#e9a23b", dash: "5 3" },
   { key: "spatial envelope", label: "Spatial", color: "#3bb273", dash: "5 3" },
   { key: "aperture", label: "Aperture", color: "var(--muted)", dash: "2 3" },
 ];
 // A probe's two forms (the Probe tab of a CTF).
 const PROBE_CURVES = [
-  { key: "coherent", label: "Coherent", color: "var(--accent)", dash: null, title: "|ψ|² of the probe" },
+  { key: "coherent", label: "Coherent", color: CURVE, dash: null, title: "|ψ|² of the probe" },
   { key: "effective", label: "Effective", color: "#e9a23b", dash: "5 3", title: "The point spread function: averaged over the focal spread, blurred by the source" },
 ];
 const ZOOM = { max: 64, speed: 0.003 };
@@ -114,6 +117,16 @@ const ANGSTROM_PER_MM = 1e7;
 const ANTIALIAS = 2 / 3;
 const PARAMETRIZATION_NAMES = { lobato: "Lobato", kirkland: "Kirkland" };
 const PROJECTION_NAMES = { infinite: "Infinite", finite: "Finite" };
+
+/** The smallest grid size from ``n`` up that computes fast, as the potential
+ * is built (``fast_size`` in potentials.py). */
+const fastSize = (n) => {
+  for (;; n++) {
+    let rest = n;
+    for (const p of [2, 3, 5, 7]) while (rest % p === 0) rest /= p;
+    if (rest === 1) return n;
+  }
+};
 
 /** The relativistic electron wavelength (Å). */
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
@@ -775,15 +788,16 @@ export function activate(appHost) {
       };
     }, [jobId, refresh]);
 
-    const install = async () => {
+    const install = async (what) => {
       setError(null);
       try {
-        setJob(await host.request(`${API}/engine/install`, { method: "POST" }));
+        setJob(await host.request(`${API}/engine/${what}`, { method: "POST" }));
       } catch (e) {
         setError(e.message);
       }
     };
     if (!engine) return h("p", { className: "muted small" }, error ?? "Checking abTEM…");
+    const gpu = engine.gpu;
     const row = (label, value, title) => [
       h("dt", { key: `${label}-t`, title }, label),
       h("dd", { key: `${label}-d`, title }, value),
@@ -793,16 +807,24 @@ export function activate(appHost) {
         row("Status", active ? "Installing" : engine.installed ? "Ready" : engine.error ? "Not working" : "Not installed"),
         row("abTEM", engine.versions?.abtem ?? engine.version),
         engine.versions && row("Python", engine.versions.python),
-        row("Location", engine.path.replace(/^.*\/(\.si-viewer\/)/, "~/$1"), engine.path),
+        row("Location", engine.path.replace(/^.*([\\/]\.si-viewer[\\/])/, "~$1"), engine.path),
+        gpu && row("GPU", gpu.card),
+        gpu && engine.installed && row("GPU status", gpu.installed ? "Ready" : gpu.error ? "Can't be used" : "Not set up", "STEM can run on it"),
         active && row("Progress", `${Math.round(job.progress * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
       (error || engine.error) && h("p", { className: "model-warning small" }, error ?? engine.error),
+      engine.installed && gpu?.error && h("p", { className: "model-warning small" }, gpu.error),
       active
         ? h("button", { className: "secondary", onClick: () => host.cancelJob(job.id) }, "Cancel")
         : !engine.installed && h("button", {
           className: "primary",
           title: `Downloads abTEM ${engine.version} and its dependencies (about ${ENGINE_SIZE})`,
-          onClick: install,
-        }, engine.error ? "Reinstall abTEM" : `Install abTEM (${ENGINE_SIZE})`));
+          onClick: () => install("install"),
+        }, engine.error ? "Reinstall abTEM" : `Install abTEM (${ENGINE_SIZE})`),
+      !active && engine.installed && gpu && !gpu.installed && !gpu.error && h("button", {
+        className: "primary",
+        title: `Downloads CuPy and NVIDIA's libraries (about ${GPU_SIZE}), so STEM can run on the GPU`,
+        onClick: () => install("gpu"),
+      }, `Set up GPU (${GPU_SIZE})`));
   }
 
   /** A model's potential: its settings, the grid they give, and computing the
@@ -866,8 +888,8 @@ export function activate(appHost) {
       && (!phononsOn || (sig > 0 && sig <= POTENTIAL.maxSigma && Number.isInteger(sd) && sd >= 0));
     const valid = s >= POTENTIAL.minSampling && s <= POTENTIAL.maxSampling && t >= POTENTIAL.minSlice && t <= POTENTIAL.maxSlice;
     const [lx, ly, lz] = d.plugin.settings.cell;
-    const nx = valid ? Math.ceil(lx / s) : null;
-    const ny = valid ? Math.ceil(ly / s) : null;
+    const nx = valid ? fastSize(Math.ceil(lx / s)) : null;
+    const ny = valid ? fastSize(Math.ceil(ly / s)) : null;
     const slices = valid ? Math.ceil(lz / t) : null;
     const maxGpts = saved?.max_gpts ?? 4096;
     const tooLarge = valid && Math.max(nx, ny) > maxGpts;
@@ -917,7 +939,7 @@ export function activate(appHost) {
         row("Frozen phonons", number("Frozen phonon configurations", phonons, setPhonons, 0, POTENTIAL.maxConfigs, 1), "Configurations of randomly displaced atoms; 0 or 1: off. The potential shown is their mean; simulations average their intensities"),
         phononsOn && row("σ (Å)", number("Phonon displacement σ", sigma, setSigma, 0.01, POTENTIAL.maxSigma, 0.01), "Standard deviation of each atom's displacement along each direction"),
         phononsOn && row("Seed", number("Phonon seed", seed, setSeed, 0, 2147483647, 1), "Random seed of the displacements"),
-        valid && row("Grid", `${nx} × ${ny}`),
+        valid && row("Grid", `${nx} × ${ny}`, "Rounded up to sizes that compute fast"),
         valid && row("Slices", slices),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
       !valid && h("p", { className: "model-warning small" }, `Sampling ${POTENTIAL.minSampling}–${POTENTIAL.maxSampling} Å, slice ${POTENTIAL.minSlice}–${POTENTIAL.maxSlice} Å`),
@@ -2083,6 +2105,7 @@ export function activate(appHost) {
     applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "model",
     render: () => h(EngineSection),
   });
+  host.addSettings(() => h(EngineSection));
 
   host.addProcess({
     id: "potential", title: "Potential", tip: "Build the model's potential, slice by slice", section: "Simulation",

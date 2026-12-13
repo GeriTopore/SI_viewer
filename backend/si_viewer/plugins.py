@@ -23,7 +23,7 @@ from typing import Callable, Iterable, Sequence
 from fastapi import APIRouter, FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from . import settings
+from . import settings, system
 from .jobs import Job
 
 API_VERSION = 1
@@ -119,6 +119,11 @@ class PluginContext:
     def max_result_bytes(self) -> int:
         """The largest simulation result to keep, as the user set it."""
         return settings.simulation_bytes()
+
+    @property
+    def free_memory(self) -> int:
+        """The memory free now (bytes)."""
+        return system.memory()["free"]
 
     def submit_process(
         self,

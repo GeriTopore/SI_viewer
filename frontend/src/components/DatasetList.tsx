@@ -1,3 +1,4 @@
+import { askClose } from "./CloseDialog";
 import {
   Fragment, useEffect, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
 } from "react";
@@ -52,7 +53,7 @@ const deleteTitle = (d: DatasetSummary) =>
       : "Delete (and what was made from it)";
 
 export function DatasetList() {
-  const { files, selection, focusId, clickDataset, toggleSelect, showOnly, closeFile, deleteDataset, enterWorkspace } = useDatasets();
+  const { files, selection, focusId, clickDataset, toggleSelect, showOnly, deleteDataset, enterWorkspace } = useDatasets();
   // The workspace being viewed (a top-level entry); the others are entered first.
   const active = useDatasets((s) => s.active);
   const activeKey = active ? (workspaceOf(files, active)?.key ?? null) : null;
@@ -358,7 +359,7 @@ export function DatasetList() {
               embedded
             </span>
           )}
-          <button className="icon-button" title="Close file" onClick={() => closeFile(file.id)}>
+          <button className="icon-button" title="Close file" onClick={() => void askClose([file.id], file.name)}>
             <CloseIcon />
           </button>
         </div>
@@ -391,9 +392,7 @@ export function DatasetList() {
           <button
             className="icon-button"
             title="Close the experiment's files"
-            onClick={async () => {
-              for (const f of it.files) await closeFile(f.id);
-            }}
+            onClick={() => void askClose(it.files.map((f) => f.id), x.name)}
           >
             <CloseIcon />
           </button>

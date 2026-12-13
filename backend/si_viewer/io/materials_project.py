@@ -1,7 +1,7 @@
 """Crystal structures from the Materials Project (materialsproject.org).
 
 Its REST API is called directly (one search, one download), and a structure is
-saved as a ``.cif`` in ``FOLDER/structures``, opened like any other one. The
+saved as a ``.cif`` in ``structures_folder()``, opened like any other one. The
 user's API key comes from ``MP_API_KEY`` or ``FOLDER/materials_project.key``
 (readable by its user only): it is sent to the Materials Project and nowhere
 else, and never put in a message.
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import requests
 
+from .. import settings
 from ..processing.structure import StructureError, symmetric_cif
 
 API = "https://api.materialsproject.org/materials/summary/"
@@ -161,10 +162,14 @@ def search(text: str) -> dict:
 # ---------- the structures ----------
 
 
+def structures_folder() -> Path:
+    return Path(settings.current.structures_folder or FOLDER / "structures")
+
+
 def downloaded() -> list[dict]:
     """The structures downloaded before, by formula."""
     found = []
-    for path in sorted((FOLDER / "structures").glob("* m*-*.cif"), key=lambda p: p.name.lower()):
+    for path in sorted(structures_folder().glob("* m*-*.cif"), key=lambda p: p.name.lower()):
         head = path.read_text(encoding="ascii", errors="replace")
         tag = lambda name: (m.group(1).strip() if (m := re.search(rf"^{name}\s+'?([^'\n]*)'?\s*$", head, re.M)) else None)
         number = tag("_space_group_IT_number")
@@ -185,7 +190,7 @@ def download(material_id: str) -> Path:
     if not _ID.fullmatch(material_id):
         raise MaterialsProjectError(f"Not a Materials Project id: {material_id}")
     material_id = material_id.lower()
-    folder = FOLDER / "structures"
+    folder = structures_folder()
     known = next(folder.glob(f"* {material_id}.cif"), None)
     if known is not None:
         return known

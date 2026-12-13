@@ -444,19 +444,40 @@ have no code of their own for it.
   between the layers of layered crystals).
 - **Tests:** `test_materials_project.py`, with the API replaced.
 
-### 4.29 Settings window (Performance built; the other tabs planned)
+### 4.29 Settings window (built)
 
-The gear in the top bar. A bar of the computer's memory shows what other
-programs and SI Viewer use now, what the limits let SI Viewer add and what is
-left; it follows the sliders, and turns red when the limits allow more than
-there is. Below the settings: processors, graphics card, disk.
+The gear in the top bar: six tabs, each with its own *Reset to defaults* where
+it has settings.
 
-- **Performance (built):** memory for open data (4 GB), the largest simulation
+- **Performance:** a bar of the computer's memory shows what other programs and
+  SI Viewer use now, what the limits let SI Viewer add and what is left; it
+  follows the sliders, and turns red when the limits allow more than there is.
+  Below the settings: processors, graphics card, disk.
+- **Its limits:** memory for open data (4 GB), the largest simulation
   result (2 GB), processor threads (all but two) and the in-situ frame cache
   (1.5 GB a series). Used at once for what is opened or started next; a run
   under way keeps what it started with.
-- **Kept** in `~/.si-viewer/settings.json` (`settings.py`), only what was
-  changed, not in the browser, whose storage is lost with the port.
+- **Display:** theme (*Same as system* follows it while the app is open), the
+  accent colour (blue, teal, green, violet or pink: `[data-accent]` in
+  `styles.css`; not red or orange, which are warnings and the user's marks; data
+  colours, like a spectrum's blue, don't change with it), the colormap images start in (those without one of their own; images already shown
+  keep theirs) and the share of pixels auto contrast clips (0.5 %). Kept in the
+  browser (`state/ui.ts`), as the theme is needed before the first paint.
+- **Files:** where *Open* starts (else the last folder used), where downloaded
+  structures go (those downloaded before aren't moved, nor listed from the new
+  folder), and asking before closing unsaved results. A folder must exist when it
+  is set.
+- **Unsaved results** (`Session.unsaved`): those made in the app that are in no
+  analysis saved or opened. A change to one saved before isn't noticed, and
+  closing the browser or stopping the app doesn't ask.
+- **Connections:** whether there is a Materials Project key and where it comes
+  from, entering and forgetting it. The key itself is never sent to the browser.
+- **Plugins:** each one's version and what goes wrong with it, and what it adds
+  with `host.addSettings(render)`: abTEM's install, versions and repair.
+- **About:** versions, and *Copy system information* (versions, processors,
+  memory, graphics card, browser; no paths, names or keys).
+- **Kept** in `~/.si-viewer/settings.json` (`settings.py`; all but Display), only
+  what was changed, as the browser's storage is lost with the port.
   `--in-memory` wins for its run and isn't saved.
 - **The computer** (`system.py`) is the backend's. In a cluster job its
   processors (affinity, `NCPUS`, `SLURM_CPUS_PER_TASK`) and memory (cgroup).
@@ -470,11 +491,8 @@ there is. Below the settings: processors, graphics card, disk.
 - The window is a modal `<dialog>`, so the browser keeps the keyboard focus in
   it. Values are typed or set with the slider; one out of range becomes the
   nearest allowed.
-- **Planned tabs:** Display (theme with *same as system*, text size, default
-  colormap, contrast clipping, how the FFT opens), Files (first folder, where
-  structures go, a warning before closing with unsaved work), Connections (the
-  Materials Project key), Plugins (abTEM's version, install and repair, GPU),
-  About (versions, *Copy system information*).
-- Not offered: limits that protect accuracy or stability (4096 pixels a side),
-  and what belongs to one process (slice thickness).
+- Not offered: text size (the browser's zoom), how the FFT opens (it keeps what
+  was last used), the GPU (not used yet), limits that protect accuracy or
+  stability (4096 pixels a side), and what belongs to one process (slice
+  thickness).
 - **Tests:** `test_settings.py`.

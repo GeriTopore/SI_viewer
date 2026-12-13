@@ -16,12 +16,119 @@ import math
 # waves may hold, so that progress is fine-grained but batches stay small.
 TARGET_TASKS = 60
 BATCH_BYTES = 256 * 1024**2
+# On the GPU: larger batches, as many as its memory holds. Measured (abTEM
+# 1.0.11, 640² to 2560²): a scan needs about GPU_FIXED waves, and
+# GPU_PER_POSITION more per probe.
+GPU_TASKS = 20
+GPU_BATCH = 64
+GPU_FIXED = 24
+GPU_PER_POSITION = 12
 
 
 def _batch(n_positions: int, gpts: tuple[int, int]) -> int:
     """Probe positions per batch (``max_batch``)."""
     by_memory = max(1, BATCH_BYTES // (gpts[0] * gpts[1] * 8 * 4))
     return int(max(1, min(by_memory, n_positions // TARGET_TASKS)))
+
+
+def _gpu_batch(n_positions: int, gpts: tuple[int, int], free: int) -> int:
+    """Probe positions per batch on the GPU, with ``free`` bytes left on it."""
+    by_memory = (free / (gpts[0] * gpts[1] * 8) - GPU_FIXED) // GPU_PER_POSITION
+    return int(max(1, min(by_memory, GPU_BATCH, n_positions // GPU_TASKS)))
+
+
+def _multislice(main, request: dict, potential, scan, detector, aberrations: dict):
+    """The scan by multislice on the GPU: one phonon configuration at a time,
+    each built once, with as many positions in a batch as fit beside it.
+    Returns the measurement, averaged over the configurations."""
+    import abtem
+    import cupy
+    import numpy as np
+
+    pool = cupy.get_default_memory_pool()
+    blocks = [block for _, _, block in potential.generate_blocks(1)]
+    n_positions = int(np.prod(scan.shape))
+    total = None
+    for i, block in enumerate(blocks):
+        start, span = 0.05 + 0.9 * i / len(blocks), 0.9 / len(blocks)
+        block = block.item() if isinstance(block, np.ndarray) else block
+        if not isinstance(block, abtem.PotentialArray):
+            block = main._compute(block.build(), 1, start, 0.1 * span, "Building the potential slices")
+        probe = abtem.Probe(energy=request["energy"], semiangle_cutoff=request["semiangle"], aberrations=aberrations)
+        probe.grid.match(block)
+        batch = _gpu_batch(n_positions, block.gpts, pool.get_limit() - pool.used_bytes())
+        while True:
+            pool.free_all_blocks()
+            lazy = probe.scan(block, scan=scan, detectors=detector, max_batch=batch)
+            try:
+                measured = main._compute(lazy, 1, start + 0.1 * span, 0.9 * span, "Scanning the probe")
+                break
+            except cupy.cuda.memory.OutOfMemoryError:
+                if batch == 1:
+                    raise
+                batch //= 2
+        array = np.asarray(measured.array)
+        total = array if total is None else total + array
+        del block, lazy
+    return type(measured).from_array_and_metadata(
+        total / len(blocks), axes_metadata=measured.axes_metadata, metadata=measured.metadata,
+    )
+
+
+def _prism(main, request: dict, potential, scan, detector, aberrations: dict):
+    """The scan by PRISM (abTEM's SMatrix): the probe's plane waves taken
+    through the potential once, then added up for every position. Equal to
+    multislice at ``interpolation`` 1. abTEM's ``SMatrix.scan`` gives the same
+    but computes every phonon configuration at once, each with a matrix of
+    its own in memory; here they take turns, and the waves and the positions
+    go in batches, so progress shows. Returns the measurement."""
+    import abtem
+    import dask
+    import numpy as np
+    from abtem.detectors import validate_detectors
+
+    factor = request["interpolation"]
+    workers = request["workers"]
+    blocks = [block for _, _, block in potential.generate_blocks(1)]
+    n_positions = int(np.prod(scan.shape))
+    total = None
+    for i, block in enumerate(blocks):
+        start, span = 0.15 + 0.8 * i / len(blocks), 0.8 / len(blocks)
+        block = block.item() if isinstance(block, np.ndarray) else block
+        if not isinstance(block, abtem.PotentialArray):
+            block = main._compute(block.build(), workers, start, 0.1 * span, "Building the potential slices")
+            start, span = start + 0.1 * span, 0.9 * span
+        matrix = abtem.SMatrix(
+            semiangle_cutoff=request["semiangle"], energy=request["energy"], potential=block, interpolation=factor,
+        )
+        # Sized to the potential's grid, as multislice's: the matrix itself is cropped to the angles kept.
+        fixed = validate_detectors(detector, matrix.dummy_probes(downsample=False))[0]
+        ctf = abtem.CTF(semiangle_cutoff=request["semiangle"], energy=request["energy"], aberration_coefficients=aberrations)
+        # A position costs about an eighth of a plane wave.
+        waves = span * len(matrix) / (len(matrix) + n_positions / 8)
+        built = main._compute(
+            matrix.build(lazy=True, max_batch=_batch(len(matrix), matrix.gpts)), workers, start, waves, "Propagating the plane waves",
+        )
+
+        def reduce(part):
+            return built.reduce(
+                scan=part, detectors=fixed.copy(), ctf=ctf.copy(), max_batch_reduction=_batch(n_positions, built.gpts),
+            )
+
+        parts = [part.item() if isinstance(part, np.ndarray) else part
+                 for _, _, part in scan.generate_blocks((max(1, scan.shape[0] // TARGET_TASKS), -1))]
+        measured = main._compute(
+            # Interpolated, each thread copies the part of the matrix it needs: two at a time.
+            dask.delayed([dask.delayed(reduce)(part) for part in parts]), workers if factor == 1 else min(workers, 2),
+            start + waves, span - waves, "Scanning the probe",
+        )
+        # [..., x, y and the detector's two axes]: the parts are along x.
+        array = np.concatenate([np.asarray(m.array) for m in measured], axis=-4)
+        total = array if total is None else total + array
+        del built
+    return type(measured[0]).from_array_and_metadata(
+        total / len(blocks), axes_metadata=measured[0].axes_metadata, metadata=measured[0].metadata,
+    )
 
 
 def _images(polar, step: float, sampling, limits, source_size: float = 0.0):
@@ -70,22 +177,22 @@ def stem(request: dict, main) -> dict:
     import abtem
     import numpy as np
 
+    gpu = request.get("device") == "gpu"
+    if gpu:
+        main.use_gpu()
+        request = {**request, "workers": 1}  # one thread feeds the card
     folder = Path(request["folder"])
     tx, ty = request["tile"]
     crystal = main._potential(request, (tx, ty))
-    if getattr(crystal, "num_configurations", 1) == 1:
+    if not gpu and getattr(crystal, "num_configurations", 1) == 1:
         # Built once, instead of again for every batch of probes.
         crystal = main._compute(crystal.build(), request["workers"], 0.05, 0.1, "Building the potential slices")
 
     # A CTF's lens when the run has one (C5 and twofold astigmatism too); abTEM's C10 = -defocus.
-    probe = abtem.Probe(
-        energy=request["energy"], semiangle_cutoff=request["semiangle"],
-        aberrations={
-            "C10": -request["defocus"], "C30": request["cs"], "C50": request.get("c5", 0.0),
-            "C12": request.get("c12", 0.0), "phi12": request.get("phi12", 0.0),
-        },
-    )
-    probe.grid.match(crystal)
+    aberrations = {
+        "C10": -request["defocus"], "C30": request["cs"], "C50": request.get("c5", 0.0),
+        "C12": request.get("c12", 0.0), "phi12": request.get("phi12", 0.0),
+    }
     (x0, y0), (x1, y1) = request["start"], request["end"]
     scan = abtem.GridScan(
         start=(x0 / tx, y0 / ty), end=(x1 / tx, y1 / ty), sampling=request["scan_sampling"], fractional=True, potential=crystal,
@@ -108,8 +215,15 @@ def stem(request: dict, main) -> dict:
         detector = abtem.FlexibleAnnularDetector(step_size=request["step"])
     n_positions = int(np.prod(scan.shape))
     gpts = tuple(int(n) for n in crystal.gpts)
-    measurement = probe.scan(crystal, scan=scan, detectors=detector, max_batch=_batch(n_positions, gpts))
-    measurement = main._compute(measurement, request["workers"], 0.15, 0.8, "Scanning the probe")
+    if request.get("algorithm") == "prism":
+        measurement = _prism(main, request, crystal, scan, detector, aberrations)
+    elif gpu:
+        measurement = _multislice(main, request, crystal, scan, detector, aberrations)
+    else:
+        probe = abtem.Probe(energy=request["energy"], semiangle_cutoff=request["semiangle"], aberrations=aberrations)
+        probe.grid.match(crystal)
+        measurement = probe.scan(crystal, scan=scan, detectors=detector, max_batch=_batch(n_positions, gpts))
+        measurement = main._compute(measurement, request["workers"], 0.15, 0.8, "Scanning the probe")
     if pixelated:
         return _pixelated_result(measurement, scan, folder, n_positions, gpts)
     if segmented:

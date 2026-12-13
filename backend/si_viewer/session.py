@@ -801,6 +801,8 @@ class Session(SpectraMixin, FourDMixin, AtomicMixin, StacksMixin, ReshapeMixin):
         self.experiments: dict[str, Experiment] = {}
         # Deletions that can be undone, oldest first (see ``delete_dataset``).
         self.undoable: dict[str, dict] = {}
+        # Datasets that are in an analysis file (saved, or opened from one).
+        self.saved: set[str] = set()
         # Templates objects' simulations (diffsims), by id: (made with, simulation).
         self.template_sims: dict[str, tuple[dict, object]] = {}
         # Orientation maps' IPF colours, by (map id, direction).
@@ -967,6 +969,14 @@ class Session(SpectraMixin, FourDMixin, AtomicMixin, StacksMixin, ReshapeMixin):
             self._compute_initial_maps(si)
         self._set_new_roles(datasets)
         return entry
+
+    def unsaved(self, file_id: str) -> list[str]:
+        """Titles of the file's results that closing it would lose: in no saved
+        analysis (a plugin keeps its own). Changes to one since aren't noticed."""
+        with self._lock:
+            made = [self.datasets[i] for i in self.files[file_id].dataset_ids]
+            return [d.title for d in made
+                    if d.origin != "file" and not d.origin.startswith("plugin:") and d.id not in self.saved]
 
     def close_file(self, file_id: str) -> None:
         with self._lock:

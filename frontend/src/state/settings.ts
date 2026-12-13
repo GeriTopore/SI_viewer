@@ -8,17 +8,22 @@ export const gb = (bytes: number) => {
   return `${v >= 100 ? v.toFixed(0) : v >= 10 ? +v.toFixed(1) : +v.toFixed(2)} GB`;
 };
 
+export type SettingsTab = "performance" | "display" | "files" | "connections" | "plugins" | "about";
+
 interface SettingsState {
   info: SettingsInfo | null;
   open: boolean;
+  tab: SettingsTab;
   error: string | null;
   /** The size (bytes) of the result the process shown would make, if it is a simulation. */
   resultSize: number | null;
   load: () => Promise<void>;
-  setOpen: (open: boolean) => void;
+  /** ``tab``: the one to show (else the last one shown). */
+  setOpen: (open: boolean, tab?: SettingsTab) => void;
   /** Shown at once; saved when the slider rests. */
   change: (patch: Partial<AppSettings>) => void;
-  reset: () => Promise<void>;
+  /** Back to the defaults of these. */
+  reset: (keys: (keyof AppSettings)[]) => Promise<void>;
 }
 
 const SAVE_DELAY_MS = 250;
@@ -38,11 +43,12 @@ export const useSettings = create<SettingsState>((set, get) => {
   return {
     info: null,
     open: false,
+    tab: "performance",
     error: null,
     resultSize: null,
     load: () => take(api.settings),
-    setOpen: (open) => {
-      set({ open });
+    setOpen: (open, tab = get().tab) => {
+      set({ open, tab });
       if (open) void get().load();
     },
     change: (patch) => {
@@ -63,10 +69,9 @@ export const useSettings = create<SettingsState>((set, get) => {
         }
       }, SAVE_DELAY_MS);
     },
-    reset: async () => {
-      window.clearTimeout(timer);
-      pending = {};
-      await take(api.resetSettings);
+    reset: async (keys) => {
+      for (const k of keys) delete pending[k];
+      await take(() => api.changeSettings(Object.fromEntries(keys.map((k) => [k, null]))));
     },
   };
 });

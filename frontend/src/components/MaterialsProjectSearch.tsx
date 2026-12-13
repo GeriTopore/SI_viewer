@@ -4,6 +4,33 @@ import { CloseIcon } from "./Icons";
 
 const hull = (e: number | null) => (e === null ? "–" : e < 0.0005 ? "Stable" : e.toFixed(3));
 
+/** The user's API key, typed in. ``onSave`` is given what sends it to the
+ * backend: it is read from the form once, never kept in the app's state. */
+export function MaterialsProjectKey({ busy, onSave }: { busy: boolean; onSave: (save: () => Promise<void>) => void }) {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const key = String(new FormData(form).get("key") ?? "");
+    if (!key.trim()) return;
+    onSave(async () => {
+      await api.mpSaveKey(key);
+      form.reset();
+    });
+  };
+  return (
+    <form className="mp-key" onSubmit={submit}>
+      <label htmlFor="mp-key">API key</label>
+      <input id="mp-key" name="key" type="password" className="fb-path" autoComplete="off" spellCheck={false} />
+      <button className="secondary" type="submit" disabled={busy}>
+        Save key
+      </button>
+      <a className="small" href="https://next-gen.materialsproject.org/api" target="_blank" rel="noreferrer">
+        Get a key
+      </a>
+    </form>
+  );
+}
+
 /** Search of the Materials Project, in the file browser's place: the chosen
  * structure is downloaded as a .cif on the backend's disk, and its path given
  * to ``onPick``. Without a search: the structures downloaded before. */
@@ -49,19 +76,6 @@ export function MaterialsProjectSearch({ onPick, onBack, onClose }: {
       closed.current = true;
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const saveKey = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    // Read from the form once, never kept in the app's state.
-    const form = e.currentTarget;
-    const key = String(new FormData(form).get("key") ?? "");
-    if (!key.trim()) return;
-    void run("Checking…", async () => {
-      await api.mpSaveKey(key);
-      form.reset();
-      await refresh();
-    });
-  };
 
   const search = (e: FormEvent) => {
     e.preventDefault();
@@ -116,16 +130,15 @@ export function MaterialsProjectSearch({ onPick, onBack, onClose }: {
         {error && <div className="fb-error" role="alert">{error}</div>}
 
         {askKey && (
-          <form className="mp-key" onSubmit={saveKey}>
-            <label htmlFor="mp-key">API key</label>
-            <input id="mp-key" name="key" type="password" className="fb-path" autoComplete="off" spellCheck={false} />
-            <button className="secondary" type="submit" disabled={!!busy}>
-              Save key
-            </button>
-            <a className="small" href="https://next-gen.materialsproject.org/api" target="_blank" rel="noreferrer">
-              Get a key
-            </a>
-          </form>
+          <MaterialsProjectKey
+            busy={!!busy}
+            onSave={(save) =>
+              void run("Checking…", async () => {
+                await save();
+                await refresh();
+              })
+            }
+          />
         )}
 
         <div className="mp-results">

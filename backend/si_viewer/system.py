@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,8 @@ import psutil
 # The processors a batch job was given (PBS, Slurm).
 JOB_CPUS = ("NCPUS", "SLURM_CPUS_PER_TASK")
 CGROUP = Path("/sys/fs/cgroup")
+# What a report of a problem needs the versions of.
+PACKAGES = ("si-viewer", "hyperspy", "exspy", "rosettasciio", "pyxem", "kemstem", "rigidregistration", "numpy", "dask")
 
 
 def cpus() -> int:
@@ -76,6 +79,25 @@ def graphics() -> dict | None:
         return None
 
 
+@functools.cache
+def software() -> dict:
+    """``os``, ``python`` and the ``versions`` of the packages installed."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    versions = {}
+    for name in PACKAGES:
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            pass
+    mac = platform.mac_ver()[0]
+    return {
+        "os": f"macOS {mac}" if mac else f"{platform.system()} {platform.release()}",
+        "python": platform.python_version(),
+        "versions": versions,
+    }
+
+
 def info() -> dict:
     home = Path.home()
     disk = shutil.disk_usage(home)
@@ -85,4 +107,5 @@ def info() -> dict:
         "memory": memory(),
         "disk": {"name": home.drive or "/", "total": disk.total, "free": disk.free},
         "graphics": graphics(),
+        **software(),
     }

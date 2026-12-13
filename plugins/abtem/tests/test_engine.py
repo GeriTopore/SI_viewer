@@ -25,6 +25,7 @@ def _wait(cond, timeout=20.0):
 def env(tmp_path, monkeypatch):
     path = tmp_path / "abtem-env"
     monkeypatch.setenv(engine.ENV_VAR, str(path))
+    monkeypatch.setattr(engine, "card", lambda: None)
     engine._checked.clear()
     return path
 
@@ -115,3 +116,95 @@ def test_worker_refuses_unknown_commands():
 def test_worker_does_not_import_the_app():
     text = "\n".join(p.read_text() for p in engine.WORKER_DIR.glob("*.py"))
     assert "import si_viewer" not in text and "from si_viewer" not in text
+
+
+CARD = {"card": "NVIDIA GeForce RTX 3060 Ti", "driver": "621.01", "memory": 8 * 1024**3, "free": 7 * 1024**3}
+
+
+def _installed(env):
+    _fake_python(env, "print('{\"result\": {\"abtem\": \"1.0.11\"}}')")
+    (env / engine.READY).write_text("{}")
+
+
+def test_card(monkeypatch):
+    class Done:
+        stdout = "NVIDIA GeForce RTX 3060 Ti, 621.01, 8192, 7168\n"
+
+    monkeypatch.setattr(engine.subprocess, "run", lambda *a, **k: Done)
+    assert engine.card() == CARD
+    Done.stdout = ""
+    assert engine.card() is None
+
+    def missing(*a, **k):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(engine.subprocess, "run", missing)
+    assert engine.card() is None
+
+
+def test_gpu_status(client, env, monkeypatch):
+    _installed(env)
+    url = "/api/plugins/abtem/engine"
+    assert client.get(url).json()["gpu"] is None
+    monkeypatch.setattr(engine, "card", lambda: CARD)
+    gpu = client.get(url).json()["gpu"]
+    assert gpu["card"] == CARD["card"] and gpu["installed"] is False and gpu["error"] is None
+    (env / engine.GPU_READY).write_text("{}")
+    assert client.get(url).json()["gpu"]["installed"] is True
+    # A driver too old for the libraries.
+    monkeypatch.setattr(engine, "card", lambda: {**CARD, "driver": "560.94"})
+    gpu = client.get(url).json()["gpu"]
+    assert gpu["installed"] is False and "560.94" in gpu["error"]
+
+
+def test_gpu_setup(client, env, monkeypatch):
+    url = "/api/plugins/abtem/engine/gpu"
+    assert client.post(url).status_code == 409  # no abTEM
+    _installed(env)
+    assert "No NVIDIA GPU" in client.post(url).json()["detail"]
+    monkeypatch.setattr(engine, "card", lambda: CARD)
+    monkeypatch.setattr(engine, "gpu_command", lambda: [sys.executable, "-c", f"open({str(env / engine.GPU_READY)!r}, 'w').write('{{}}')"])
+    job = client.post(url).json()
+    jobs = client.app.state.jobs
+    _wait(lambda: not jobs.jobs[job["id"]].active)
+    assert jobs.jobs[job["id"]].status == "done"
+    assert "already" in client.post(url).json()["detail"]
+
+
+def _setup_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("setup_env", engine.SETUP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_failed_gpu_setup_leaves_abtem_working(env, monkeypatch):
+    setup = _setup_module()
+    _installed(env)
+
+    def fails(*a, **k):
+        raise SystemExit("no connection")
+
+    monkeypatch.setattr(setup, "install", fails)
+    with pytest.raises(SystemExit, match="no connection"):
+        setup.main(["gpu", str(env), str(engine.WORKER), "cupy"])
+    assert engine.status()["installed"] is True
+    assert not (env / engine.GPU_READY).exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows packages' layout")
+def test_compiler_laid_out_for_numba(env):
+    setup = _setup_module()
+    cu = env / "Lib" / "site-packages" / "nvidia" / "cu13"
+    files = {
+        "bin/x86_64/nvrtc64_130_0.dll": "bin", "bin/x86_64/cudart64_13.dll": "bin", "bin/x86_64/nvJitLink_130_0.dll": "bin",
+        "bin/x86_64/nvvm64_40_0.dll": "nvvm/bin", "nvvm/libdevice/libdevice.10.bc": "nvvm/libdevice",
+    }
+    for name in files:
+        (cu / name).parent.mkdir(parents=True, exist_ok=True)
+        (cu / name).write_text(name)
+    setup.lay_out_cuda(env)
+    for name, to in files.items():
+        assert (env / "cuda" / to / name.rsplit("/", 1)[1]).read_text() == name

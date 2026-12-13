@@ -16,6 +16,7 @@ const STEM = {
   // A segmented detector's rings and segments per ring at most (the backend's).
   maxRings: 8,
   maxSegments: 32,
+  maxInterpolation: 10,
 };
 // Detectors to add: abTEM's scan and detect walkthrough (BF, MAADF, HAADF; the
 // quickstart's BF is 0 to the convergence), the usual ABF, half to all of the
@@ -33,6 +34,9 @@ const CUSTOM = { name: "Detector", inner: (alpha) => alpha, outer: (alpha, limit
 const detectorLists = new Map();
 const probeChoice = new Map();
 const detectorChoice = new Map();
+const algorithmChoice = new Map();
+// What runs compute on, kept for every potential while the page is open.
+let deviceChoice = "cpu";
 // A segmented detector as it starts: one ring of four quadrants (as for DPC),
 // over the bright-field disc (outer empty: the probe's convergence).
 const SEGMENTED_DEFAULT = { inner: "", outer: "", rings: "1", segments: "4", rotation: "" };
@@ -42,6 +46,19 @@ const DETECTOR_KINDS = [
   { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: an image per segment (e.g. for DPC)" },
   { key: "pixelated", label: "Pixelated", title: "A diffraction pattern at every position: 4D-STEM data" },
 ];
+const ALGORITHMS = [
+  { key: "multislice", label: "Multislice", title: "Every position's probe taken through the potential" },
+  { key: "prism", label: "PRISM", title: "The probe's plane waves taken through once, then added up for each position: faster for large scans" },
+];
+const DEVICES = [
+  { key: "cpu", label: "Processor", title: "On the computer's processor" },
+  { key: "gpu", label: "GPU", title: "On the NVIDIA card: the same result, about 20–40× faster for multislice" },
+];
+// The least a scan needs of the GPU's memory, in waves beside the potential (the backend's ``gpu_bytes``).
+const GPU_WAVES = 36;
+const GPU_SHARE = 0.9; // of the card's free memory, for a run
+// What a scan position costs in PRISM, in plane waves (measured on SrTiO3).
+const PRISM_POSITION = 1 / 8;
 let detectorId = 0;
 const ANTIALIAS = 2 / 3;
 const BYTES = ["B", "kB", "MB", "GB"];
@@ -284,6 +301,18 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       return next;
     });
     const setPix = (v) => { setPixState(v); detectorChoice.set(d.id, { kind, seg, pix: v }); };
+    // Multislice or PRISM, and PRISM's interpolation (as typed).
+    const [algorithm, setAlgorithm] = React.useState(() => algorithmChoice.get(d.id)?.algorithm ?? "multislice");
+    const [interpolation, setInterpolation] = React.useState(() => algorithmChoice.get(d.id)?.interpolation ?? "1");
+    React.useEffect(() => { algorithmChoice.set(d.id, { algorithm, interpolation }); }, [d.id, algorithm, interpolation]);
+    const [device, setDeviceState] = React.useState(deviceChoice);
+    const onGpu = device === "gpu";
+    const setDevice = (k) => {
+      deviceChoice = k;
+      setDeviceState(k);
+      // The card's free memory changes.
+      host.request(`${API}/engine`).then((e) => { if (mounted.current) setEngine(e); }).catch(() => undefined);
+    };
     const [job, setJob] = React.useState(null);
     const [error, setError] = React.useState(null);
     // How many times the model repeats along x and y: 1/kx × 1/ky of the cell tiles the rest.
@@ -375,7 +404,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       : !(maxAngle > 0) ? "Largest angle: above 0 mrad"
       : maxAngle > top ? `Largest angle: up to ${top} mrad at this sampling`
       : null;
-    const kStep = tileOk ? Math.max(...[cellX * tiles[0], cellY * tiles[1]].map((l) => (wavelength(kv) * 1000) / l)) : null;
+    const prism = algorithm === "prism";
+    const factor = prism ? Number(interpolation) : 1;
+    const factorOk = Number.isInteger(factor) && factor >= 1 && factor <= STEM.maxInterpolation;
+    // The cell each position's wave has: PRISM's interpolation cuts it.
+    const windowXY = tileOk && factorOk ? [(cellX * tiles[0]) / factor, (cellY * tiles[1]) / factor] : null;
+    const kStep = windowXY ? Math.max(...windowXY.map((l) => (wavelength(kv) * 1000) / l)) : null;
     const patternSide = pixelated && !pixProblem && kStep ? 2 * Math.floor(maxAngle / kStep) + 1 : null;
 
     // What a run keeps per position: the polar bins, a value per segment, or a pattern.
@@ -390,14 +424,34 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     const tooLarge = tileOk && Math.max(tiledX, tiledY) > STEM.maxGpts;
     const resources = host.useResources(polarBytes);
     const tooMuchPolar = resources.tooLarge;
-    const small = tileOk && Math.min(cellX * tiles[0], cellY * tiles[1]) < STEM.probeExtent;
+    const small = windowXY && Math.min(...windowXY) < STEM.probeExtent;
+    const divides = !tileOk || !factorOk || (tiledX % factor === 0 && tiledY % factor === 0);
+    // PRISM's plane waves (those in the aperture, λ / window apart), and its speed against multislice's wave per position.
+    const planeWaves = windowXY && alphaOk ? Math.PI * (alpha / 1000 / wavelength(kv)) ** 2 * windowXY[0] * windowXY[1] : null;
+    const count = positions && positions[0] * positions[1];
+    const speedup = planeWaves && count ? count / (planeWaves + count * PRISM_POSITION) : null;
+    const times = (x) => `≈ ${num(x, x < 3 ? 1 : 0)}×`;
+    // Measured on the processor: not shown for the GPU.
+    const speed = !speedup || onGpu ? null
+      : prism ? (speedup > 1.2 ? `${times(speedup)} faster than multislice` : speedup < 0.8 ? `${times(1 / speedup)} slower than multislice` : "About the same as multislice")
+      : speedup > 1.5 ? `PRISM: ${times(speedup)} faster` : null;
     let memory = null;
-    if (tileOk && positions && polarBytes !== null) {
+    if (tileOk && positions && polarBytes !== null && (!prism || planeWaves)) {
       const waves = Math.min(resources.threads * STEM.batchBytes, positions[0] * positions[1] * tiledX * tiledY * 8 * 4);
-      memory = tiledX * tiledY * s.slices * 4 + polarBytes + waves;
+      // PRISM: its matrix (as the backend's ``prism_bytes``).
+      const matrix = planeWaves * tiledX * tiledY * (4 / 9) * 8 * (factor === 1 ? 2 : 3);
+      const potential = tiledX * tiledY * s.slices * 4;
+      memory = onGpu
+        ? Math.max(2.2 * potential, potential + Math.max(tiledX * tiledY * 8 * GPU_WAVES, prism ? matrix : 0))
+        : potential + polarBytes + (prism ? matrix : waves);
     }
+    const gpu = engine?.gpu;
+    const gpuProblem = !onGpu || !engine ? null
+      : !gpu ? "No NVIDIA GPU was found"
+      : gpu.error ?? (!gpu.installed ? "Set up the GPU first: Settings › Plugins"
+      : memory !== null && memory > GPU_SHARE * gpu.free ? `More than the GPU's free memory (${size(gpu.free)})` : null);
     const valid = energyOk && alphaOk && tileOk && regionOk && samplingOk && (!annular || stepOk) && !segProblem
-      && !pixProblem && !tooLarge && !tooMuchPolar;
+      && !pixProblem && !tooLarge && !tooMuchPolar && factorOk && divides;
 
     const run = async () => {
       setError(null);
@@ -416,6 +470,9 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
           detector: kind,
           segmented: segmented ? segValue : null,
           pixelated: pixelated ? { max_angle: maxAngle } : null,
+          algorithm,
+          interpolation: factor,
+          device,
         }, (j) => { if (mounted.current) setJob(j); }));
       } catch (e) {
         if (mounted.current) setError(e.message);
@@ -482,7 +539,19 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         segmented && row("Rotation (°)", segNumber("rotation", "Segments rotation", { min: -360, max: 360, step: 5, placeholder: "0" }),
           "Where segment A starts, counter-clockwise from +kx"),
         pixelated && row("Largest angle (mrad)", number("Largest angle", pix, setPix, { min: 1, step: 10, placeholder: String(top) }),
-          "Empty: the sampling's limit")),
+          "Empty: the sampling's limit"),
+        row("Algorithm", h("div", { className: "segmented", role: "group", "aria-label": "Algorithm" },
+          ALGORITHMS.map((k) => h("button", {
+            key: k.key, type: "button", className: algorithm === k.key ? "active" : undefined, "aria-pressed": algorithm === k.key,
+            disabled: active, title: k.title, onClick: () => setAlgorithm(k.key),
+          }, k.label)))),
+        prism && row("Interpolation", number("Interpolation", interpolation, setInterpolation, { min: 1, max: STEM.maxInterpolation, step: 1 }),
+          "1: the same as multislice. f: 1/f² of the plane waves in 1/f of the cell, faster but approximate"),
+        (gpu || onGpu) && row("Run on", h("div", { className: "segmented", role: "group", "aria-label": "Run on" },
+          DEVICES.map((k) => h("button", {
+            key: k.key, type: "button", className: device === k.key ? "active" : undefined, "aria-pressed": device === k.key,
+            disabled: active, title: k.title, onClick: () => setDevice(k.key),
+          }, k.label))), gpu?.card)),
       segmented && !segProblem && h(SegmentSchematic, { ...segValue, alpha, top }),
       h("dl", { className: "props" },
         annular && limit !== null && row("Scattering kept", `0–${top} mrad`,
@@ -490,12 +559,15 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         tileOk && row("Cell", `${(cellX * tiles[0]).toFixed(1)} × ${(cellY * tiles[1]).toFixed(1)} Å`),
         tileOk && row("Grid", `${tiledX} × ${tiledY}`),
         positions && row("Positions", `${positions[0]} × ${positions[1]} = ${positions[0] * positions[1]}`),
+        prism && planeWaves && row("Plane waves", `≈ ${Math.round(planeWaves)}`, "PRISM is faster when there are more positions than plane waves"),
+        prism && factor > 1 && windowXY && row("Window", `${windowXY.map((x) => x.toFixed(1)).join(" × ")} Å`, "What each position's wave is cut to"),
+        speed && row("Speed", speed, "An estimate from the positions and the plane waves"),
         pixelated && patternSide && row("Patterns", `≈ ${patternSide} × ${patternSide} · ${num(kStep, 3)} mrad`),
         polarBytes !== null && (segmented
           ? row("Segment data", size(polarBytes), `${bins} segments: an image each`)
           : pixelated ? row("4D data", `≈ ${size(polarBytes)}`)
           : row("Polar data", size(polarBytes), `${bins} bins`)),
-        memory !== null && row("Memory", `≈ ${size(memory)}`),
+        memory !== null && row(onGpu ? "GPU memory" : "Memory", `≈ ${size(memory)}`, onGpu ? "The least it needs: more is used, up to the card's free memory, to compute faster" : undefined),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
       ctfs && !probeCtfs.length && h("p", { className: "model-warning small" }, "Make a CTF with an aperture (New CTF)"),
@@ -508,12 +580,16 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       pixProblem && h("p", { className: "model-warning small" }, pixProblem),
       tooLarge && h("p", { className: "model-warning small" }, `Limit: ${STEM.maxGpts} pixels per side`),
       tooMuchPolar && resources.note(`${pixelated ? "4D" : "polar"} data`),
-      small && h("p", { className: "model-warning small" }, "Small cell: the probe can wrap into itself"),
+      small && h("p", { className: "model-warning small" }, `Small ${factor > 1 ? "window" : "cell"}: the probe can wrap into itself`),
+      !factorOk && h("p", { className: "model-warning small" }, `Interpolation: 1–${STEM.maxInterpolation}`),
+      !divides && h("p", { className: "model-warning small" }, `Interpolation ${factor}: tile by a multiple of ${factor}`),
+      prism && factorOk && factor > 1 && h("p", { className: "model-warning small" }, "Interpolation is approximate, most at high angles"),
       engine && !engine.installed && h("p", { className: "model-warning small" }, "Install abTEM first"),
+      gpuProblem && h("p", { className: "model-warning small" }, gpuProblem),
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", { className: "primary", disabled: !valid || !engine?.installed, onClick: run }, "Scan"));
+        : h("button", { className: "primary", disabled: !valid || !engine?.installed || (onGpu && !gpu?.installed), onClick: run }, "Scan"));
   }
 
   /** Images of a STEM run, each an annulus integrated from its saved polar
@@ -786,6 +862,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
           : row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
         (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${x.inner}–${x.outer}`).join(", ") : "None"),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
+        row("Algorithm", s.algorithm === "prism" ? `PRISM, interpolation ${s.interpolation}` : "Multislice"),
+        s.device === "gpu" && row("Run on", "GPU"),
         row("abTEM", s.abtem),
         row("Folder", s.run)));
   }

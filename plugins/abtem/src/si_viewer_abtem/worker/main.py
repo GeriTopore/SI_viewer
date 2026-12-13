@@ -11,6 +11,10 @@ import platform
 import sys
 
 
+# The share of the GPU's free memory simulations may use.
+GPU_SHARE = 0.9
+
+
 def emit(**message) -> None:
     print(json.dumps(message), flush=True)
 
@@ -44,6 +48,39 @@ def _compute(lazy, workers: int, start: float, span: float, message: str):
     emit(progress=start, message=message)
     with Progress():
         return lazy.compute(scheduler="threads", num_workers=workers)
+
+
+def use_gpu() -> None:
+    """Have abTEM compute on the GPU. Its own GPU code (compiled by numba)
+    finds NVIDIA's compiler in the ``cuda`` folder the install made."""
+    import os
+    from pathlib import Path
+
+    cuda = Path(sys.prefix) / "cuda"
+    if cuda.is_dir():
+        os.environ["CUDA_HOME"] = str(cuda)
+    import abtem
+    import cupy
+
+    abtem.config.set({"device": "gpu"})
+    # Past the card's memory Windows goes on in the computer's, many times
+    # slower: stop before, so that what isn't in use is given back first.
+    cupy.get_default_memory_pool().set_limit(size=int(GPU_SHARE * cupy.cuda.runtime.memGetInfo()[0]))
+
+
+def gpu_ping() -> dict:
+    """The card and the versions GPU simulations will run with, after a small
+    scan on it: everything they need is there."""
+    use_gpu()
+    import abtem
+    import ase
+    import cupy
+
+    abtem.config.set({"diagnostics.progress_bar": False})
+    potential = abtem.Potential(ase.Atoms("Si", cell=[4, 4, 4], pbc=True), gpts=32, slice_thickness=2)
+    probe = abtem.Probe(energy=200e3, semiangle_cutoff=20)
+    probe.scan(potential, scan=abtem.GridScan(gpts=(2, 2)), detectors=abtem.FlexibleAnnularDetector()).compute(scheduler="synchronous")
+    return {"card": cupy.cuda.runtime.getDeviceProperties(0)["name"].decode(), "cupy": cupy.__version__}
 
 
 def _model(settings: dict):
@@ -91,22 +128,17 @@ def _potential_kwargs(settings: dict) -> dict:
 def _potential(settings: dict, tile: tuple[int, int] = (1, 1), exit_planes: int | tuple[int, ...] | None = None):
     """The model's abTEM potential, with frozen phonons if ``settings`` ask
     (then multislice through it gives waves with a leading configuration
-    axis). ``tile``: the model repeated along x and y (the phonons of every
-    repeat are independent); ``exit_planes``: as abTEM's."""
-    import math
-
+    axis), on the ``gpts`` the potential was made with. ``tile``: the model
+    repeated along x and y, on the same pixels (the phonons of every repeat
+    are independent); ``exit_planes``: as abTEM's."""
     import abtem
 
     atoms = _model(settings)
     extra = {} if exit_planes is None else {"exit_planes": exit_planes}
-    if tuple(tile) == (1, 1):
-        grid = {"sampling": settings["sampling"]}
-    else:
-        # The grid of the unit, repeated: the same pixels as tiling its potential.
-        x, y = (math.ceil(float(length) / settings["sampling"]) * t for length, t in zip(atoms.cell.lengths(), tile))
+    gpts = tuple(int(n) * t for n, t in zip(settings["gpts"], tile))
+    if tuple(tile) != (1, 1):
         atoms = atoms * (tile[0], tile[1], 1)
-        grid = {"gpts": (x, y)}
-    return abtem.Potential(_phonons(settings, atoms) or atoms, **grid, **_potential_kwargs(settings), **extra)
+    return abtem.Potential(_phonons(settings, atoms) or atoms, gpts=gpts, **_potential_kwargs(settings), **extra)
 
 
 def hrtem(request: dict) -> dict:
@@ -208,7 +240,7 @@ def potential(request: dict) -> dict:
 
     atoms = _model(request)
     phonons = _phonons(request, atoms)
-    kwargs = {"sampling": request["sampling"], **_potential_kwargs(request)}
+    kwargs = {"gpts": tuple(request["gpts"]), **_potential_kwargs(request)}
     if phonons is None:
         built = abtem.Potential(atoms, **kwargs)
         slices = _compute(built.build(), request["workers"], 0.1, 0.85, "Building the potential slices")
@@ -540,7 +572,7 @@ def serve() -> None:
 
 # Each command, and whether it takes a request file.
 COMMANDS = {
-    "ping": (ping, False), "potential": (potential, True), "hrtem": (hrtem, True), "wavefunction": (wavefunction, True),
+    "ping": (ping, False), "gpu-ping": (gpu_ping, False), "potential": (potential, True), "hrtem": (hrtem, True), "wavefunction": (wavefunction, True),
 }
 
 
@@ -570,11 +602,16 @@ def main(argv: list[str]) -> int:
         print(f"Unknown worker command: {' '.join(argv)}", file=sys.stderr)
         return 2
     run, takes_request = command
-    if takes_request:
-        with open(argv[1], encoding="utf-8") as f:
-            emit(result=run(json.load(f)))
-    else:
-        emit(result=run())
+    try:
+        if takes_request:
+            with open(argv[1], encoding="utf-8") as f:
+                emit(result=run(json.load(f)))
+        else:
+            emit(result=run())
+    except Exception as e:
+        if type(e).__name__ == "OutOfMemoryError":  # CuPy's, which only a GPU run imports
+            raise SystemExit("Not enough GPU memory: run it on the processor") from None
+        raise
     return 0
 
 

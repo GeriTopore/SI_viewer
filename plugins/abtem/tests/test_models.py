@@ -10,7 +10,7 @@ from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import Session
 from si_viewer_abtem.models import build_model, orient, periods, preview, read_model
-from si_viewer_abtem.structures import StructureError
+from si_viewer_abtem.structures import StructureError, read_cif, read_structure, structure_atoms
 
 from test_projects import MIXED, STO
 
@@ -102,9 +102,8 @@ def test_110_atoms_form_columns_along_the_beam(sto):
 
 
 def test_hexagonal_orientations(zno):
-    from si_viewer_abtem.models import _read_unit
 
-    cell = _read_unit(zno).cell.array
+    cell = read_cif(zno).cell.array
     o = orient(cell, [0, 0, 1])
     assert o.strain_percent == 0 and o.cells == 2
     np.testing.assert_allclose(sorted(o.lengths[:2]), [3.25, 3.25 * 3**0.5], rtol=1e-6)
@@ -165,6 +164,57 @@ def test_periods_are_the_smallest_repeats(tmp_path, sto):
     mixed = tmp_path / "mixed.cif"
     mixed.write_text(MIXED)
     assert periods(build_model(mixed, [0, 0, 1], [4, 4, 1], seed=3)[0]) == [1, 1]
+
+
+def _listed(path, n, seed=0, extra="", beta=100):
+    """A P1 CIF of ``n`` atoms on a jittered grid, as ASE writes one."""
+    import ase.io
+    from ase import Atoms
+
+    side = int(np.ceil(n ** (1 / 3)))
+    rng = np.random.default_rng(seed)
+    grid = np.stack(np.unravel_index(np.arange(n), (side,) * 3), 1) * 3.0 + rng.uniform(0, 0.5, (n, 3))
+    ase.io.write(path, Atoms(rng.choice(["Sr", "Ti", "O"], n), positions=grid, cell=[side * 3.0, side * 3.1, side * 3.2, 90, beta, 90], pbc=True))
+    path.write_text(path.read_text().rstrip("\n") + "\n" + extra)
+    return path
+
+
+def test_listed_atoms_are_read_as_ase_reads_them(tmp_path):
+    import ase.io
+
+    # Listed twice: the first atom again on the far face of the cell.
+    path = _listed(tmp_path / "listed.cif", 40, extra="  O   Oa  1.0  0.5  0.00001  0.5  1.0000\n  O   Ob  1.0  0.5  0.99999  0.5  1.0000\n")
+    ours, theirs = read_cif(path), ase.io.read(path, index=0)
+    assert len(ours) == len(theirs) == 41 and "occupancy" not in ours.info
+    np.testing.assert_allclose(ours.positions, theirs.positions, atol=1e-9)
+    np.testing.assert_allclose(ours.cell.array, theirs.cell.array)
+    for key in ("numbers", "spacegroup_kinds"):
+        np.testing.assert_array_equal(ours.arrays[key], theirs.arrays[key])
+    assert ours.pbc.all() and ours.info["spacegroup"].no == 1
+
+
+def test_other_cifs_are_left_to_ase(tmp_path, sto):
+    import ase.io
+
+    shared = tmp_path / "shared.cif"  # two elements on one site, each said to be full
+    _listed(shared, 8, extra="  O   Oa  1.0  0.5  0.5  0.5  1.0000\n  Ti  Tia  1.0  0.5  0.5  0.5  1.0000\n")
+    mixed = tmp_path / "mixed.cif"
+    mixed.write_text(MIXED)
+    for path in (sto, mixed, shared):
+        ours, theirs = read_cif(path), ase.io.read(path, index=0)
+        assert ours == theirs and ours.info["occupancy"] == theirs.info["occupancy"]
+
+
+def test_tens_of_thousands_of_atoms_are_read_in_seconds(tmp_path):
+    import time
+
+    path = _listed(tmp_path / "large.cif", 20000, beta=90)
+    start = time.perf_counter()
+    assert read_structure(path)["atoms"] == 20000
+    assert len(structure_atoms(path)["sites"]) == 20000
+    model, _ = build_model(path, [0, 0, 1], [1, 1, 1])
+    assert len(model) == 20000
+    assert time.perf_counter() - start < 30  # ASE alone: over half an hour
 
 
 def test_vacancies_are_removed(tmp_path):

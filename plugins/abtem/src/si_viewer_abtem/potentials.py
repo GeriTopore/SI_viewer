@@ -48,12 +48,26 @@ def configs_of(potential: dict) -> int:
     return int(potential.get("phonon_configs") or 0)
 
 
+def fast_size(n: int) -> int:
+    """The smallest size from ``n`` up with no prime factor above 7: Fourier
+    transforms of other sizes are slower. ``fastSize`` in index.js is the same."""
+    while True:
+        rest = n
+        for p in (2, 3, 5, 7):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            return n
+        n += 1
+
+
 def grid(lengths, settings: PotentialSettings) -> tuple[int, int, int]:
-    """Pixels along x and y, and slices along z, for a cell of ``lengths`` (Å)."""
+    """Pixels along x and y (at least as fine as the sampling asked for), and
+    slices along z, for a cell of ``lengths`` (Å)."""
     x, y, z = (float(v) for v in lengths[:3])
     return (
-        math.ceil(x / settings.sampling),
-        math.ceil(y / settings.sampling),
+        fast_size(math.ceil(x / settings.sampling)),
+        fast_size(math.ceil(y / settings.sampling)),
         math.ceil(z / settings.slice_thickness),
     )
 

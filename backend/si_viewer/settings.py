@@ -1,4 +1,5 @@
-"""How much of the computer the app uses, as the user set it (the Settings window).
+"""The app's settings, as the user set them in the Settings window (those of the
+browser, like the theme, are kept there: ``frontend/src/state/ui.ts``).
 
 Kept in ``FILE``, only what was changed, so that the defaults can improve. The
 defaults hold until ``load`` (called when the server starts) reads it.
@@ -28,6 +29,15 @@ class Settings(BaseModel):
     threads: int | None = Field(None, ge=1, le=1024)
     # Frames kept of each in-situ series.
     frame_cache_gb: float = Field(1.5, ge=0.5, le=4096)
+    # Where Open starts; None: the last folder used.
+    start_folder: str | None = None
+    # Where downloaded structures go; None: ``~/.si-viewer/structures``.
+    structures_folder: str | None = None
+    # Ask before closing a file with results that are in no saved analysis.
+    confirm_close: bool = True
+
+
+FOLDERS = ("start_folder", "structures_folder")
 
 
 current = Settings()
@@ -90,6 +100,7 @@ def change(patch: dict) -> None:
     unknown = set(patch) - set(Settings.model_fields)
     if unknown:
         raise ValueError(f"No such setting: {', '.join(sorted(unknown))}")
+    patch = {k: _folder(v) if k in FOLDERS and v is not None else v for k, v in patch.items()}
     checked = Settings(**{k: v for k, v in {**_saved, **patch}.items() if v is not None})
     saved = checked.model_dump(exclude_unset=True)
     _write(saved)
@@ -97,9 +108,13 @@ def change(patch: dict) -> None:
     use(current.model_copy(update={k: getattr(checked, k) for k in patch}))
 
 
-def reset() -> None:
-    """Use the defaults, and forget what was saved."""
-    change(dict.fromkeys(Settings.model_fields))
+def _folder(path: object) -> str:
+    """``path`` in full. ValueError if it isn't a folder (checked only when it
+    is set: one that has gone since must not make the file unusable)."""
+    folder = Path(str(path)).expanduser()
+    if not folder.is_absolute() or not folder.is_dir():
+        raise ValueError(f"Not a folder: {path}")
+    return str(folder)
 
 
 def _write(saved: dict) -> None:

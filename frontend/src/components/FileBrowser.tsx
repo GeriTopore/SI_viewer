@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { api, ApiError, type FsEntry, type FsListing, type MissingRaw, type SaveLevel } from "../api/client";
 import { openAnalysis, saveAnalysis, workspaceToSave } from "../state/project";
 import { baseName, useDatasets } from "../state/datasets";
+import { useSettings } from "../state/settings";
 import { useUi } from "../state/ui";
 import { bytesLabel } from "../format";
 import { CloseIcon, UpIcon } from "./Icons";
@@ -68,9 +69,13 @@ export function FileBrowser() {
     [setLastDir],
   );
 
-  // On open: the last folder used, or the home folder if that has gone.
+  // Files to open: from the folder set in Settings. Else, or if it has gone,
+  // the last folder used, then the home folder.
   useEffect(() => {
-    navigate(lastDir || undefined).then((ok) => ok || navigate());
+    const start = mode === "pick" || mode === "save-analysis" ? null : useSettings.getState().info?.values.start_folder;
+    void (async () => {
+      (start && (await navigate(start))) || (lastDir && (await navigate(lastDir))) || (await navigate());
+    })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const entries = listing?.entries ?? [];

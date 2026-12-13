@@ -21,6 +21,15 @@ WORKER = WORKER_DIR / "main.py"
 SETUP = WORKER_DIR / "setup_env.py"
 INSTALL_KIND = "engine-install"
 
+# Computing on an NVIDIA card: CuPy with NVIDIA's libraries (``nvvm``: its
+# compiler, for the parts of abTEM numba compiles), and the first driver that
+# runs them.
+GPU_PACKAGES = ["cupy-cuda13x[ctk]==14.2.0", "cuda-toolkit[nvvm]==13.5.1"]
+GPU_READY = ".gpu-ready"
+GPU_DRIVER = 580
+# The share of the card's free memory a simulation may use (the worker's GPU_SHARE).
+GPU_SHARE = 0.9
+
 # The last check of the environment: (.ready's modification time, result).
 _checked: dict[Path, tuple[float, dict]] = {}
 
@@ -122,6 +131,38 @@ def python_path(env: Path | None = None) -> Path:
 
 def setup_command() -> list[str]:
     return [sys.executable, "-I", str(SETUP), str(env_path()), f"abtem=={ABTEM_VERSION}", str(WORKER)]
+
+
+def gpu_command() -> list[str]:
+    return [sys.executable, "-I", str(SETUP), "gpu", str(env_path()), str(WORKER), *GPU_PACKAGES]
+
+
+def card() -> dict | None:
+    """The NVIDIA card: ``card`` (its name), ``driver``, ``memory`` and
+    ``free`` (bytes). None without one."""
+    try:
+        done = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,driver_version,memory.total,memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10,
+        )
+        name, driver, total, free = (x.strip() for x in done.stdout.splitlines()[0].rsplit(",", 3))
+        return {"card": name, "driver": driver, "memory": int(total) * 1024**2, "free": int(free) * 1024**2}
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
+def gpu() -> dict | None:
+    """The card, whether simulations can run on it (``installed``) and why it
+    can't be set up (``error``). None without a card."""
+    found = card()
+    if found is None:
+        return None
+    old = int(found["driver"].split(".")[0]) < GPU_DRIVER
+    return {
+        **found,
+        "installed": (env_path() / GPU_READY).is_file() and not old,
+        "error": f"The GPU needs NVIDIA driver {GPU_DRIVER} or later: {found['driver']} is installed" if old else None,
+    }
 
 
 def _ping(python: Path) -> dict:

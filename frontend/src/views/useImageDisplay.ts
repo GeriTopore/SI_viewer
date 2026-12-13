@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { Frame } from "../api/arrays";
-import { DEFAULT_COLORMAP, useDisplay } from "../state/display";
+import { defaultColormap, useDisplay } from "../state/display";
+import { useUi } from "../state/ui";
 import { autoRange, sortedSample } from "../viewer/contrast";
 import type { DisplayParams } from "../viewer/renderer";
 
@@ -15,7 +16,7 @@ export function autoContrast(key: string, frame: Frame, version = "", colormap?:
   const seen = contrastedFor.get(key);
   contrastedFor.set(key, version);
   if (display[key] && (seen === undefined || seen === version)) return;
-  const cmap = display[key]?.colormap ?? colormap?.() ?? DEFAULT_COLORMAP;
+  const cmap = display[key]?.colormap ?? colormap?.() ?? defaultColormap();
   const sorted = sortedSample(frame.data);
   // A direction drawn with its magnitude as brightness (DPC): the whole
   // circle. A phase (cmocean's phase map): 0–2π, as kemstem plots it; values
@@ -23,7 +24,7 @@ export function autoContrast(key: string, frame: Frame, version = "", colormap?:
   // of them. Diverging maps (strain): symmetric about 0.
   const extreme = sorted.length ? Math.max(Math.abs(sorted[0]), Math.abs(sorted[sorted.length - 1])) || 1 : 1;
   const phaseRange: [number, number] = sorted.length && sorted[0] < 0 ? [-extreme, extreme] : [0, 2 * Math.PI];
-  let [lo, hi] = frame.shade ? [-180, 180] : cmap === "phase" ? phaseRange : autoRange(sorted);
+  let [lo, hi] = frame.shade ? [-180, 180] : cmap === "phase" ? phaseRange : autoRange(sorted, useUi.getState().contrastClip);
   // Colours darkened by a value (an orientation map's IPF images, by the
   // correlation): from 0, so the shading is a fraction of the best.
   if (frame.rgb) lo = 0;

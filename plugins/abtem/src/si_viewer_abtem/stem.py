@@ -45,6 +45,7 @@ LABEL_SEGMENT = "Segment"
 LABEL_PIXELATED = "4D-STEM"
 RESULT_PATTERNS = "stem-patterns"
 PATTERNS_FILE = "patterns.hspy"
+MAX_INTERPOLATION = 10
 
 
 class Pixelated(BaseModel):
@@ -134,6 +135,20 @@ class StemSettings(BaseModel):
     detector: Literal["annular", "segmented", "pixelated"] = "annular"
     segmented: Segmented | None = None
     pixelated: Pixelated | None = None
+    # "prism": the probe's plane waves propagated once and added up for each
+    # position (abTEM's SMatrix): the same result, faster when the positions
+    # outnumber the plane waves. ``interpolation`` f uses 1/f² of the waves,
+    # in a window of 1/f of the cell: faster, but approximate.
+    algorithm: Literal["multislice", "prism"] = "multislice"
+    interpolation: int = Field(1, ge=1, le=MAX_INTERPOLATION)
+    # Computed on the processor, or the NVIDIA card: the same result.
+    device: Literal["cpu", "gpu"] = "cpu"
+
+    @model_validator(mode="after")
+    def _interpolated(self):
+        if self.interpolation > 1 and self.algorithm != "prism":
+            raise ValueError("Interpolation is for PRISM")
+        return self
 
     @model_validator(mode="after")
     def _detector(self):
@@ -228,6 +243,24 @@ def pattern_shape(energy_kv: float, max_angle: float, gpts, pixel) -> list[int]:
     step = max(wavelength(energy_kv) * 1000 / (n * p) for n, p in zip(gpts, pixel))
     n = 2 * int(max_angle // step) + 1
     return [n, n]
+
+
+def prism_bytes(energy_kv: float, semiangle: float, gpts, pixel, interpolation: int) -> float:
+    """About the memory PRISM needs for its matrix: the probe's plane waves
+    (λ / extent apart, every ``interpolation``-th) on the grid cut to 2/3, as
+    complex64; twice while its batches are joined, and interpolated once more
+    for the parts two threads copy."""
+    waves = math.pi * (semiangle / 1000 / wavelength(energy_kv)) ** 2 * math.prod(n * p for n, p in zip(gpts, pixel))
+    return waves / interpolation**2 * math.prod(gpts) * 4 / 9 * 8 * (2 if interpolation == 1 else 3)
+
+
+def gpu_bytes(gpts, slices: int, matrix: float = 0.0) -> float:
+    """About the GPU memory a scan needs at least: the potential's slices
+    (twice while they are built), or with them the waves of one position
+    (the worker's GPU_FIXED + GPU_PER_POSITION), or PRISM's ``matrix``."""
+    pixels = math.prod(gpts)
+    potential = pixels * slices * 4
+    return max(2.2 * potential, potential + max(pixels * 8 * 36, matrix))
 
 
 def scan_gpts(extent: float, sampling: float) -> int:
@@ -328,9 +361,26 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         tiled = [n * t for n, t in zip(gpts, body.tile)]
         if max(tiled) > MAX_GPTS:
             raise HTTPException(422, f"{tiled[0]} × {tiled[1]} pixels: the limit is {MAX_GPTS} per side")
+        if any(n % body.interpolation for n in tiled):
+            raise HTTPException(
+                422, f"Interpolation {body.interpolation}: the grid, {tiled[0]} × {tiled[1]}, must divide by it. Tile by a multiple of {body.interpolation}",
+            )
+        if body.device == "gpu":
+            gpu = engine.gpu()
+            if gpu is None or not gpu["installed"]:
+                raise HTTPException(409, "Set up the GPU first: Settings › Plugins")
+            matrix = prism_bytes(body.energy_kv, body.semiangle, tiled, pixel, body.interpolation) if body.algorithm == "prism" else 0.0
+            needed, free = gpu_bytes(tiled, source.plugin["settings"]["slices"], matrix), engine.GPU_SHARE * gpu["free"]
+            if needed > free:
+                raise HTTPException(422, f"This needs about {needed / 1024**3:.1f} GB of GPU memory: {free / 1024**3:.1f} GB is free")
+        elif body.algorithm == "prism":
+            needed, free = prism_bytes(body.energy_kv, body.semiangle, tiled, pixel, body.interpolation), ctx.free_memory
+            if needed > free:
+                raise HTTPException(422, f"PRISM needs about {needed / 1024**3:.1f} GB of memory: {free / 1024**3:.1f} GB is free")
         # What the run keeps per position: the polar bins, the segments, or a pattern.
         if body.detector == "pixelated":
-            pattern = pattern_shape(body.energy_kv, body.pixelated.max_angle, tiled, pixel)
+            window = [n // body.interpolation for n in tiled]
+            pattern = pattern_shape(body.energy_kv, body.pixelated.max_angle, window, pixel)
             bins, what = pattern[0] * pattern[1], f"{pattern[0]} × {pattern[1]} patterns"
         else:
             bins = body.segmented.rings * body.segmented.segments if body.detector == "segmented" else int(limit // body.step)
@@ -490,6 +540,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         request = {
             **potential_settings,
             **lens,
+            "gpts": source.plugin["settings"]["gpts"],
             "model": str(item_file(model)),
             "folder": str(folder),
             "energy": body.energy_kv * 1e3,
@@ -505,10 +556,15 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             "detector": body.detector,
             "segmented": body.segmented.model_dump() if body.detector == "segmented" else None,
             "pixelated": body.pixelated.model_dump() if body.detector == "pixelated" else None,
+            "algorithm": body.algorithm,
+            "interpolation": body.interpolation,
+            "device": body.device,
             "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         title = f"STEM {body.energy_kv:g} kV, {body.semiangle:g} mrad, Δf {body.defocus:g} Å"
+        if body.algorithm == "prism":
+            title += ", PRISM" + (f" interpolation {body.interpolation}" if body.interpolation > 1 else "")
 
         def on_result(result: dict) -> dict:
             current = ctx.session.datasets.get(source.id)

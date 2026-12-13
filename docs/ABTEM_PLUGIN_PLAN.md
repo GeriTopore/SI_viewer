@@ -286,6 +286,12 @@ Each phase ends with something usable.
   than a tolerance × the sum of covalent radii, default 1.05; no metal–metal bonds
   when a non-metal is present), mixed sites as viewer-facing wedges with vacancies
   in grey and clashing colours separated, transparent PNG export.
+- Large structures (built): `read_cif` takes the atoms directly from a CIF that
+  lists every one (no symmetry but the identity, full occupancy), since ASE
+  compares each site with all the others; any other CIF still goes through ASE, so
+  large ones with mixed sites stay slow. The last four are kept in memory. The
+  view has one mesh per kind of site, not per site. Checked on a twisted SrTiO3
+  bilayer of 41,605 atoms: about 3 s to add, 0.4 s to draw.
 - 2d (built): *Create model* in the Process tab. The form doesn't follow the view.
   z is [uvw]; x and y are the shortest perpendicular lattice directions, with y
   nearest the viewer's up. Built with ASE in the plugin's environment, because
@@ -316,6 +322,8 @@ Each phase ends with something usable.
   the top). It opens on *Projected*, the stack's Sum, which equals abTEM's
   projected potential exactly; there is no separate projected object. Masks and
   kemstem need a single image, so they aren't offered on a Potential.
+  Grid sizes are rounded up to ones with no prime factor above 7, which compute
+  faster (1269 → 1280: about 30%); runs use the grid their potential was made with.
   New settings add a Potential; the same settings reuse it. Limits: 4096 pixels
   per side, and the largest result in Settings (2 GB unless changed) of slices.
 - Frozen phonons (built): a Potential setting (abTEM `FrozenPhonons`: 0 or 1
@@ -498,6 +506,43 @@ Each phase ends with something usable.
   (`examples/abtem/MoS2 scan and detect`): patterns identical to abTEM's
   `PixelatedDetector(max_angle=200)` after `interpolate("uniform")`
   (7 × 11 × 156 × 155, 5 s).
+  **Run on** (2026-12-13): *Processor* (default) or *GPU* (an NVIDIA card), for
+  every detector, phonons and PRISM; shown when there is a card. The choice
+  stays for all potentials while the page is open, and a run's Info says *Run
+  on GPU*. Set up once in Settings › Plugins (or a model's *abTEM*): *Set up
+  GPU* adds CuPy and NVIDIA's libraries (`engine.GPU_PACKAGES`, 1.2 GB) to
+  abTEM's environment (`POST /engine/gpu`, `setup_env.py gpu`), lays out
+  NVIDIA's compiler in its `cuda` folder as numba looks for it (`CUDA_HOME`),
+  and tries a small scan on the card (`gpu-ping`) before writing
+  `.gpu-ready`. If it fails, abTEM goes on computing on the processor. Needs
+  driver 580 or later. Tried on Windows only; the Linux layout is untested.
+  The worker (`stem.py` `_multislice`) takes one phonon configuration at a
+  time and puts as many positions in a batch as fit the card, at most 64. Its
+  memory is limited to 90% of what is free (`GPU_SHARE`): past it Windows
+  goes on in the computer's memory, many times slower. A batch that doesn't
+  fit is halved; a run that can't fit is refused before it starts
+  (`gpu_bytes`). On an RTX 3060 Ti, SrTiO3 39 Å thick: 5 ms per position at
+  640² (processor: 129 ms), 26 ms at 1280² (1.0 s), 0.13 to 0.2 s at 2560²
+  (4.5 s); HAADF within 0.04% of the processor's. The *Speed* row is hidden
+  on the GPU: it is measured on the processor. HRTEM, wavefunctions and
+  potentials still run on the processor.
+  **Algorithm** (2026-12-12): *Multislice* (default) or *PRISM*, chosen for
+  each run, for every detector. PRISM (`worker/stem.py` `_prism`, abTEM's
+  `SMatrix`) takes the probe's plane waves through the potential once, then
+  adds them up for each position (aberrations enter there). Not a default or
+  an app setting: it wins only when the positions clearly outnumber the plane
+  waves (≈ π(α/λ)² × the tiled area), which one cell of a tiled model rarely
+  does. The form estimates this (*Plane waves*, *Speed*: a position costs
+  about 1/8 of a plane wave) and says in Multislice when PRISM would be
+  faster. At *Interpolation* 1 (default) the result is multislice's
+  (≤ 1e-5 of the largest value, phonons and aberrations included; a test
+  checks it). Interpolation f uses 1/f² of the waves in a window of 1/f of
+  the cell: faster, but with a 16 Å window the worst HAADF pixel (60–100 mrad)
+  was 57–94 % off; the grid must divide by f. The matrix is held in memory
+  (`prism_bytes`; 6 GB for 31 Å at 20 mrad, 0.06 Å): a run needing more than
+  is free is refused (`ctx.free_memory`). Built and reduced in batches here
+  rather than by `SMatrix.scan`, which computes all phonon configurations at
+  once (4.1 GB against 0.6 GB for four of them) and shows no progress.
   *Source size and noise* on an image tiles it (x × y repeats of the periodic scan,
   `Images.tile`), interpolates, blurs (Gaussian σ, Å) and adds Poisson
   noise (dose e⁻/Å², typed e.g. `1e6`) as a new image. Each setting has a
@@ -579,8 +624,8 @@ Each phase ends with something usable.
 
 ### Phase 9: advanced, as needed
 
-- PRISM, core-loss EELS maps (feeding the EELS tools), remote runs over SSH,
-  NVIDIA GPU, DFT potentials via GPAW.
+- PRISM (built, see Phase 6), core-loss EELS maps (feeding the EELS tools), remote runs over SSH,
+  NVIDIA GPU (STEM: built, see Phase 6), DFT potentials via GPAW.
 
 ## 6. Decisions for the user
 

@@ -6,6 +6,7 @@ import { useUndo } from "./state/undo";
 import { DatasetList, DatasetListHeader } from "./components/DatasetList";
 import { DropZone } from "./components/DropZone";
 import { FileBrowser } from "./components/FileBrowser";
+import { CloseDialog } from "./components/CloseDialog";
 import { CollapsedStrip } from "./components/PaneToggle";
 import { RightPanel } from "./components/RightPanel";
 import { OpenFile } from "./components/OpenFile";
@@ -100,6 +101,7 @@ export function App() {
         <ThemeToggle />
       </header>
       <LineDeleteDialog />
+      <CloseDialog />
 
       {errors.length > 0 && (
         <div className="error-banner" role="alert">

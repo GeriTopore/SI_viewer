@@ -62,6 +62,15 @@ def open_folder(body: FolderRequest, request: Request) -> dict:
     return {"experiment": experiment.summary(), "paths": [str(p) for p in paths]}
 
 
+@router.get("/{file_id}/unsaved")
+def unsaved(file_id: str, request: Request) -> list[str]:
+    """Titles of the results that closing the file would lose."""
+    try:
+        return _session(request).unsaved(file_id)
+    except KeyError:
+        raise HTTPException(404, f"Unknown file id: {file_id}")
+
+
 @router.delete("/{file_id}", status_code=204)
 def close_file(file_id: str, request: Request) -> None:
     try:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .structures import StructureError
+from .structures import StructureError, read_cif
 
 # Lattice directions searched for x and y, up to this index.
 MAX_INDEX = 12
@@ -106,19 +106,9 @@ def orient(cell, uvw) -> Orientation:
     return best
 
 
-def _read_unit(path: str | Path):
-    import ase.io
-
-    path = Path(path)
-    try:
-        return ase.io.read(path, format="cif", index=0)
-    except Exception as e:
-        raise StructureError(f"{path.name} can't be read as a CIF: {e}") from None
-
-
 def preview(path: str | Path, uvw, repeats=None) -> dict:
     """What a model along [uvw] would be, without building it."""
-    unit = _read_unit(path)
+    unit = read_cif(path)
     o = orient(unit.cell.array, uvw)
     repeats = list(repeats) if repeats else list(DEFAULT_REPEATS)
     per_cell = len(unit) * o.cells
@@ -180,7 +170,7 @@ def build_model(path: str | Path, uvw, repeats, seed: int = 0):
     if info["atoms"] > MAX_MODEL_ATOMS:
         raise StructureError(f"{info['atoms']:,} atoms: the limit is {MAX_MODEL_ATOMS:,}")
 
-    unit = _read_unit(path)
+    unit = read_cif(path)
     o = orient(unit.cell.array, uvw)
     kinds = unit.arrays.get("spacegroup_kinds", np.arange(len(unit)))
     occupancy = unit.info.get("occupancy") or {}

@@ -32,6 +32,8 @@ const SOLID = "__solid";
 export function ContrastControls({ frame, display, onChange }: Props) {
   const sample = useMemo(() => (frame ? sortedSample(frame.data) : null), [frame]);
   const theme = useUi((s) => s.theme); // histogram colours come from CSS
+  const accentName = useUi((s) => s.accent);
+  const clip = useUi((s) => s.contrastClip);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dragging = useRef<Drag | null>(null);
   const [hoverZone, setHoverZone] = useState<"line" | "inside" | null>(null);
@@ -67,7 +69,8 @@ export function ContrastControls({ frame, display, onChange }: Props) {
     const peak = Math.sqrt(Math.max(...counts)) || 1;
     const x = (v: number) => ((v - range[0]) / (range[1] - range[0])) * w;
 
-    ctx.fillStyle = css.getPropertyValue("--hist-sel");
+    const accent = css.getPropertyValue("--accent").trim();
+    ctx.fillStyle = `${accent}1f`;
     ctx.fillRect(x(display.lo), 0, x(display.hi) - x(display.lo), h);
     ctx.fillStyle = css.getPropertyValue("--hist-bar");
     const bw = w / BINS;
@@ -75,9 +78,9 @@ export function ContrastControls({ frame, display, onChange }: Props) {
       const bh = (Math.sqrt(c) / peak) * (h - 2);
       ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 0.5), bh);
     });
-    ctx.fillStyle = css.getPropertyValue("--accent");
+    ctx.fillStyle = accent;
     for (const v of [display.lo, display.hi]) ctx.fillRect(Math.round(x(v)) - 1, 0, 2, h);
-  }, [sample, range?.[0], range?.[1], display, theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sample, range?.[0], range?.[1], display, theme, accentName]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!display) return <div className="contrast-controls" />;
 
@@ -188,8 +191,8 @@ export function ContrastControls({ frame, display, onChange }: Props) {
       <div className="contrast-buttons">
         <button
           disabled={!sample}
-          onClick={() => sample && setLimits(...autoRange(sample))}
-          title="Auto: clip 0.5 % at each end"
+          onClick={() => sample && setLimits(...autoRange(sample, clip))}
+          title={`Auto: clip ${clip} % at each end`}
           aria-label="Auto contrast"
         >
           <RangeIcon inset />

@@ -36,6 +36,7 @@ function Plot({ image }: { image: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const theme = useUi((s) => s.theme);
+  const accentName = useUi((s) => s.accent);
   useLayoutEffect(() => {
     const el = wrapRef.current!;
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
@@ -103,7 +104,7 @@ function Plot({ image }: { image: string }) {
       const r = k2 === -1 ? 1.25 : 0.75;
       g.fillRect(sx(pts.xs[i]) - r, sy(pts.ys[i]) - r, 2 * r, 2 * r);
     }
-  }, [pts, size.w, size.h, k, theme, siteColours.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pts, size.w, size.h, k, theme, accentName, siteColours.join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const outline = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([s, t]) => toPx(s, t)).map(([y, x]) => `${sx(x)},${sy(y)}`).join(" ");
   const click = (e: React.MouseEvent<SVGSVGElement>) => {

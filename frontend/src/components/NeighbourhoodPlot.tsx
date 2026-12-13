@@ -101,6 +101,7 @@ function Scatter({ nb, dy, dx, picking, vectors, cage }: {
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [hover, setHover] = useState<number | null>(null);
   const theme = useUi((s) => s.theme);
+  const accent = useUi((s) => s.accent);
   useLayoutEffect(() => {
     const el = wrapRef.current!;
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
@@ -141,7 +142,7 @@ function Scatter({ nb, dy, dx, picking, vectors, cage }: {
     g.globalAlpha = dy.length > 20000 ? 0.12 : 0.3;
     for (let i = 0; i < dy.length; i++) g.fillRect(sx(dx[i]) - 0.75, sy(dy[i]) - 0.75, 1.5, 1.5);
     g.restore();
-  }, [dy, dx, size.w, size.h, extent, theme]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dy, dx, size.w, size.h, extent, theme, accent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const clusters = nb.atomic?.clusters ?? [];
   const step = niceStep(extent);

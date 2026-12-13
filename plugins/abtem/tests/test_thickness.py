@@ -403,7 +403,7 @@ def test_real_abtem_keeps_the_exit_wave_at_the_planes(tmp_path):
         folder = tmp_path / f"run{len(planes)}{configs}"
         folder.mkdir()
         request = {
-            "sampling": 0.2, "slice_thickness": 1.0, "parametrization": "lobato", "projection": "infinite",
+            "gpts": [28, 28], "slice_thickness": 1.0, "parametrization": "lobato", "projection": "infinite",
             "phonon_configs": configs, "phonon_sigma": 0.1, "phonon_seed": 0,
             "model": str(tmp_path / "model.extxyz"), "folder": str(folder), "energy": 200e3, "exit_planes": planes, "workers": 2,
         }

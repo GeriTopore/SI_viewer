@@ -6,6 +6,7 @@
     <title>SI Viewer</title>
     <script>
       // Set the theme before first paint: saved choice, else the system setting.
+      // And the accent colour (state/ui.ts).
       (function () {
         var t = null;
         try {
@@ -15,6 +16,9 @@
           t = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         }
         document.documentElement.dataset.theme = t;
+        try {
+          document.documentElement.dataset.accent = localStorage.getItem("si-viewer.accent") || "blue";
+        } catch (e) {}
       })();
     </script>
   </head>

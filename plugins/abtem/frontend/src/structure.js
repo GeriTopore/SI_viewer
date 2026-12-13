@@ -98,7 +98,7 @@ export function findBonds(atoms, data, tolerance) {
   const radii = atoms.site.map((s) => siteRadius[s]);
   const nonmetal = atoms.symbol.map((s) => NONMETALS.has(s));
   const anyNonmetal = nonmetal.some(Boolean);
-  const cutoff = 2 * Math.max(...siteRadius) * tolerance;
+  const cutoff = 2 * siteRadius.reduce((largest, r) => Math.max(largest, r), 0) * tolerance;
   const OFFSET = 1024;
   const SIDE = 2048;
   const keyOf = (x, y, z) => x + OFFSET + (y + OFFSET) * SIDE + (z + OFFSET) * SIDE * SIDE;

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 import si_viewer_abtem.plugin as abtem
 import si_viewer_abtem.stem as stem
-from si_viewer import settings
+from si_viewer import settings, system
 from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import DatasetKind, Session
@@ -337,6 +337,96 @@ def test_bad_segmented_settings(setup, bad):
     client, potential, project, _ = setup
     assert client.post(_url(potential), json=bad).status_code == 422
     assert list((project / "runs").iterdir()) == []
+
+
+@pytest.mark.parametrize("bad, why", [
+    ({"interpolation": 2}, "PRISM"),
+    ({"algorithm": "prism", "interpolation": 0}, "greater"),
+    ({"algorithm": "prism", "interpolation": 7}, "multiple of 7"),
+])
+def test_bad_prism_settings(setup, bad, why):
+    client, potential, project, _ = setup
+    r = client.post(_url(potential), json=bad)
+    assert r.status_code == 422 and why in r.text
+    assert list((project / "runs").iterdir()) == []
+
+
+def test_prism_beyond_the_free_memory_is_refused(setup, monkeypatch):
+    client, potential, project, _ = setup
+    monkeypatch.setattr(system, "memory", lambda: {"free": 1})
+    r = client.post(_url(potential), json={"algorithm": "prism"})
+    assert r.status_code == 422 and "PRISM needs" in r.json()["detail"]
+    assert list((project / "runs").iterdir()) == []
+    assert _run(client, potential)[0]["status"] == "done"  # multislice doesn't hold the matrix
+
+
+def test_the_algorithm_is_passed_and_kept(setup):
+    client, potential, _, seen = setup
+    _, _, run = _run(client, potential)
+    assert json.loads(seen.read_text())["algorithm"] == "multislice" and "PRISM" not in run["title"]
+    client.delete(f"/api/datasets/{run['id']}")
+    _, _, run = _run(client, potential, algorithm="prism", tile=[2, 2], interpolation=2)
+    request = json.loads(seen.read_text())
+    assert request["algorithm"] == "prism" and request["interpolation"] == 2
+    assert run["title"].endswith(", PRISM interpolation 2") and run["plugin"]["settings"]["algorithm"] == "prism"
+
+
+@pytest.mark.skipif(not engine.python_path(engine.DEFAULT_ENV).exists(), reason="abTEM isn't installed")
+def test_real_abtem_prism_is_the_same_as_multislice(tmp_path):
+    import subprocess
+
+    import ase.io
+    from ase.build import bulk
+
+    ase.io.write(tmp_path / "model.extxyz", bulk("Si", cubic=True) * (1, 1, 2), format="extxyz")
+    detectors = {
+        "annular": {"step": 2.0}, "segmented": {"segmented": {"inner": 5, "outer": 40, "rings": 2, "segments": 4, "rotation": 20}},
+        "pixelated": {"pixelated": {"max_angle": 50}},
+    }
+
+    def scan(algorithm, detector, interpolation=1, configs=0):
+        folder = tmp_path / f"{algorithm}-{detector}-{interpolation}-{configs}"
+        folder.mkdir()
+        request = {
+            "gpts": [28, 28], "slice_thickness": 1.0, "parametrization": "lobato", "projection": "infinite",
+            "phonon_configs": configs, "phonon_sigma": 0.1, "phonon_seed": 0, "model": str(tmp_path / "model.extxyz"),
+            "folder": str(folder), "energy": 200e3, "semiangle": 20, "defocus": 40, "cs": 1e5, "c5": 1e7, "c12": 20, "phi12": 0.5,
+            # Square when pixelated: making a 1 × 2 cell's pattern pixels square rounds either way.
+            "tile": [2, 2] if detector == "pixelated" else [2, 4], "start": [0, 0], "end": [0.5, 1], "scan_sampling": 0.7, "detector": detector, **detectors[detector],
+            "algorithm": algorithm, "interpolation": interpolation, "workers": 2,
+        }
+        (folder / "request.json").write_text(json.dumps(request))
+        out = subprocess.run(
+            [str(engine.python_path(engine.DEFAULT_ENV)), "-I", str(engine.WORKER), "stem", str(folder / "request.json")],
+            capture_output=True, text=True,
+        )
+        assert out.returncode == 0, out.stderr
+        lines = [json.loads(line) for line in out.stdout.strip().splitlines()]
+        steps = [round(x["progress"], 6) for x in lines if "progress" in x]
+        assert steps == sorted(steps) and steps[-1] <= 1
+        file = {"annular": "polar.npy", "segmented": "segments.npy", "pixelated": "patterns.npy"}[detector]
+        return lines[-1]["result"], np.load(folder / file)
+
+    for detector, configs in (("annular", 2), ("segmented", 0), ("pixelated", 0), ("annular", 0)):
+        wanted, expected = scan("multislice", detector, configs=configs)
+        result, array = scan("prism", detector, configs=configs)
+        assert result.keys() == wanted.keys() and result["shape"] == wanted["shape"] and array.shape[:2] == (4, 8)
+        for key in ("scan_sampling", "step", "max_angle", "k_sampling", "angular_sampling"):
+            assert result.get(key, 0) == pytest.approx(wanted.get(key, 0))
+        np.testing.assert_allclose(array, expected, atol=1e-5 * expected.max())
+    # Interpolated: the same scan, close but not equal (kept to a little less: its angles are coarser).
+    _, array = scan("prism", "annular", interpolation=2)
+    bins = array.shape[2]
+    assert expected.shape[2] - 2 <= bins and array.sum() == pytest.approx(expected.sum(), rel=0.01)
+    assert not np.allclose(array, expected[..., :bins], atol=1e-5 * expected.max())
+
+
+def test_prism_bytes():
+    # SrTiO3, 8 × 8 cells at 300 kV, 20 mrad: abTEM's matrix is 3.0 GB; f = 2 has a quarter of its waves.
+    gpts, pixel = [528, 528], [31.24 / 528] * 2
+    full = stem.prism_bytes(300, 20, gpts, pixel, 1)
+    assert full / 1024**3 == pytest.approx(6.0, rel=0.05)
+    assert stem.prism_bytes(300, 20, gpts, pixel, 2) == pytest.approx(full / 4 * 1.5)
 
 
 def test_convergence_beyond_the_sampling_is_refused(setup):
@@ -663,3 +753,44 @@ def test_one_run_at_a_time_on_a_potential(setup):
     assert client.get(_url(potential)).json()["job"]["id"] == job["id"]
     client.post(f"/api/jobs/{job['id']}/cancel")
     assert _wait(client, job)["status"] == "cancelled"
+
+
+GPU = {"card": "NVIDIA GeForce RTX 3060 Ti", "driver": "621.01", "memory": 8 * 1024**3, "free": 7 * 1024**3, "installed": True, "error": None}
+
+
+def test_run_on_the_gpu(setup, monkeypatch):
+    client, potential, project, seen = setup
+    monkeypatch.setattr(engine, "gpu", lambda: None)
+    r = client.post(_url(potential), json=_body(device="gpu"))
+    assert r.status_code == 409 and "Set up the GPU" in r.json()["detail"]
+    monkeypatch.setattr(engine, "gpu", lambda: {**GPU, "installed": False})
+    assert client.post(_url(potential), json=_body(device="gpu")).status_code == 409
+    # Too little memory free on the card: refused before a run.
+    monkeypatch.setattr(engine, "gpu", lambda: {**GPU, "free": 100})
+    r = client.post(_url(potential), json=_body(device="gpu"))
+    assert r.status_code == 422 and "GPU memory" in r.json()["detail"]
+    assert list((project / "runs").iterdir()) == [] and not seen.exists()
+    monkeypatch.setattr(engine, "gpu", lambda: GPU)
+    _, _, run = _run(client, potential, device="gpu")
+    assert json.loads(seen.read_text())["device"] == "gpu"
+    assert run["plugin"]["settings"]["device"] == "gpu"
+    _run(client, potential)
+    assert json.loads(seen.read_text())["device"] == "cpu"
+
+
+def test_gpu_batches_fit_the_card():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("worker_stem", engine.WORKER_DIR / "stem.py")
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    free = int(6.7e9)
+    for n in (640, 1280, 2560):
+        batch = worker._gpu_batch(100_000, (n, n), free)
+        assert 1 <= batch <= worker.GPU_BATCH
+        assert (worker.GPU_FIXED + worker.GPU_PER_POSITION * batch) * n * n * 8 <= free
+    assert worker._gpu_batch(100_000, (640, 640), free) == worker.GPU_BATCH
+    assert worker._gpu_batch(100_000, (4096, 4096), free // 4) == 1  # never none
+    assert worker._gpu_batch(40, (64, 64), free) == 2  # small scans still show progress
+    # The least the app asks for holds one position.
+    assert stem.gpu_bytes([640, 640], 0) >= (worker.GPU_FIXED + worker.GPU_PER_POSITION) * 640 * 640 * 8

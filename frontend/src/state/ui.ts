@@ -5,6 +5,10 @@ import { COLORMAPS, isColour } from "../viewer/colormaps";
 export type FftScale = "linear" | "log";
 export type ListMode = "list" | "grid";
 export type Theme = "light" | "dark";
+export type ThemeChoice = Theme | "system";
+/** The app's accent colours (``[data-accent]`` in styles.css). */
+export const ACCENTS = ["blue", "teal", "green", "violet", "pink"] as const;
+export type Accent = (typeof ACCENTS)[number];
 export type RightTab = "info" | "quantify" | "process" | "layers";
 /** How several images are shown: one composite, or a panel each. */
 export type GridMode = "merged" | "grid";
@@ -133,7 +137,18 @@ const saveSplit = (split: BottomSplit | null) => save("si-viewer.bottomSplit", s
 interface UiState {
   /** Set on <html data-theme> by index.html before first paint. */
   theme: Theme;
-  setTheme: (theme: Theme) => void;
+  /** What was chosen: a theme, or the system's (followed when it changes). */
+  themeChoice: ThemeChoice;
+  setTheme: (choice: ThemeChoice) => void;
+  /** Set on <html data-accent>; what is drawn on a canvas redraws with it. */
+  accent: Accent;
+  setAccent: (accent: Accent) => void;
+  /** The colormap of images without one of their own, when first shown. */
+  imageColormap: string;
+  setImageColormap: (name: string) => void;
+  /** Pixels clipped by auto contrast at each end (%). */
+  contrastClip: number;
+  setContrastClip: (clip: number) => void;
   listMode: ListMode;
   /** Dataset type groups folded in the list, by `typeGroupKey` (file path + type). */
   collapsedTypes: Record<string, true>;
@@ -285,12 +300,47 @@ export interface BrowserPick {
   resolve: (path: string | null) => void;
 }
 
+/** Colormaps an image can start in: those that run from dark to bright. */
+export const IMAGE_COLORMAPS = ["gray", "inferno", "magma", "viridis", "cividis", "hot"];
+export const CONTRAST_CLIP = { initial: 0.5, min: 0, max: 5 };
+
+function loadContrastClip(): number {
+  const text = load<string>("si-viewer.contrastClip", "");
+  const v = Number(text);
+  return text !== "" && Number.isFinite(v) ? clamp(v, CONTRAST_CLIP) : CONTRAST_CLIP.initial;
+}
+
+function loadThemeChoice(): ThemeChoice {
+  const t = load<string>("si-viewer.theme", "system");
+  return t === "light" || t === "dark" ? t : "system";
+}
+
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
 export const useUi = create<UiState>((set, get) => ({
   theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
-  setTheme: (theme) => {
+  themeChoice: loadThemeChoice(),
+  setTheme: (themeChoice) => {
+    const theme = themeChoice !== "system" ? themeChoice : systemDark.matches ? "dark" : "light";
     document.documentElement.dataset.theme = theme;
-    save("si-viewer.theme", theme);
-    set({ theme });
+    save("si-viewer.theme", themeChoice);
+    set({ theme, themeChoice });
+  },
+  accent: ACCENTS.find((a) => a === document.documentElement.dataset.accent) ?? "blue",
+  setAccent: (accent) => {
+    document.documentElement.dataset.accent = accent;
+    save("si-viewer.accent", accent);
+    set({ accent });
+  },
+  imageColormap: IMAGE_COLORMAPS.find((c) => c === load<string>("si-viewer.imageColormap", "")) ?? "gray",
+  setImageColormap: (imageColormap) => {
+    save("si-viewer.imageColormap", imageColormap);
+    set({ imageColormap });
+  },
+  contrastClip: loadContrastClip(),
+  setContrastClip: (contrastClip) => {
+    save("si-viewer.contrastClip", String(contrastClip));
+    set({ contrastClip });
   },
   listMode: load<ListMode>("si-viewer.listMode", "list"),
   collapsedTypes: loadCollapsedTypes(),
@@ -539,3 +589,8 @@ export const useProcessShown = (id: string): boolean =>
     s.rightTab === "process"
     && (s.processSplit?.id === id || s.processOpen === id),
   );
+
+systemDark.addEventListener("change", () => {
+  const { themeChoice, setTheme } = useUi.getState();
+  if (themeChoice === "system") setTheme("system");
+});

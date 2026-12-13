@@ -86,6 +86,8 @@ export interface PluginHost {
   addCommand: (command: PluginCommand) => void;
   addProjectPanel: (panel: PluginProjectPanel) => void;
   addItemView: (view: PluginItemView) => void;
+  /** Shown under the plugin's name in the Settings window. */
+  addSettings: (render: () => ReactNode) => void;
   /** List this plugin's datasets with ``label`` each as an object of its own
    * in the Datasets pane (with its badge), never grouped by type. */
   addObjectLabel: (label: string) => void;
@@ -147,7 +149,7 @@ function useResources(bytes: number | null) {
     tooLarge: bytes !== null && bytes > limit,
     note: (what: string) => React.createElement("p", { className: "model-warning small" },
       `${gb(bytes ?? 0)} of ${what}; limit ${gb(limit)} `,
-      React.createElement("button", { className: "link-button process-link", onClick: () => useSettings.getState().setOpen(true) }, "Change…")),
+      React.createElement("button", { className: "link-button process-link", onClick: () => useSettings.getState().setOpen(true, "performance") }, "Change…")),
   };
 }
 
@@ -170,10 +172,11 @@ interface PluginsState {
   projectPanels: (PluginProjectPanel & { plugin: string })[];
   itemViews: (PluginItemView & { plugin: string })[];
   viewRects: PluginViewRect[];
+  settings: { plugin: string; render: () => ReactNode }[];
 }
 
 export const usePlugins = create<PluginsState>(() => ({
-  plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [],
+  plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [], settings: [],
 }));
 
 const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
@@ -242,6 +245,7 @@ export async function loadPlugins() {
     const projectPanels: PluginsState["projectPanels"] = [];
     const itemViews: PluginsState["itemViews"] = [];
     const viewRects: PluginViewRect[] = [];
+    const settings: PluginsState["settings"] = [];
     try {
       const module = await import(/* @vite-ignore */ plugin.frontend);
       await module.activate({
@@ -257,6 +261,7 @@ export async function loadPlugins() {
         addCommand: (c: PluginCommand) => commands.push({ ...c, id: `plugin:${plugin.id}:${c.id}` }),
         addProjectPanel: (p: PluginProjectPanel) => projectPanels.push({ ...p, plugin: plugin.id }),
         addItemView: (v: PluginItemView) => itemViews.push({ ...v, plugin: plugin.id }),
+        addSettings: (render: () => ReactNode) => settings.push({ plugin: plugin.id, render }),
         addObjectLabel: (label: string) => objectLabels.add(label),
         pickPath,
         showFile,
@@ -298,6 +303,7 @@ export async function loadPlugins() {
       projectPanels: [...s.projectPanels, ...projectPanels],
       itemViews: [...s.itemViews, ...itemViews],
       viewRects: [...s.viewRects, ...viewRects],
+      settings: [...s.settings, ...settings],
     }));
   }
 }

@@ -22,13 +22,15 @@ def client(tmp_path, monkeypatch):
     with dask.config.set():
         settings.load()
         yield TestClient(create_app(plugins=[]))
-        settings.reset()
+        settings.change(dict.fromkeys(settings.Settings.model_fields))
     dask.config.config.pop("num_workers", None)
 
 
 def test_defaults_until_changed(client):
     r = client.get("/api/settings").json()
-    assert r["values"] == {"memory_gb": 4, "simulation_gb": 2, "threads": 10, "frame_cache_gb": 1.5}
+    assert r["values"] == {"memory_gb": 4, "simulation_gb": 2, "threads": 10, "frame_cache_gb": 1.5,
+                           "start_folder": None, "structures_folder": None, "confirm_close": True}
+    assert r["system"]["versions"]["hyperspy"] and r["system"]["python"] and r["system"]["os"]
     assert r["system"]["cpus"] == 12 and 0 < r["system"]["memory"]["free"] <= r["system"]["memory"]["total"]
     assert r["system"]["memory"]["app"] > 0 and r["system"]["disk"]["free"] > 0
     assert not settings.FILE.exists()
@@ -48,12 +50,52 @@ def test_changes_are_used_and_kept(client):
     assert settings.current == settings.Settings(memory_gb=16, simulation_gb=14, threads=6, frame_cache_gb=3)
 
 
-def test_null_and_reset_give_the_defaults(client):
+def test_null_gives_the_default(client):
     client.patch("/api/settings", json={"threads": 3, "memory_gb": 8})
     assert client.patch("/api/settings", json={"threads": None}).json()["values"]["threads"] == 10
     assert json.loads(settings.FILE.read_text()) == {"memory_gb": 8}
-    assert client.delete("/api/settings").json()["values"]["memory_gb"] == 4
+    assert client.patch("/api/settings", json={"memory_gb": None}).json()["values"]["memory_gb"] == 4
     assert json.loads(settings.FILE.read_text()) == {}
+
+
+def test_folders_must_exist_when_set(client, tmp_path):
+    from si_viewer.io import materials_project as mp
+
+    for bad in ("nowhere", str(tmp_path / "gone"), ""):
+        r = client.patch("/api/settings", json={"structures_folder": bad})
+        assert r.status_code == 422 and "Not a folder" in r.json()["detail"]
+    assert mp.structures_folder() == mp.FOLDER / "structures"
+    folder = tmp_path / "cifs"
+    folder.mkdir()
+    r = client.patch("/api/settings", json={"structures_folder": str(folder), "memory_gb": 8, "confirm_close": False})
+    assert r.json()["values"]["confirm_close"] is False
+    assert mp.structures_folder() == folder
+    folder.rmdir()
+    settings.load()  # gone at the next start: the other settings still hold
+    assert settings.current.memory_gb == 8
+
+
+def test_unsaved_results(client, tmp_path):
+    """What closing a file would lose: results, until they are in an analysis."""
+    import hyperspy.api as hs
+    import numpy as np
+
+    hs.signals.Signal2D(np.random.default_rng(0).random((6, 16, 16))).save(tmp_path / "stack.hspy")
+    f = client.post("/api/files", json={"path": str(tmp_path / "stack.hspy")}).json()
+    unsaved = lambda file=f: client.get(f"/api/files/{file['id']}/unsaved").json()
+    assert unsaved() == []
+    crop = lambda: client.post(f"/api/datasets/{f['datasets'][0]['id']}/crop", json={"frames": [0, 2]})
+    assert crop().status_code == 200
+    assert len(unsaved()) == 1
+    target = str(tmp_path / "analysis.hspy")
+    assert client.post("/api/project/save", json={"path": target, "views": {}}).status_code == 200
+    assert unsaved() == []
+    crop()
+    assert len(unsaved()) == 1  # only the new one
+    client.delete(f"/api/files/{f['id']}")
+    opened = client.post("/api/project/open", json={"path": target}).json()["files"][0]
+    assert len(opened["datasets"]) == 2 and unsaved(opened) == []
+    assert client.get("/api/files/none/unsaved").status_code == 404
 
 
 @pytest.mark.parametrize("bad", [{"memory_gb": 0}, {"threads": 0}, {"threads": 2.5}, {"simulation_gb": 1e9}, {"colour": 1}])

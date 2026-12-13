@@ -29,12 +29,6 @@ def get_settings() -> dict:
 
 
 @router.patch("")
-def patch_settings(patch: dict[str, float | None]) -> dict:
-    """Change these settings, from now on and for the next start."""
+def patch_settings(patch: dict[str, bool | float | str | None]) -> dict:
+    """Change these settings, from now on and for the next start (null: the default again)."""
     return _save(settings.change, patch)
-
-
-@router.delete("")
-def reset_settings() -> dict:
-    """Back to the defaults."""
-    return _save(settings.reset)

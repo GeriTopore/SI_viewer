@@ -21,8 +21,8 @@ export function percentile(sorted: Float32Array, p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.max(0, i))];
 }
 
-/** Auto contrast: clip 0.5 % at both ends (never a zero-width range). */
-export function autoRange(sorted: Float32Array, clip = 0.5): [number, number] {
+/** Auto contrast: clip ``clip`` % at both ends (never a zero-width range). */
+export function autoRange(sorted: Float32Array, clip: number): [number, number] {
   let lo = percentile(sorted, clip);
   let hi = percentile(sorted, 100 - clip);
   if (hi <= lo) {

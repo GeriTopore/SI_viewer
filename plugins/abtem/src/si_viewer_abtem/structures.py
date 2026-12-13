@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import lru_cache
+from io import BytesIO
 from itertools import product
 from pathlib import Path
 
@@ -12,10 +14,63 @@ import numpy as np
 DRAWN_RADIUS = 0.45
 # Fractional coordinates this close to 0 are on a cell boundary.
 BOUNDARY = 1e-4
+# Fractional coordinates this close are the same site (ASE's ``symprec``).
+SAME_SITE = 1e-3
 
 
 class StructureError(ValueError):
     """A structure that can't be read, in plain English."""
+
+
+def read_cif(path: str | Path):
+    """The first structure of the CIF at ``path``, as ASE reads it. The atoms
+    are shared between calls: don't change them."""
+    path = Path(path)
+    try:
+        return _parse_cif(path.read_bytes())
+    except Exception as e:  # ASE raises many types for a bad file
+        raise StructureError(f"{path.name} can't be read as a CIF: {e}") from None
+
+
+@lru_cache(maxsize=4)
+def _parse_cif(data: bytes):
+    import ase.io
+    from ase.io.cif import parse_cif
+
+    block = next((b for b in parse_cif(BytesIO(data)) if b.has_structure()), None)
+    if block is None:
+        return ase.io.read(BytesIO(data), format="cif", index=0)  # for its error
+    atoms = _listed_atoms(block)
+    return block.get_atoms() if atoms is None else atoms
+
+
+def _listed_atoms(block):
+    """The atoms of a CIF block that lists every one of them: no symmetry but
+    the identity, and full occupancy. None for any other. ASE compares each
+    site with all the others, which takes hours for tens of thousands."""
+    from scipy.spatial import cKDTree
+
+    occupancies = block.get("_atom_site_occupancy")
+    if block.get_cell().rank != 3 or (occupancies is not None and any(x != 1 for x in occupancies)):
+        return None
+    group = block.get_spacegroup(True)
+    operations = group.get_symop()
+    if len(operations) != 1 or not np.array_equal(operations[0][0], np.eye(3)) or np.any(operations[0][1]):
+        return None
+    atoms = block.get_unsymmetrized_structure()
+    frac = atoms.get_scaled_positions(wrap=False) % 1.0
+    # Sites listed twice, as on opposite faces of the cell: the first is kept.
+    keep = np.ones(len(atoms), bool)
+    for i, j in sorted(cKDTree(frac % 1.0, boxsize=1.0).query_pairs(SAME_SITE, p=np.inf)):
+        if atoms.numbers[i] != atoms.numbers[j]:
+            return None
+        if keep[i]:
+            keep[j] = False
+    atoms.pbc = True
+    atoms.set_scaled_positions(frac)
+    atoms.set_array("spacegroup_kinds", np.arange(len(atoms)))
+    atoms.info["spacegroup"] = group
+    return atoms[keep]
 
 
 def structure_atoms(path: str | Path) -> dict:
@@ -24,15 +79,10 @@ def structure_atoms(path: str | Path) -> dict:
     ``site`` per drawn atom, atoms on a cell boundary repeated on the opposite
     side; ``sites``, the occupancy of each site; ``elements``, the colour,
     drawn radius and covalent radius (Å) of each element."""
-    import ase.io
     from ase.data import atomic_numbers, covalent_radii
     from ase.data.colors import jmol_colors
 
-    path = Path(path)
-    try:
-        atoms = ase.io.read(path, format="cif", index=0)
-    except Exception as e:
-        raise StructureError(f"{path.name} can't be read as a CIF: {e}") from None
+    atoms = read_cif(path)
     cell = atoms.cell.array
     frac = np.mod(np.round(atoms.get_scaled_positions(wrap=True), 8), 1.0)
     symbols = atoms.get_chemical_symbols()
@@ -77,15 +127,9 @@ def read_structure(path: str | Path) -> dict:
     ``formula`` (None with mixed sites), ``atoms`` (sites in the cell),
     ``composition`` (element -> atoms per cell, by occupancy), ``cell``
     (a, b, c in Å; α, β, γ in degrees), ``spacegroup`` and ``mixed_sites``."""
-    import ase.io
-
-    path = Path(path)
-    try:
-        atoms = ase.io.read(path, format="cif", index=0)
-    except Exception as e:  # ASE raises many types for a bad file
-        raise StructureError(f"{path.name} can't be read as a CIF: {e}") from None
+    atoms = read_cif(path)
     if len(atoms) == 0:
-        raise StructureError(f"{path.name} has no atoms")
+        raise StructureError(f"{Path(path).name} has no atoms")
 
     occupancy = atoms.info.get("occupancy") or {}
     composition: Counter = Counter()

@@ -1420,12 +1420,18 @@ export class ApiError extends Error {
   }
 }
 
-/** How much of the computer the app uses (``threads``: as used, also when automatic). */
+/** The backend's settings (``threads``: as used, also when automatic). */
 export interface AppSettings {
   memory_gb: number;
   simulation_gb: number;
   threads: number;
   frame_cache_gb: number;
+  /** Where Open starts (null: the last folder used). */
+  start_folder: string | null;
+  /** Where downloaded structures go (null: ``~/.si-viewer/structures``). */
+  structures_folder: string | null;
+  /** Ask before closing a file with results in no saved analysis. */
+  confirm_close: boolean;
 }
 
 /** The settings, and what the computer has (sizes in bytes). */
@@ -1437,6 +1443,9 @@ export interface SettingsInfo {
     memory: { total: number; free: number; app: number };
     disk: { name: string; total: number; free: number };
     graphics: { name: string; memory: number } | null;
+    os: string;
+    python: string;
+    versions: Record<string, string>;
   };
 }
 
@@ -1629,6 +1638,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
+  /** Titles of the results that closing the file would lose. */
+  unsaved: (id: string) => request<string[]>(`/api/files/${id}/unsaved`),
   closeFile: (id: string) => request<void>(`/api/files/${id}`, { method: "DELETE" }),
   getDataset: (id: string) => request<DatasetSummary>(`/api/datasets/${id}`),
   propagation: (id: string) => request<{ steps: PropagationStep[]; seconds: number }>(`/api/datasets/${id}/propagation`),
@@ -2084,8 +2095,8 @@ export const api = {
   removeAlignment: (id: string) => request<DatasetAndFile>(`/api/datasets/${id}/alignment`, { method: "DELETE" }),
   exportFormats: () => request<Record<string, ExportFormat[]>>("/api/export-formats"),
   settings: () => request<SettingsInfo>("/api/settings"),
-  changeSettings: (patch: Partial<AppSettings>) => request<SettingsInfo>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
-  resetSettings: () => request<SettingsInfo>("/api/settings", { method: "DELETE" }),
+  /** null: the default again. */
+  changeSettings: (patch: { [K in keyof AppSettings]?: AppSettings[K] | null }) => request<SettingsInfo>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
   mpStatus: () => request<MpStatus>("/api/materials-project"),
   mpSaveKey: (key: string) => request<void>("/api/materials-project/key", { method: "PUT", body: JSON.stringify({ key }) }),
   mpForgetKey: () => request<void>("/api/materials-project/key", { method: "DELETE" }),

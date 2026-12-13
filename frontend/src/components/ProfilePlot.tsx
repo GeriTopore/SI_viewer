@@ -45,6 +45,7 @@ export function ProfilePlot({ tables, xUnits, onPick, picked, onHover }: Props) 
   const wrapRef = useRef<HTMLDivElement>(null);
   const plotRef = useRef<uPlot | null>(null);
   const theme = useUi((s) => s.theme);
+  const accent = useUi((s) => s.accent);
   const series = tables.flatMap((t) => t.series);
   const [hover, setHover] = useState<{ x: number; values: (number | null)[] } | null>(null);
   const live = useRef({ onPick, picked, onHover, series });
@@ -63,7 +64,7 @@ export function ProfilePlot({ tables, xUnits, onPick, picked, onHover }: Props) 
   };
 
   const hasY2 = series.some((s) => s.scale === "y2");
-  const layoutKey = `${theme}|${xUnits}|${hasY2}|${series.map((s) => `${s.label}:${s.color}:${s.scale}:${s.dash ?? ""}`).join(",")}`;
+  const layoutKey = `${theme}|${accent}|${xUnits}|${hasY2}|${series.map((s) => `${s.label}:${s.color}:${s.scale}:${s.dash ?? ""}`).join(",")}`;
 
   useLayoutEffect(() => {
     const el = wrapRef.current!;

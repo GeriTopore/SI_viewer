@@ -161,19 +161,22 @@ export function createScene(container, cell, { onHover, onAxes, onView, beamFirs
     }
   };
 
-  /** The atoms, one mesh per component of each site: a site with several
-   * elements (or vacancies) is drawn as wedges in proportion. */
+  /** The atoms, one mesh per component of each kind of site (its elements and
+   * their occupancies): a site with several elements (or vacancies) is drawn
+   * as wedges in proportion. */
   const buildAtoms = ({ atoms, sites, elements, scale, hidden }, [, segments, rings]) => {
     clear(atomGroup);
     atomRadii = new Float32Array(atoms.xyz.length);
-    const bySite = new Map();
+    // Not one mesh per site: a file that lists every atom has thousands.
+    const kinds = sites.map((site) => JSON.stringify(site));
+    const byKind = new Map();
     atoms.site.forEach((s, i) => {
-      if (!bySite.has(s)) bySite.set(s, []);
-      bySite.get(s).push(i);
+      if (!byKind.has(kinds[s])) byKind.set(kinds[s], []);
+      byKind.get(kinds[s]).push(i);
     });
     const matrix = new THREE.Matrix4();
-    for (const [s, indices] of bySite) {
-      const parts = Object.entries(sites[s]);
+    for (const indices of byKind.values()) {
+      const parts = Object.entries(sites[atoms.site[indices[0]]]);
       const total = parts.reduce((sum, [, x]) => sum + x, 0);
       const r = (scale * parts.reduce((sum, [el, x]) => sum + elements[el].covalent * x, 0)) / total;
       indices.forEach((i) => {

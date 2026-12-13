@@ -13,7 +13,7 @@ from si_viewer.app import create_app
 from si_viewer.project import open_project
 from si_viewer.session import DatasetKind, Session
 from si_viewer_abtem import engine
-from si_viewer_abtem.potentials import PotentialSettings, configs_of, grid, normalized, title_of, to_signal, to_stack
+from si_viewer_abtem.potentials import PotentialSettings, configs_of, fast_size, grid, normalized, title_of, to_signal, to_stack
 
 from test_projects import STO
 
@@ -67,8 +67,33 @@ def _url(model):
     return f"/api/plugins/abtem/models/{model}/potential"
 
 
-def test_grid_matches_abtem_rounding():
-    assert grid([5.523, 6.764, 57.392], PotentialSettings(sampling=0.1, slice_thickness=1)) == (56, 68, 58)
+def test_grid_sizes_are_fast():
+    # 5.523 / 0.1 rounds up to 56 = 2³·7; 68 = 4·17 goes up to 70. Slices aren't transformed.
+    assert grid([5.523, 6.764, 57.392], PotentialSettings(sampling=0.1, slice_thickness=1)) == (56, 70, 58)
+    assert [fast_size(n) for n in (1, 11, 1269, 4095, 4096)] == [1, 12, 1280, 4096, 4096]
+
+
+def test_runs_use_the_grid_the_potential_was_made_with(setup, monkeypatch):
+    import json
+
+    client, model, _ = setup
+    requests = []
+    submit = abtem.PluginContext.submit_process
+
+    def spy(self, kind, label, command, *args, **kwargs):
+        requests.append(json.loads(open(command[-1], encoding="utf-8").read()))
+        return submit(self, kind, label, command, *args, **kwargs)
+
+    monkeypatch.setattr(abtem.PluginContext, "submit_process", spy)
+    made = _wait(client, client.post(_url(model), json={"sampling": 0.1}).json())["result"]["dataset_id"]
+    assert requests[-1]["gpts"] == [80, 80]  # 7.81 Å: 79 is prime
+    # One made before sizes were rounded up (the stand-in's 4 × 3) keeps its pixels.
+    url = f"/api/plugins/abtem/potentials/{made}"
+    for path, body in (("hrtem", {"energy_kv": 200}), ("wavefunction", {}), ("stem", {"semiangle": 5})):
+        r = client.post(f"{url}/{path}", json=body)
+        assert r.status_code == 200, (path, r.text)
+        assert requests[-1]["gpts"] == [4, 3]
+        _wait(client, r.json())
 
 
 def test_titles_tell_settings_apart():

@@ -342,6 +342,7 @@ def save_project(
             g.attrs["views"] = json.dumps(views or {})
             g.attrs["versions"] = json.dumps(_versions())
         os.replace(tmp, path)
+        session.saved.update(order)
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -694,6 +695,7 @@ def open_project(
         # The file's order as saved.
         with session._lock:
             session.files[fe["id"]].dataset_ids = [i for i in fe["dataset_ids"] if i in session.datasets]
+            session.saved.update(fe["dataset_ids"])
     _restore_groups(session, project.get("eels_groups", {}), datasets)
     session.settle_opened()
     return views, warnings

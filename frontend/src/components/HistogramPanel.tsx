@@ -88,7 +88,8 @@ export function HistogramPanel({ frame: whole, label, display, regions }: {
   const [shown, setShown] = useState<string[]>([WHOLE]);
   const rois = regions?.rois ?? [];
   const toggle = (id: string, on: boolean) => setShown((s) => (on ? [...s.filter((x) => x !== id), id] : s.filter((x) => x !== id)));
-  const accent = cssVar("--accent") || "#4c8dff";
+  useUi((s) => s.accent); // read from CSS again when it changes
+  const accent = cssVar("--accent");
   const series = useMemo(() => {
     if (!whole) return [];
     const out: { id: string; name: string; color: string; data: Float32Array }[] = [];

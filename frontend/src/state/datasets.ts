@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, type DatasetSummary, type EelsRole, type ExperimentSummary, type FileSummary } from "../api/client";
-import { DEFAULT_COLORMAP, useDisplay } from "./display";
+import { defaultColormap, useDisplay } from "./display";
 import { useProfiles } from "./profiles";
 import { useFftBoxes } from "./fftBoxes";
 import { useUndo } from "./undo";
@@ -881,7 +881,7 @@ export function initialColormap(d: DatasetSummary): string {
   if (d.atomic && d.atomic.output !== "grating") return "rdbu";
   // 4D-STEM strain maps, as kemstem's.
   if (d.origin === "strain-fit" && ["exx", "eyy", "exy", "oxy"].includes(d.strain?.output ?? "")) return "rdbu";
-  return d.is_element_map ? useDisplay.getState().ensureElementColour(elementOf(d)) : DEFAULT_COLORMAP;
+  return d.is_element_map ? useDisplay.getState().ensureElementColour(elementOf(d)) : defaultColormap();
 }
 
 /** Recolour an element map, and every other open map of the same element. */

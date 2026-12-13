@@ -223,7 +223,7 @@ def register(ctx: PluginContext) -> None:
     def get_engine() -> dict:
         """Whether abTEM is installed, and the install under way."""
         job = install_job()
-        return {**engine.status(), "job": job.summary(with_result=False) if job else None}
+        return {**engine.status(), "gpu": engine.gpu(), "job": job.summary(with_result=False) if job else None}
 
     @router.post("/engine/install")
     def post_engine_install() -> dict:
@@ -233,6 +233,26 @@ def register(ctx: PluginContext) -> None:
         if engine.status()["installed"]:
             raise HTTPException(409, "abTEM is already installed")
         job = ctx.submit_process(engine.INSTALL_KIND, f"Install abTEM {engine.ABTEM_VERSION}", engine.setup_command())
+        return job.summary()
+
+    @router.post("/engine/gpu")
+    def post_engine_gpu() -> dict:
+        """Add what abTEM needs to compute on the GPU to its environment, as a job."""
+        if install_job() is not None:
+            raise HTTPException(409, "abTEM is being installed")
+        if run_under_way():
+            raise HTTPException(409, "Wait for the simulation to finish")
+        if not engine.status()["installed"]:
+            raise HTTPException(409, "Install abTEM first")
+        gpu = engine.gpu()
+        if gpu is None:
+            raise HTTPException(409, "No NVIDIA GPU was found")
+        if gpu["error"]:
+            raise HTTPException(409, gpu["error"])
+        if gpu["installed"]:
+            raise HTTPException(409, "The GPU is already set up")
+        service.close()  # its worker holds files of the environment
+        job = ctx.submit_process(engine.INSTALL_KIND, "Set up the GPU for abTEM", engine.gpu_command())
         return job.summary()
 
     @router.post("/projects")
@@ -322,6 +342,7 @@ def register(ctx: PluginContext) -> None:
         folder.mkdir(parents=True)
         request = {
             **wanted,
+            "gpts": [nx, ny],
             "model": str(item_file(model)),
             "output": str(folder / "slices.npy"),
             "workers": ctx.threads,
@@ -603,6 +624,7 @@ def register(ctx: PluginContext) -> None:
         wanted = {**body.model_dump(), "potential": potential_settings}
         request = {
             **potential_settings,
+            "gpts": source.plugin["settings"]["gpts"],
             "model": str(item_file(model)),
             "folder": str(folder),
             "beam": body.beam,
@@ -924,6 +946,7 @@ def register(ctx: PluginContext) -> None:
         wanted = {"energy_kv": energy_kv, "potential": potential_settings, "thickness_step": body.thickness_step}
         request = {
             **potential_settings,
+            "gpts": source.plugin["settings"]["gpts"],
             "model": str(item_file(model)),
             "folder": str(folder),
             "energy": energy_kv * 1e3,

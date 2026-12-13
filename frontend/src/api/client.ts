@@ -15,6 +15,8 @@ export interface DatasetPlugin {
   /** Contrast redone whenever its data is redrawn in place (a new
    * ``data_rev``), not only on a new revision. */
   recontrast?: boolean;
+  /** Shown as log10 of its values unless switched (e.g. a diffraction pattern). */
+  log?: boolean;
   /** What a stack's frames and projections are called. */
   stack?: {
     frame: string;
@@ -28,7 +30,7 @@ export interface DatasetPlugin {
     /** Frames are planes at a depth, not ranges of it. */
     planes?: boolean;
     /** Frames are a parameter sweep: its axes (C order, last fastest) and their values. */
-    sweep?: { param: string; name: string; units: string; values: number[] }[];
+    sweep?: { param: string; name: string; units: string; values: number[]; labels?: string[] }[];
   };
   /** The processes of its data kind that don't apply to it. */
   hidden_processes?: string[];
@@ -587,6 +589,8 @@ export interface DetectorInfo {
   name: string;
   /** Hardware segment numbers. */
   segments: number[];
+  /** A segment stack: the segments of each frame (none in ``segments``). */
+  frames?: number[][];
   /** Each segment's sign in the sum ("Positive" / "Negative"). */
   polarities: string[];
   /** The reader's name for it, e.g. "DFS(0,4)". */
@@ -642,6 +646,8 @@ export interface DatasetSummary {
   file_id: string;
   title: string;
   kind: DatasetKind;
+  /** Complex values: drawn with the phase as colour, the magnitude as brightness. */
+  complex?: boolean;
   plugin?: DatasetPlugin | null;
   signal_type: string;
   is_element_map: boolean;
@@ -802,6 +808,8 @@ export interface DatasetSummary {
   survey: { regions: SurveyRegion[] } | null;
   /** Slices through the sample thickness (a ptychography reconstruction): a 3D view too. */
   ptycho?: boolean;
+  /** Slices or planes through the sample thickness: the cross-section and 3D tab. */
+  depth?: boolean;
   /** DPC images: how they were made. */
   dpc: (DpcSettings & { output: "colour" | "x" | "y" | "idpc" }) | null;
   /** PCA (origin "pca", "pca-factors", "pca-denoised"): how it was made. */

@@ -23,7 +23,18 @@ standard detector record on each image:
   segment images made alike (origin, a plugin's post-processing without the
   seed) are linked in the Datasets pane, and the DPC choice prefers the
   clicked image's set. Post-processed abTEM images keep the detector record.
-- Test: `test_recorded_orientation_from_the_detector_record`.
+- A segment stack (the abTEM plugin's "Segments": frames along its last axis
+  are the segments, any other axes combinations) records
+  `Detector.frame_segments` (the segments of each frame) and `frame_titles`
+  instead of `segments`. Its frames are the inputs, written `<id>#<k>`
+  (`k` = index along the segment axis): `get_dpc` on the stack (or a DPC made
+  from it) lists them as candidates and chooses A–D by quadrant (first ring
+  by default). The data of segment k is its frames over all the other axes:
+  an image, or a stack over the combinations. The outputs go under the stack;
+  for a stack the core copies `plugin.stack` minus the segment axis onto them,
+  so the sliders stay. Axes may carry `labels`.
+- Test: `test_recorded_orientation_from_the_detector_record`,
+  `test_dpc_from_the_frames_of_a_segment_stack`.
 
 ### 4.27 Ideas from ptycho-quant-analysis (not planned yet)
 
@@ -152,6 +163,33 @@ through the sample thickness (`examples/ptycho/tSTO_raw_rolled.tif`: 30 ×
     0.4 nm slab and Mean: through a whole region ~17 columns
     overlap on every ray and the view saturates; through ~one row each
     column is a separate streak along the depth (checked in numpy).
+- **Depth stacks and the 2D cross-section** (2026-12-11, user: one feature
+  for every stack through the thickness, not one per technique):
+  - Any stack whose axis is named "depth" or "z" (`Dataset.is_depth_stack`,
+    summary `depth`; ptycho slices, abTEM potentials and wave planes) gets
+    the tab, now *Cross-section* (was *3D*). `ptycho` stays for the badge
+    and colormap only.
+  - A **2D / 3D** switch, 2D first (kept per dataset, `volume3d.dims`). 3D
+    is the view above, unchanged. 2D is a mean projection: the region (the
+    same one) averaged along the view, xz (along y), yz (along x) or Slab
+    (along the slab's normal), within the slab when one is set: distance
+    across × depth at full resolution (`POST /api/datasets/{id}/depth-section`,
+    `processing/depth_section.py`: every pixel in the slab binned by its
+    distance across, one pixel apart). The view and slab are shared with 3D
+    (the Settings panel shows Slab, at, Angle in 2D).
+  - While the slab or view changes, the section follows: one request at a
+    time, the latest sent as soon as the last returns (~0.1 s for a thin
+    slab through the 2642-plane Si wave), each new section auto-contrasted
+    (the viewer's 0.5 % clip; colormap and gamma kept; limits set by hand
+    last until the next change).
+  - 2D has its own contrast (the viewer's controls, `volume3d.sectionDisplay`)
+    and Linear / Log, a depth axis (Å shown as nm past 10 nm), a scale bar,
+    the viewer's readout bar (position, value, zoom, Fit, Save PNG with the
+    viewer's dialog; columns or rows repeated so the PNG has the view's
+    shape, at most 4096 px a side). Stretched to the pane; the wheel zooms,
+    dragging pans, a double-click fits.
+  - The 3D volume averages consecutive frames to at most 512 (`zbin`): a
+    wave kept at 2642 planes is 441 slices in 3D.
 
 ### 4.27c Ideas from tomviz for Ptycho data (not planned yet)
 

@@ -29,7 +29,7 @@ for the same simulation. Do NOT load `plugin.py` whole (grep for the route) or
 ## Commands (from the repo root)
 
 - Tests: `plugins/abtem/.venv/bin/python -m pytest -c plugins/abtem/pyproject.toml --rootdir plugins/abtem plugins/abtem/tests`
-- Frontend build: `npm --prefix plugins/abtem/frontend run build`
+- Frontend build: `npm --prefix plugins/abtem/frontend run build`; its tests (Node's runner): `npm --prefix plugins/abtem/frontend test`
 - Interactive: the `si-viewer-abtem` launch configuration, http://localhost:8767, on
   `examples/abtem/MoS2 features/` (one pipeline; add a feature only while testing it).
 

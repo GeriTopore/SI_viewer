@@ -32,7 +32,32 @@ def bin2d(arr: np.ndarray, factor: int) -> np.ndarray:
 def _numpy(data) -> np.ndarray:
     if hasattr(data, "compute"):
         data = data.compute()
-    return np.asarray(data, dtype=np.float32)
+    # Complex data (a CTF, a wave): its magnitude, for every tool that reads values.
+    return np.asarray(np.abs(data) if np.iscomplexobj(data) else data, dtype=np.float32)
+
+
+def is_complex(ds: Dataset) -> bool:
+    return np.issubdtype(ds.signal.data.dtype, np.complexfloating)
+
+
+def complex_frame(ds: Dataset, index: int = 0, projection: str | None = None, bin: int = 1) -> np.ndarray:
+    """A complex image or stack frame as drawn: its phase (degrees) and
+    magnitude, (2, h, w), mean-binned by ``bin``; no filters (they work on
+    real values)."""
+    data = ds.signal.data
+    if ds.kind is DatasetKind.STACK:
+        if projection in ("mean", "sum"):
+            data = getattr(data, projection)(axis=0)
+        else:
+            n = ds.signal.axes_manager.navigation_size
+            if not 0 <= index < n:
+                raise IndexError(f"Frame {index} out of range 0–{n - 1}")
+            data = data[index]
+    elif ds.kind is not DatasetKind.IMAGE:
+        raise NotApplicable(f"{ds.kind.value} datasets have no complex frame")
+    z = np.asarray(data.compute() if hasattr(data, "compute") else data)
+    z = bin2d(z, bin)
+    return np.stack([np.degrees(np.angle(z)), np.abs(z)]).astype(np.float32)
 
 
 def get_frame(

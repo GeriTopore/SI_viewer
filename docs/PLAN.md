@@ -119,6 +119,7 @@ Each feature area has its own file under `plan/`:
 | 4.26b | Process pane split (built) | [plan/viewer.md](plan/viewer.md) |
 | 4.26c | Propagating changes downstream (built: EELS and 4D-STEM, `ui-features`) | [plan/datasets-and-projects.md](plan/datasets-and-projects.md) |
 | 4.26d | DPC / iDPC from any segmented detector (built, `abtem-plugin`) | [plan/phase-imaging.md](plan/phase-imaging.md) |
+| 4.26e | Complex images: phase as colour, magnitude as brightness (built, `abtem-plugin`) | [plan/viewer.md](plan/viewer.md) |
 | 4.27 | Ideas from ptycho-quant-analysis (not planned yet) | [plan/phase-imaging.md](plan/phase-imaging.md) |
 | 4.27b | Ptycho objects and the 3D view (built, `ui-features`) | [plan/phase-imaging.md](plan/phase-imaging.md) |
 | 4.27c | Ideas from tomviz for Ptycho data (not planned yet) | [plan/phase-imaging.md](plan/phase-imaging.md) |

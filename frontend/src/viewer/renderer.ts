@@ -125,32 +125,67 @@ interface LayerTexture {
   source: LayerData;
 }
 
-/** Draws float32 image layers with colormaps on a WebGL2 canvas. */
+/** The WebGL2 context every image is drawn with, on a canvas of its own:
+ * browsers keep only about 16, and drop the oldest for another (a grid of
+ * panels needs one for each). */
+interface Context {
+  gl: WebGL2RenderingContext;
+  canvas: HTMLCanvasElement;
+  program: WebGLProgram;
+  loc: Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+  luts: Map<string, WebGLTexture>;
+}
+
+let shared: Context | null = null;
+/** The largest side its canvas keeps: an export's larger one is given back. */
+const KEPT_SIDE = 4096;
+
+function context(): Context {
+  if (shared && !shared.gl.isContextLost()) return shared;
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });
+  if (!gl) throw new Error("WebGL2 is not available in this browser.");
+  const program = link(gl, VERT, FRAG);
+  const loc = {} as Context["loc"];
+  for (const name of UNIFORMS) loc[name] = gl.getUniformLocation(program, name);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const pos = gl.getAttribLocation(program, "a_pos");
+  gl.enableVertexAttribArray(pos);
+  gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+  return (shared = { gl, canvas, program, loc, luts: new Map() });
+}
+
+/** Draws float32 image layers with colormaps on a canvas. */
 export class ImageRenderer {
-  private gl: WebGL2RenderingContext;
-  private program: WebGLProgram;
-  private loc = {} as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+  private context: Context;
+  private out: CanvasRenderingContext2D;
   private layers = new Map<string, LayerTexture>();
-  private luts = new Map<string, WebGLTexture>();
 
   constructor(private canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { antialias: false, premultipliedAlpha: false });
-    if (!gl) throw new Error("WebGL2 is not available in this browser.");
-    this.gl = gl;
-    this.program = link(gl, VERT, FRAG);
-    for (const name of UNIFORMS) this.loc[name] = gl.getUniformLocation(this.program, name);
+    this.context = context();
+    const out = canvas.getContext("2d");
+    if (!out) throw new Error("The image's canvas can't be drawn on.");
+    this.out = out;
+  }
 
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const pos = gl.getAttribLocation(this.program, "a_pos");
-    gl.enableVertexAttribArray(pos);
-    gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+  /** The context to draw with; a new one (the old was lost) has the layers uploaded again. */
+  private current(): Context {
+    const now = context();
+    if (now !== this.context) {
+      this.context = now;
+      const layers = [...this.layers].map(([key, l]) => ({ key, data: l.source }));
+      this.layers.clear();
+      this.setLayers(layers);
+    }
+    return now;
   }
 
   /** Upload layer data; unchanged arrays (same object) are not re-uploaded. */
   setLayers(layers: { key: string; data: LayerData }[]) {
-    const gl = this.gl;
+    const { gl } = this.current();
     const keep = new Set(layers.map((l) => l.key));
     for (const [key, l] of this.layers) {
       if (!keep.has(key)) {
@@ -191,25 +226,30 @@ export class ImageRenderer {
   }
 
   private lut(name: string): WebGLTexture {
-    let tex = this.luts.get(name);
+    const { gl, luts } = this.context;
+    let tex = luts.get(name);
     if (!tex) {
-      const gl = this.gl;
       tex = makeTexture(gl, gl.LINEAR);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, colormapLut(name));
-      this.luts.set(name, tex);
+      luts.set(name, tex);
     }
     return tex;
   }
 
   /** Draw ``layers`` bottom to top (layers without uploaded data are skipped). */
   draw(view: ViewTransform, layers: LayerDraw[], dpr: number, blend: "add" | "max" = "add") {
-    const { gl, canvas, loc } = this;
+    const { gl, loc, program, canvas: surface } = this.current();
+    const { canvas } = this;
+    if (!canvas.width || !canvas.height) return;
+    // Only ever larger: making it again for each panel's size would be slow.
+    if (surface.width < canvas.width) surface.width = canvas.width;
+    if (surface.height < canvas.height) surface.height = canvas.height;
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.disable(gl.BLEND);
     gl.clearColor(...VIEWPORT_BG);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    gl.useProgram(this.program);
+    gl.useProgram(program);
     gl.uniform2f(loc.u_canvas, canvas.width, canvas.height);
     gl.uniform2f(loc.u_center, view.cx, view.cy);
     gl.uniform1f(loc.u_zoom, view.zoom * dpr);
@@ -257,18 +297,22 @@ export class ImageRenderer {
       first = false;
     }
     gl.disable(gl.BLEND);
+    // Copied at once, before the browser clears what was drawn (its bottom left corner).
+    this.out.globalCompositeOperation = "copy";
+    this.out.drawImage(
+      surface, 0, surface.height - canvas.height, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height,
+    );
+    if (Math.max(surface.width, surface.height) > KEPT_SIDE) surface.width = surface.height = 1;
   }
 
   dispose() {
-    const gl = this.gl;
+    const { gl } = this.context;
     for (const l of this.layers.values()) {
       gl.deleteTexture(l.tex);
       if (l.shade) gl.deleteTexture(l.shade);
       if (l.rgb) gl.deleteTexture(l.rgb);
     }
-    for (const t of this.luts.values()) gl.deleteTexture(t);
-    gl.deleteProgram(this.program);
-    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    this.layers.clear();
   }
 }
 

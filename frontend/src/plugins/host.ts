@@ -2,17 +2,16 @@ import React, { useEffect, useMemo, type ReactNode } from "react";
 import { create } from "zustand";
 import { api, followJob, request, type DatasetSummary, type FileSummary, type JobSummary } from "../api/client";
 import type { PaneTab } from "../components/BottomPane";
-import { allDatasets, initialColormap, objectLabels, useDatasets } from "../state/datasets";
-import { useDisplay } from "../state/display";
+import { allDatasets, objectLabels, useDatasets, useUnlisted } from "../state/datasets";
+import { logShown, useDisplay } from "../state/display";
 import { useLayers } from "../state/layers";
-import { getViewProfiles, useProfiles, useViewProfiles, type LineGeometry, type ProfileLine } from "../state/profiles";
-import { colormapLut } from "../viewer/colormaps";
 import { GB, gb, useSettings } from "../state/settings";
 import { useUi, type BottomTab, type BrowserPick } from "../state/ui";
 import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
 import { useImagePreviews, type ImagePreview } from "./imagePreviews";
 import { ContextMenu } from "../components/ContextMenu";
 import { pluginIcons } from "../components/ProcessIcons";
+import { openProcess } from "../components/ProcessLink";
 
 /** A process a plugin adds to the Process tab. */
 export interface PluginProcess {
@@ -74,6 +73,15 @@ export interface PluginInfo {
   frontend: string | null;
 }
 
+/** A section of the Info tab for some datasets, after the dataset's own rows. */
+export interface PluginInfoSection {
+  id: string;
+  applies: (d: DatasetSummary) => boolean;
+  render: (d: DatasetSummary) => ReactNode;
+  /** What the section is about (default ``d.id``): kept open while another dataset of it is in view (a CTF's PSF). */
+  key?: (d: DatasetSummary) => string;
+}
+
 /** What a plugin's ``activate(host)`` is given. */
 export interface PluginHost {
   /** The app's React: a plugin must not bundle its own. */
@@ -88,13 +96,16 @@ export interface PluginHost {
   addItemView: (view: PluginItemView) => void;
   /** Shown under the plugin's name in the Settings window. */
   addSettings: (render: () => ReactNode) => void;
+  addInfoSection: (section: PluginInfoSection) => void;
+  /** Keep the datasets ``test`` picks out of the dataset pane (shown through another, e.g. a CTF's PSF). */
+  addUnlisted: (test: (d: DatasetSummary) => boolean) => void;
   /** List this plugin's datasets with ``label`` each as an object of its own
    * in the Datasets pane (with its badge), never grouped by type. */
   addObjectLabel: (label: string) => void;
   /** Ask for a file or a new folder in the file browser (null: cancelled). */
   pickPath: (pick: Omit<BrowserPick, "resolve">) => Promise<string | null>;
   /** Show ``file`` (added if new) and, if given, one of its datasets. */
-  showFile: (file: FileSummary, datasetId?: string) => void;
+  showFile: (file: FileSummary, datasetId?: string, tab?: "process" | "info") => void;
   /** Show these datasets together in the viewer (images of different
    * sizes side by side), the first focused. */
   showDatasets: (ids: string[]) => void;
@@ -108,19 +119,6 @@ export interface PluginHost {
   /** Follow a job already started (for example, after a page reload). */
   followJob: (job: JobSummary, onUpdate?: (job: JobSummary) => void) => Promise<JobSummary>;
   cancelJob: (id: string) => Promise<JobSummary>;
-  /** The profile lines drawn on a view (a stack's view key is its id), and the selected one. */
-  useLines: (view: string) => { lines: ProfileLine[]; selected: string | null };
-  /** The same, read once (outside rendering). */
-  getLines: (view: string) => { lines: ProfileLine[]; selected: string | null };
-  /** Draw a profile line on a view and select it (``fixed``: along an axis,
-   * moving only across it, never deleted). Returns its id. */
-  addLine: (view: string, geometry: LineGeometry, extra?: Partial<Pick<ProfileLine, "name" | "fixed" | "visible">>) => string;
-  /** Change a line (its visibility, for example). */
-  updateLine: (view: string, id: string, patch: Partial<ProfileLine>) => void;
-  selectLine: (view: string, id: string) => void;
-  /** The colormap a dataset's view uses, and colormaps as 256 × RGBA8 lookup tables. */
-  useColormap: (d: DatasetSummary) => string;
-  colormapLut: (name: string) => Uint8Array;
   /** A rectangle drawn on the views of some datasets (while one of the
    * plugin's processes is shown), moved and resized there. */
   addViewRect: (rect: PluginViewRect) => void;
@@ -128,9 +126,27 @@ export interface PluginHost {
   useViewRect: (key: string) => ViewRect | null;
   getViewRect: (key: string) => ViewRect | null;
   setViewRect: (key: string, rect: ViewRect | null) => void;
+  /** Place point ``key`` (a ``point`` view rect) by clicks on its view; null: stop. */
+  pickViewPoint: (key: string | null) => void;
+  /** The point being placed by clicks (a hook), or null. */
+  useViewPick: () => string | null;
   /** Show ``preview`` in place of the image dataset ``id`` in the viewer
    * (or beside it, ``compare``); null: the image again. */
   setImagePreview: (id: string, preview: ImagePreview | null) => void;
+  /** The frame the viewer shows of stack ``id`` (a hook; 0 before it is shown):
+   * a stack's preview is of that frame. */
+  useShownFrame: (id: string) => number;
+  /** Show frame ``index`` of stack ``id`` in its viewer. */
+  showFrame: (id: string, index: number) => void;
+  /** Open process ``id`` (the core's, e.g. "dpc", or a plugin's full id) in the Process tab. */
+  openProcess: (id: string) => void;
+  /** A dataset by id (a hook; undefined if not open). */
+  useDataset: (id: string | undefined) => DatasetSummary | undefined;
+  /** Whether image or stack ``d`` is shown as log10 (a hook): as switched,
+   * else its ``plugin.log``. */
+  useImageLog: (d: DatasetSummary) => boolean;
+  /** Show ``id`` as log10 or linear; its contrast is redone. */
+  setImageLog: (id: string, log: boolean) => void;
   /** The threads to compute with, and whether a simulation's result of ``bytes``
    * (null: not known) is ``tooLarge`` for the Settings window, which shows its
    * size; ``note(what)``: the warning, with a button that opens the window. */
@@ -153,16 +169,6 @@ function useResources(bytes: number | null) {
   };
 }
 
-const useLines = (view: string) => {
-  const { lines, selected } = useViewProfiles(view);
-  return { lines, selected };
-};
-
-function useColormap(d: DatasetSummary) {
-  const chosen = useDisplay((s) => (["frame", "sum", "mean"] as const).map((p) => s.display[`${d.id}:${p}`]?.colormap).find(Boolean));
-  return chosen ?? initialColormap(d);
-}
-
 interface PluginsState {
   plugins: PluginInfo[];
   processes: PluginProcess[];
@@ -173,10 +179,12 @@ interface PluginsState {
   itemViews: (PluginItemView & { plugin: string })[];
   viewRects: PluginViewRect[];
   settings: { plugin: string; render: () => ReactNode }[];
+  infoSections: PluginInfoSection[];
 }
 
 export const usePlugins = create<PluginsState>(() => ({
   plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [], settings: [],
+  infoSections: [],
 }));
 
 const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
@@ -184,14 +192,14 @@ const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
     useUi.setState({ browserOpen: true, browserMode: "pick", browserPick: { ...pick, resolve } });
   });
 
-function showFile(file: FileSummary, datasetId?: string) {
+function showFile(file: FileSummary, datasetId?: string, tab: "process" | "info" = "process") {
   const store = useDatasets.getState();
   const known = store.files.some((f) => f.id === file.id);
   store.adoptFiles(known ? store.files.map((f) => (f.id === file.id ? file : f)) : [...store.files, file]);
   useDatasets.getState().enterWorkspace(file.id);
   const d = datasetId ? file.datasets.find((x) => x.id === datasetId) : undefined;
   if (d) useDatasets.getState().showOnly(d);
-  useUi.getState().setRightTab("process");
+  useUi.getState().setRightTab(tab);
 }
 
 function showDatasets(ids: string[]) {
@@ -244,6 +252,7 @@ export async function loadPlugins() {
     const commands: PluginCommand[] = [];
     const projectPanels: PluginsState["projectPanels"] = [];
     const itemViews: PluginsState["itemViews"] = [];
+    const infoSections: PluginInfoSection[] = [];
     const viewRects: PluginViewRect[] = [];
     const settings: PluginsState["settings"] = [];
     try {
@@ -262,6 +271,8 @@ export async function loadPlugins() {
         addProjectPanel: (p: PluginProjectPanel) => projectPanels.push({ ...p, plugin: plugin.id }),
         addItemView: (v: PluginItemView) => itemViews.push({ ...v, plugin: plugin.id }),
         addSettings: (render: () => ReactNode) => settings.push({ plugin: plugin.id, render }),
+        addInfoSection: (s: PluginInfoSection) => infoSections.push({ ...s, id: `plugin:${plugin.id}:${s.id}` }),
+        addUnlisted: (test) => useUnlisted.setState((s) => ({ tests: [...s.tests, test] })),
         addObjectLabel: (label: string) => objectLabels.add(label),
         pickPath,
         showFile,
@@ -272,24 +283,28 @@ export async function loadPlugins() {
         runJob,
         followJob: followPluginJob,
         cancelJob: api.cancelJob,
-        useLines,
-        getLines: (view) => {
-          const { lines, selected } = getViewProfiles(view);
-          return { lines, selected };
-        },
-        addLine: (view, geometry, extra) => useProfiles.getState().addLine(view, geometry, extra),
-        updateLine: (view, id, patch) => useProfiles.getState().updateLine(view, id, patch),
-        selectLine: (view, id) => useProfiles.getState().patch(view, { selected: id }),
-        useColormap,
-        colormapLut,
         addViewRect: (r: PluginViewRect) => viewRects.push({
           ...r, id: `plugin:${plugin.id}:${r.id}`, process: r.process && `plugin:${plugin.id}:${r.process}`,
         }),
         useViewRect: (key) => useViewRects((s) => s.rects[key] ?? null),
         getViewRect: (key) => useViewRects.getState().rects[key] ?? null,
         setViewRect: (key, rect) => useViewRects.getState().set(key, rect),
+        pickViewPoint: (key) => useViewRects.getState().pick(key),
+        useViewPick: () => useViewRects((s) => s.picking),
         setImagePreview: (id, preview) => useImagePreviews.getState().set(id, preview),
         useResources,
+        useShownFrame: (id) => useImagePreviews((s) => s.shownFrame[id] ?? 0),
+        showFrame: (id, index) => useImagePreviews.getState().requestFrame(id, index),
+        openProcess: (id) => openProcess(id),
+        useDataset: (id) => useDatasets((s) => (id ? allDatasets(s.files).find((d) => d.id === id) : undefined)),
+        useImageLog: (d) => useDisplay((s) => logShown(s.imageLog, d)),
+        setImageLog: (id, log) => {
+          useDisplay.getState().setImageLog(id, log);
+          // Its display starts afresh for the new values (contrast redone; its first colormap).
+          useDisplay.setState((s) => ({
+            display: Object.fromEntries(Object.entries(s.display).filter(([k]) => k !== id && !k.startsWith(`${id}:`))),
+          }));
+        },
       } satisfies PluginHost);
     } catch (e) {
       console.error(`Plugin ${plugin.id} failed to load`, e);
@@ -304,6 +319,7 @@ export async function loadPlugins() {
       itemViews: [...s.itemViews, ...itemViews],
       viewRects: [...s.viewRects, ...viewRects],
       settings: [...s.settings, ...settings],
+      infoSections: [...s.infoSections, ...infoSections],
     }));
   }
 }

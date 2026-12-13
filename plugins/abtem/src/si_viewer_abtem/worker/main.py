@@ -179,7 +179,8 @@ def hrtem(request: dict) -> dict:
 
 def wavefunction(request: dict) -> dict:
     """A plane wave or probe through the (tiled) potential, kept at every
-    depth. Saves ``wave.npy`` in ``folder``: complex, indexed [plane, x, y],
+    depth (a probe at each of ``positions`` along a line: [position, plane,
+    x, y], after any config axis). Saves ``wave.npy`` in ``folder``: complex, indexed [plane, x, y],
     plane 0 being the incident wave and plane n the wave after n slices; with
     frozen phonons [config, plane, x, y], one wave per configuration (never
     averaged). Their tiles move independently: the displaced model is tiled,
@@ -198,24 +199,27 @@ def wavefunction(request: dict) -> dict:
         unit = _compute(built.build(), request["workers"], 0.1, 0.2, "Building the potential slices")
         tiled = abtem.CrystalPotential(unit, repetitions=(*request["tile"], 1), exit_planes=1)
         thickness = float(unit.slice_thickness[0])
-    position = None
+    position, positions = None, request.get("positions")
     if request["beam"] == "probe":
-        position = request["position"] or [tiled.extent[0] / 2, tiled.extent[1] / 2]
+        position = None if positions else request["position"] or [tiled.extent[0] / 2, tiled.extent[1] / 2]
         probe = abtem.Probe(
             energy=request["energy"], semiangle_cutoff=request["semiangle"],
             defocus=request["defocus"], Cs=request["cs"],
         )
-        waves = probe.multislice(tiled, scan=abtem.CustomScan([position]), max_batch=1)
+        waves = probe.multislice(tiled, scan=abtem.CustomScan(positions or [position]), max_batch=1)
     else:
         waves = abtem.PlaneWave(energy=request["energy"]).multislice(tiled)
     waves = _compute(waves, request["workers"], 0.3, 0.65, "Propagating through the slices")
     array = np.asarray(waves.array, np.complex64)
     if request["beam"] == "probe":
-        array = array.squeeze(axis=-3)  # the single probe position
-    assert array.ndim == (4 if configs else 3), array.shape
+        # abTEM's [..., plane, position, x, y]: the single position dropped, or (along a line) the
+        # position axis put before the planes, [..., position, plane, x, y].
+        array = np.moveaxis(array, -3, -4) if positions else array.squeeze(axis=-3)
+    assert array.ndim == (4 if configs else 3) + (1 if positions else 0), array.shape
     np.save(Path(request["folder"]) / "wave.npy", array)
     first = array[0] if configs else array  # the incident wave is the same in every configuration
-    incident = float((np.abs(first[0]) ** 2).sum())
+    # The incident plane (of the first position along a line: every probe carries the same total).
+    incident = float((np.abs(first[0, 0] if positions else first[0]) ** 2).sum())
     return {
         "shape": list(array.shape),
         "configs": configs,
@@ -409,7 +413,8 @@ def ctf(request: dict) -> dict:
         # abTEM's to_diffraction_patterns ignores the gpts it is given (1.0.11): set the grid first.
         transfer.gpts = (n, n)
         image = transfer.to_diffraction_patterns(max_angle=max_angle)
-        array = np.asarray(image.array).imag.astype(np.float32)
+        # Complex, as abTEM shows it: the phase as colour, the magnitude (aperture, envelopes) as brightness.
+        array = np.asarray(image.array).astype(np.complex64)
         out = {
             "image": base64.b64encode(array.tobytes()).decode("ascii"),
             "image_shape": list(array.shape),
@@ -504,14 +509,21 @@ def probe(request: dict) -> dict:
     gpts += gpts % 2
     sampling = extent / gpts
 
-    def intensity(defocus: float):
+    def wave(defocus: float):
         coefficients = {"C10": -defocus, "C12": request["c12"], "phi12": request["phi12"], "C30": request["cs"], "C50": request["c5"]}
         waves = abtem.Probe(energy=request["energy"], semiangle_cutoff=alpha, extent=extent, gpts=gpts, aberrations=coefficients).build()
         waves = waves.compute() if hasattr(waves, "compute") else waves
-        image = np.abs(np.asarray(waves.array)) ** 2
+        return np.asarray(waves.array)
+
+    def intensity(defocus: float):
+        image = np.abs(wave(defocus)) ** 2
         return image / image.sum()
 
-    coherent = intensity(request["defocus"])
+    # The coherent probe's wave ψ (Σ|ψ|² = 1), as abTEM's to_point_spread_functions gives it.
+    psi = wave(request["defocus"])
+    coherent = np.abs(psi) ** 2
+    psi = psi / np.sqrt(coherent.sum())
+    coherent = coherent / coherent.sum()
     effective = coherent
     if spread > 0:
         focal = abtem.distributions.gaussian(
@@ -531,10 +543,10 @@ def probe(request: dict) -> dict:
     shown = max(1, across // factor)
     lo = gpts // 2 - (shown * factor) // 2
 
-    def encode(image):
+    def encode(image, dtype=np.float32):
         middle = image[lo : lo + shown * factor, lo : lo + shown * factor]
         binned = middle.reshape(shown, factor, shown, factor).sum(axis=(1, 3))
-        return base64.b64encode(np.ascontiguousarray(binned, np.float32).tobytes()).decode("ascii")
+        return base64.b64encode(np.ascontiguousarray(binned, dtype).tobytes()).decode("ascii")
 
     return {
         "shape": [shown, shown],
@@ -543,6 +555,7 @@ def probe(request: dict) -> dict:
         "wavelength": wavelength,
         "coherent": encode(coherent),
         "effective": encode(effective),
+        "wave": encode(psi, np.complex64),  # complex64
         "radial": {"coherent": _radial(coherent, sampling), "effective": _radial(effective, sampling)},
         "sizes": sizes,
         "extent": extent,
@@ -576,21 +589,28 @@ COMMANDS = {
 }
 
 
-def _stem():
-    """``stem.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
+def _sibling(name: str):
+    """``<name>.py``, beside this file, loaded by path (``-I`` keeps this folder off the import path)."""
     import importlib.util
     from pathlib import Path
 
-    spec = importlib.util.spec_from_file_location("abtem_worker_stem", Path(__file__).with_name("stem.py"))
+    spec = importlib.util.spec_from_file_location(f"abtem_worker_{name}", Path(__file__).with_name(f"{name}.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _stem():
+    return _sibling("stem")
 
 
 # STEM imaging (see ``stem.py``): a job, and two quick commands.
 COMMANDS["stem"] = (lambda request: _stem().stem(request, sys.modules[__name__]), True)
 SERVED["stem-integrate"] = lambda request: _stem().integrate(request)
 SERVED["stem-post"] = lambda request: _stem().post(request)
+# Diffraction (see ``diffraction.py``): a convergent-beam job, and the patterns of saved exit waves.
+COMMANDS["cbed"] = (lambda request: _sibling("diffraction").cbed(request, sys.modules[__name__]), True)
+SERVED["diffraction"] = lambda request: _sibling("diffraction").saed(request, sys.modules[__name__])
 
 
 def main(argv: list[str]) -> int:

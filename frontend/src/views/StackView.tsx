@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchStackFrame, fetchVolume, type Frame } from "../api/arrays";
 import { VolumeView, type Volume } from "../components/VolumeView";
+import { DepthSection } from "../components/DepthSection";
+import { useVolume3d } from "../state/volume3d";
 import { useDisplay } from "../state/display";
 import { shapeBounds, useSiState } from "../state/si";
 import { api, dataVersion, type DatasetSummary } from "../api/client";
@@ -14,6 +16,9 @@ import { ComponentSpectrum, ScreePlot } from "../components/PcaTabs";
 import { keptOf, usePca } from "../state/pca";
 import { imageGeometry, isAbort } from "./geometry";
 import { isTyping } from "../keyboard";
+import { useImagePreviews } from "../plugins/imagePreviews";
+import { shownFrame } from "./LineScanView";
+import { logShown } from "../state/display";
 
 type Projection = "frame" | "mean" | "sum";
 
@@ -107,7 +112,7 @@ function usePanelFrames(panels: FramePanel[], projection: Projection, scrubbing:
 
 // The last volume fetched (one at a time: they are large), by dataset, data
 // version and region.
-type Fetched = { id: string; key: string; volume: Volume; bin: number; x0: number; y0: number };
+type Fetched = { id: string; key: string; volume: Volume; bin: number; zbin: number; x0: number; y0: number };
 /** A slab of the 3D view in slice pixels (x, y): the part of the region
  * between its planes, and where each plane crosses the region. */
 type SlabBounds = { band: [number, number][]; lines: [number, number][][] };
@@ -155,36 +160,44 @@ function VolumeTab({ ds, displayKey, slice, onSlab }: {
   const [fetched, setFetched] = useState<Fetched | null>(volumeCache?.id === ds.id ? volumeCache : null);
   const [error, setError] = useState<string | null>(null);
   const display = useDisplay((s) => s.display[displayKey]);
+  // The volume is fetched for the 3D view only; the 2D one asks for its section.
+  const three = useVolume3d((s) => s.byId[ds.id]?.dims === "3d");
+  const [width, height] = ds.signal_shape;
+  const box = (region ? region.split(",").map(Number) : [0, 0, width, height]) as [number, number, number, number];
   useEffect(() => {
+    if (!three) return;
     if (volumeCache?.key === key) return setFetched(volumeCache);
     const abort = new AbortController();
     const [x0, y0, x1, y1] = region ? region.split(",").map(Number) : [];
     fetchVolume(ds.id, VOLUME_MAX_SIZE, abort.signal, region ? { x0, y0, x1, y1 } : undefined)
-      .then(({ bin, ...volume }) => {
-        volumeCache = { id: ds.id, key, volume, bin, x0: x0 ?? 0, y0: y0 ?? 0 };
+      .then(({ bin, zbin, ...volume }) => {
+        volumeCache = { id: ds.id, key, volume, bin, zbin, x0: x0 ?? 0, y0: y0 ?? 0 };
         setFetched(volumeCache);
         setError(null);
       })
       .catch((e) => !isAbort(e) && setError((e as Error).message));
     return () => abort.abort();
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [key, three]); // eslint-disable-line react-hooks/exhaustive-deps
   const [depthAxis, yAxis, xAxis] = ds.axes;
   // The previous region stays on screen while the next one loads.
   const current = fetched?.id === ds.id ? fetched : null;
   const bin = current?.bin ?? 1;
-  // The slab (distances along its normal from the volume's centre, in axis
-  // units) back in slice pixels: the volume is the region binned, the
-  // remainder dropped.
+  const zbin = current?.zbin ?? 1;
+  const sx = xAxis?.scale || 1;
+  const sy = yAxis?.scale || 1;
+  // The slab (distances along its normal from the box's centre, in axis
+  // units) back in slice pixels: in 3D the box is the region binned (the
+  // remainder dropped), in 2D the region.
   const [slab, setSlab] = useState<Slab | null>(null);
   useEffect(() => {
     const v = current?.volume;
-    if (!slab || !v || !current) return onSlab(null);
-    const sx = xAxis?.scale || 1;
-    const sy = yAxis?.scale || 1;
-    const w = v.width * current.bin;
-    const h = v.height * current.bin;
-    const cx = current.x0 + w / 2;
-    const cy = current.y0 + h / 2;
+    const geometry = three
+      ? v && current && { x0: current.x0, y0: current.y0, w: v.width * current.bin, h: v.height * current.bin }
+      : { x0: box[0], y0: box[1], w: box[2] - box[0], h: box[3] - box[1] };
+    if (!slab || !geometry) return onSlab(null);
+    const { w, h } = geometry;
+    const cx = geometry.x0 + w / 2;
+    const cy = geometry.y0 + h / 2;
     const toPx = ([x, z]: [number, number]): [number, number] => [cx + x / sx, cy + z / sy];
     const [nx, nz] = slabNormal(slab.angle);
     const hx = (w * sx) / 2;
@@ -196,21 +209,36 @@ function VolumeTab({ ds, displayKey, slice, onSlab }: {
         .filter((ends): ends is [number, number][] => !!ends)
         .map((ends) => ends.map(toPx)),
     });
-  }, [slab, current]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [slab, current, three, region]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => onSlab(null), []); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error) return <div className="placeholder">{error}</div>;
+  const zs = depthAxis?.scale ?? 1;
   return (
     <VolumeView
-      // Each dataset keeps its own 3D settings and camera.
+      // Each dataset keeps its own settings and camera.
       key={ds.id}
       stateKey={ds.id}
       name={`${ds.title} 3D`}
-      volume={current?.volume ?? null}
-      spacing={[depthAxis?.scale ?? 1, (yAxis?.scale ?? 1) * bin, (xAxis?.scale ?? 1) * bin]}
+      volume={three ? current?.volume ?? null : null}
+      error={three ? error : null}
+      spacing={[zs * zbin, sy * bin, sx * bin]}
+      box={[(box[2] - box[0]) * sx, (box[3] - box[1]) * sy, ds.axes.length && depthAxis ? depthAxis.size * zs : 0]}
       units={xAxis?.units ?? ""}
       display={display}
-      slice={slice}
+      slice={Math.floor(slice / zbin)}
       onSlab={setSlab}
+      section={(p) => (
+        <DepthSection
+          datasetId={ds.id}
+          version={dataVersion(ds)}
+          region={box}
+          stateKey={ds.id}
+          colormap={display?.colormap ?? initialColormap(ds)}
+          xUnits={xAxis?.units ?? ""}
+          depthAxis={{ scale: zs, offset: depthAxis?.offset ?? 0, units: depthAxis?.units ?? "" }}
+          name={ds.title}
+          {...p}
+        />
+      )}
     />
   );
 }
@@ -308,6 +336,9 @@ function SlabOverlay({ t, bounds }: { t: Transform; bounds: SlabBounds }) {
 
 type Sweep = NonNullable<NonNullable<DatasetSummary["plugin"]>["stack"]>["sweep"];
 
+// A sweep's grid shows at most this many frames at once.
+const MAX_GRID_PANELS = 64;
+
 // A parameter sweep's flattened frame index (C order, last axis fastest) as one index per axis.
 const unravel = (sweep: NonNullable<Sweep>, index: number) => {
   let rest = index;
@@ -320,11 +351,17 @@ const unravel = (sweep: NonNullable<Sweep>, index: number) => {
   return at;
 };
 
+// An axis at value ``i``: "Dose 1e+04 e⁻/Å²", or its label ("Segment A").
+const axisAt = (s: NonNullable<Sweep>[number], i: number) =>
+  `${s.name} ${s.labels?.[i] ?? formatValue(s.values[i])} ${s.units}`.trim();
+
 /** One slider per swept parameter; the frame index stays the single flattened one. */
-function SweepSliders({ sweep, index, disabled, onIndex, onScrub }: {
+function SweepSliders({ sweep, index, disabled, fixed = [], onIndex, onScrub }: {
   sweep: NonNullable<Sweep>;
   index: number;
   disabled: boolean;
+  /** Axes laid out in the grid: their sliders are off. */
+  fixed?: number[];
   onIndex: (i: number) => void;
   onScrub: (scrubbing: boolean) => void;
 }) {
@@ -335,7 +372,7 @@ function SweepSliders({ sweep, index, disabled, onIndex, onScrub }: {
     onIndex(next.reduce((acc, a, j) => acc * sweep[j].values.length + a, 0));
   };
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
+    <div style={{ flex: "1 1 240px", display: "flex", flexDirection: "column", gap: 2 }}>
       {sweep.map((s, k) => (
         <div key={s.param} style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <input
@@ -345,14 +382,14 @@ function SweepSliders({ sweep, index, disabled, onIndex, onScrub }: {
             max={s.values.length - 1}
             step={1}
             value={at[k]}
-            disabled={disabled}
+            disabled={disabled || fixed.includes(k)}
             onChange={(e) => set(k, Number(e.target.value))}
             onPointerDown={() => onScrub(true)}
             onPointerUp={() => onScrub(false)}
             onBlur={() => onScrub(false)}
             aria-label={s.name}
           />
-          <span className="stack-index">{s.name} {formatValue(s.values[at[k]])} {s.units}</span>
+          <span className="stack-index">{axisAt(s, at[k])}</span>
         </div>
       ))}
     </div>
@@ -374,6 +411,9 @@ export function StackView({ ds, images, others = [] }: {
   const [index, setIndex] = useState(names?.start === "last" ? n - 1 : 0);
   // A PCA: its kept components' maps side by side.
   const [pcaGrid, setPcaGrid] = useState(false);
+  // A sweep's grid: the axes along its columns and rows (none: as fits best).
+  const [sweepGrid, setSweepGrid] = useState<{ cols: number; rows: number | null } | null>(null);
+  const [sameContrast, setSameContrast] = useState(false);
   const frameName = names?.frame ?? "Frame";
   const framesName = names?.frames ?? "frames";
   const sumName = names?.sum ?? "Sum";
@@ -389,7 +429,9 @@ export function StackView({ ds, images, others = [] }: {
   // used (e.g. to auto-contrast the new projection).
   // Frames are also kept with the filters they were made with.
   const [shown, setShown] = useState<{ projection: Projection; filterRev: number; index: number; frame: Frame } | null>(null);
-  const frame = shown && shown.projection === projection && shown.filterRev === ds.filter_rev ? shown.frame : null;
+  // As shown: log10 when switched so, or as its plugin asks (a diffraction pattern).
+  const logOn = useDisplay((s) => logShown(s.imageLog, ds));
+  const frame = shownFrame(shown && shown.projection === projection && shown.filterRev === ds.filter_rev ? shown.frame : null, logOn);
   const filterRev = useRef(ds.filter_rev);
 
   // At most one request in flight; when it lands, fetch whatever is wanted now.
@@ -502,29 +544,58 @@ export function StackView({ ds, images, others = [] }: {
   // A strain lattice fit: named frames (g1 x … O y) of different quantities.
   const fitParts = ds.strain?.output === "lattice" ? ds.strain.components : undefined;
   const pcaKept = usePca((s) => (isPca ? keptOf(ds, s.kept[ds.id]) : 0));
-  // A PCA's kept components side by side: a panel per component (the first
-  // as the base), each a frame of this stack with its own contrast.
-  const showGrid = isPca && pcaGrid && projection === "frame";
-  const componentKey = (i: number) => (i === 0 ? BASE_LAYER : `${ds.id}#${i}`);
+  const sweep = names?.sweep?.length ? names.sweep : undefined;
+  const sweepAt = sweep ? unravel(sweep, index) : [];
+  // A sweep's grid: a panel per value of one or two of its axes (columns,
+  // rows), its other axes as on their sliders.
+  const gridAxes = sweep && sweepGrid ? [sweepGrid.rows, sweepGrid.cols].filter((k): k is number => k !== null) : [];
+  const sweepFrames: number[] = [];
+  if (sweep && sweepGrid) {
+    const rowsN = sweepGrid.rows === null ? 1 : sweep[sweepGrid.rows].values.length;
+    for (let r = 0; r < rowsN; r++) {
+      for (let c = 0; c < sweep[sweepGrid.cols].values.length; c++) {
+        const at = sweepAt.slice();
+        if (sweepGrid.rows !== null) at[sweepGrid.rows] = r;
+        at[sweepGrid.cols] = c;
+        sweepFrames.push(at.reduce((acc, a, j) => acc * sweep[j].values.length + a, 0));
+      }
+    }
+  }
+  const tooMany = sweepFrames.length > MAX_GRID_PANELS;
+  // Frames side by side: a PCA's kept components, or a sweep's grid; a panel
+  // per frame (the first as the base), each with its own contrast.
+  const showGrid = projection === "frame" && ((isPca && pcaGrid) || (sweepFrames.length > 0 && !tooMany));
+  const components = !showGrid ? [] : isPca ? Array.from({ length: pcaKept }, (_, i) => i) : sweepFrames;
+  // Panels are keyed by their place in the grid (``p``), not by the frame they
+  // show: moving a sweep's other axes changes every panel's frame, and new
+  // keys would lose the panel being edited (the grid then jumped between panels).
+  const componentKey = (p: number) => (p === 0 ? BASE_LAYER : `${ds.id}#${p}`);
+  const activePos = Math.max(0, components.indexOf(index));
   const pctOf = (i: number) => (ds.pca?.explained.length ? ` · ${formatValue((ds.pca.explained[i] ?? 0) * 100)} %` : "");
-  const componentLabel = (i: number) => `Component ${i + 1}${pctOf(i)}`;
-  const components = showGrid ? Array.from({ length: pcaKept }, (_, i) => i) : [];
-  const panelFrame = usePanelFrames(
+  const componentLabel = (i: number) => isPca || !sweep
+    ? `Component ${i + 1}${pctOf(i)}`
+    : gridAxes.map((k) => axisAt(sweep[k], unravel(sweep, i)[k])).join(" · ");
+  // A sweep's panels can share one contrast (redone when the other axes move).
+  const panelDisplayKey = (i: number) => (isPca ? `${ds.id}:pc${i}` : sameContrast ? `${ds.id}:sweep` : `${ds.id}:sw${i}`);
+  const panelVersion = sameContrast && !isPca ? `${ds.filter_rev}:${components[0]}` : String(ds.filter_rev);
+  const fetchedPanel = usePanelFrames(
     [
       ...others.map((d) => ({ key: d.id, dataset: d, index })),
-      ...components.map((i) => ({ key: `${ds.id}#${i}`, dataset: ds, index: i })),
+      ...components.map((i, p) => ({ key: `${ds.id}#${p}`, dataset: ds, index: i })),
     ],
     projection,
     scrubbing,
   );
+  // This stack's panels as shown (log10 too, as its frame).
+  const panelFrame = (key: string) => shownFrame(fetchedPanel(key), logOn && key.startsWith(`${ds.id}#`));
   const stacks: StackLayer[] = showGrid
-    ? components.slice(1).map((i) => ({
+    ? components.slice(1).map((i, q) => ({
         dataset: ds,
-        key: componentKey(i),
+        key: componentKey(q + 1),
         label: componentLabel(i),
-        displayKey: `${ds.id}:pc${i}`,
-        frame: panelFrame(`${ds.id}#${i}`),
-        version: String(ds.filter_rev),
+        displayKey: panelDisplayKey(i),
+        frame: panelFrame(`${ds.id}#${q + 1}`),
+        version: panelVersion,
         removable: false,
       }))
     : others.map((d) => ({
@@ -534,7 +605,7 @@ export function StackView({ ds, images, others = [] }: {
         version: String(d.filter_rev),
       }));
   // In the grid the component shown is the panel being edited.
-  const activeRequest = useMemo(() => (showGrid ? { key: componentKey(index) } : null), [showGrid, index]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeRequest = useMemo(() => (showGrid ? { key: componentKey(activePos) } : null), [showGrid, activePos]); // eslint-disable-line react-hooks/exhaustive-deps
   // A named stack's frame: where it is along its axis.
   const stackAxis = names ? ds.axes.find((a) => a.navigate) : undefined;
   const depth = stackAxis
@@ -542,10 +613,8 @@ export function StackView({ ds, images, others = [] }: {
       ? `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)} ${stackAxis.units}`
       : `${stackAxis.name} ${formatValue(stackAxis.offset + index * stackAxis.scale)}–${formatValue(stackAxis.offset + (index + 1) * stackAxis.scale)} ${stackAxis.units}`
     : null;
-  const sweep = names?.sweep?.length ? names.sweep : undefined;
-  const sweepAt = sweep ? unravel(sweep, index) : [];
   const frameLabel = sweep && projection === "frame"
-    ? sweep.map((s, k) => `${s.name} ${formatValue(s.values[sweepAt[k]])} ${s.units}`).join(" · ")
+    ? sweep.map((s, k) => axisAt(s, sweepAt[k])).join(" · ")
     : isPca && projection === "frame"
     ? `Component ${index + 1} / ${n}${pctOf(index)}`
     : fitParts && projection === "frame"
@@ -564,6 +633,7 @@ export function StackView({ ds, images, others = [] }: {
           sweep={sweep}
           index={index}
           disabled={projection !== "frame"}
+          fixed={gridAxes}
           onIndex={setIndex}
           onScrub={setScrubbing}
         />
@@ -612,7 +682,7 @@ export function StackView({ ds, images, others = [] }: {
       </div>}
       {n > 1 && !sweep && (
         <button
-          className={crop ? "active" : undefined}
+          className={crop ? "secondary active" : "secondary"}
           aria-pressed={!!crop}
           onClick={() => setCrop(crop ? null : [0, n - 1])}
           title="Frames to keep"
@@ -620,9 +690,63 @@ export function StackView({ ds, images, others = [] }: {
           Crop
         </button>
       )}
+      {sweep && (
+        <button
+          className={sweepGrid ? "secondary active" : "secondary"}
+          aria-pressed={!!sweepGrid}
+          onClick={() => setSweepGrid(sweepGrid ? null : { cols: sweep.length - 1, rows: sweep.length > 1 ? sweep.length - 2 : null })}
+          title="Frames side by side, along one or two parameters"
+        >
+          Grid
+        </button>
+      )}
+      {sweep && sweepGrid && (
+        <>
+          <select
+            value={sweepGrid.cols}
+            aria-label="Columns"
+            title="Columns"
+            onChange={(e) => {
+              const cols = Number(e.target.value);
+              setSweepGrid({ cols, rows: sweepGrid.rows === cols ? null : sweepGrid.rows });
+            }}
+          >
+            {sweep.map((s, k) => <option key={s.param} value={k}>{s.name}</option>)}
+          </select>
+          {sweep.length > 1 && (
+            <select
+              value={sweepGrid.rows ?? ""}
+              aria-label="Rows"
+              title="Rows"
+              onChange={(e) => setSweepGrid({ ...sweepGrid, rows: e.target.value === "" ? null : Number(e.target.value) })}
+            >
+              <option value="">—</option>
+              {sweep.map((s, k) => k !== sweepGrid.cols && <option key={s.param} value={k}>{s.name}</option>)}
+            </select>
+          )}
+          <button
+            className={sameContrast ? "secondary active" : "secondary"}
+            aria-pressed={sameContrast}
+            onClick={() => setSameContrast(!sameContrast)}
+            title="One contrast for every panel"
+          >
+            Same contrast
+          </button>
+          {tooMany && <span className="muted small">{sweepFrames.length} panels: {MAX_GRID_PANELS} at most</span>}
+        </>
+      )}
+      {sweep && (
+        <button
+          className="secondary"
+          onClick={() => void cropDataset(ds, { frames: [index, index] })}
+          title="This combination as an image"
+        >
+          Extract
+        </button>
+      )}
       {isPca && (
         <button
-          className={showGrid ? "active" : undefined}
+          className={showGrid ? "secondary active" : "secondary"}
           aria-pressed={showGrid}
           onClick={() => {
             setPcaGrid(!showGrid);
@@ -651,6 +775,47 @@ export function StackView({ ds, images, others = [] }: {
     </div>
   );
 
+  // A process's preview of the frame shown (a plugin's: host.setImagePreview,
+  // of the frame published here), in its place or beside it (compare).
+  const setShownFrame = useImagePreviews((s) => s.setShownFrame);
+  useEffect(() => setShownFrame(ds.id, index), [ds.id, index, setShownFrame]);
+  // A frame asked for from outside (a plugin's tab: host.showFrame).
+  const frameRequest = useImagePreviews((s) => s.frameRequest[ds.id]);
+  useEffect(() => {
+    if (frameRequest && frameRequest.index >= 0 && frameRequest.index < n) setIndex(frameRequest.index);
+  }, [frameRequest]); // eslint-disable-line react-hooks/exhaustive-deps
+  const preview = useImagePreviews((s) => s.byId[ds.id]);
+  const previewFrame = useMemo(
+    () => (preview ? { data: preview.data, width: preview.width, height: preview.height, bin: 1 } : null),
+    [preview],
+  );
+  const shownColormap = useDisplay((s) => s.display[`${ds.id}:${projection}`]?.colormap) ?? initialColormap(ds);
+  if (preview && previewFrame) {
+    const cal = (scale: number) => ({ scale, offset: 0, units: preview.units });
+    return (
+      <div className="view">
+        <LayeredViewer
+          viewKey={`preview:${ds.id}`}
+          base={{
+            key: `${ds.id}:preview`,
+            label: preview.label,
+            frame: previewFrame,
+            version: preview.version ?? "",
+            colormap: () => shownColormap,
+          }}
+          images={[]}
+          stacks={preview.compare ? [{
+            dataset: ds, key: `${ds.id}#shown`, label: frameLabel, displayKey: `${ds.id}:${projection}`,
+            frame, geometry: g, version: String(ds.filter_rev), removable: false,
+          }] : []}
+          geometry={{ width: preview.width, height: preview.height, calX: cal(preview.sampling[0]), calY: cal(preview.sampling[1]) }}
+          gridOnly={preview.compare}
+          footer={stackBar}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="view">
       <LayeredViewer
@@ -658,10 +823,10 @@ export function StackView({ ds, images, others = [] }: {
         base={
           showGrid
             ? {
-                key: `${ds.id}:pc0`,
-                label: componentLabel(0),
+                key: panelDisplayKey(components[0]),
+                label: componentLabel(components[0]),
                 frame: panelFrame(`${ds.id}#0`),
-                version: String(ds.filter_rev),
+                version: panelVersion,
                 colormap: () => initialColormap(ds),
                 source: ds,
               }
@@ -678,11 +843,11 @@ export function StackView({ ds, images, others = [] }: {
         images={images}
         stacks={stacks}
         gridContext={others.length || showGrid ? "stacks" : undefined}
+        gridColumns={showGrid && sweepGrid && sweepGrid.rows !== null && !isPca ? sweep?.[sweepGrid.cols].values.length : undefined}
         requestActive={activeRequest}
         onActiveChange={(key) => {
           if (!showGrid) return;
-          const i = key === BASE_LAYER ? 0 : Number(key.split("#")[1]);
-          if (Number.isInteger(i) && i !== index) setIndex(i);
+          const i = components[key === BASE_LAYER ? 0 : Number(key.split("#")[1])];          if (Number.isInteger(i) && i !== index) setIndex(i);
         }}
         geometry={g}
         loading={(showGrid ? panelFrame(`${ds.id}#0`) : frame) ? null : "Loading frame…"}
@@ -693,12 +858,16 @@ export function StackView({ ds, images, others = [] }: {
           label: `Crop ${ds.title} to frames ${crop[0] + 1}–${crop[1] + 1}`,
           title: "A new dataset of these frames",
           onSelect: () => void cropDataset(ds, { frames: crop }),
+        }] : sweep ? [{
+          label: `Extract ${sweep.map((s, k) => axisAt(s, sweepAt[k])).join(" · ")}`,
+          title: "This combination as an image",
+          onSelect: () => void cropDataset(ds, { frames: [index, index] }),
         }] : []}
         renderOverlay={slabBounds ? (t) => <SlabOverlay t={t} bounds={slabBounds} /> : undefined}
         bottomTabs={[
-          ...(ds.ptycho ? [{
+          ...(ds.depth ? [{
             id: "volume" as const,
-            label: "3D",
+            label: "Cross-section",
             content: <VolumeTab ds={ds} displayKey={`${ds.id}:${projection}`} slice={index} onSlab={setSlabBounds} />,
           }] : []),
           ...(alignment ? [{ id: "alignment" as const, label: "Alignment", content: <AlignmentSummary ds={ds} calX={g.calX} /> }] : []),

@@ -349,8 +349,13 @@ export async function cropDataset(
   }
 }
 
-/** Shown in the dataset pane: not a PCA's factors (its window shows them). */
-export const listed = (d: DatasetSummary) => d.origin !== "pca-factors";
+/** Tests of the datasets plugins keep out of the dataset pane (shown through
+ * another, e.g. a CTF's PSF through the CTF's viewer toggle). */
+export const useUnlisted = create<{ tests: ((d: DatasetSummary) => boolean)[] }>(() => ({ tests: [] }));
+
+/** Shown in the dataset pane: not a PCA's factors (its window shows them), nor what a plugin keeps out. */
+export const listed = (d: DatasetSummary) =>
+  d.origin !== "pca-factors" && !useUnlisted.getState().tests.some((test) => test(d));
 
 export function layoutTree(f: FileSummary, colourOf: Map<string, number>): FileTree {
   const ids = new Set(f.datasets.map((d) => d.id));
@@ -868,6 +873,7 @@ export function initialColormap(d: DatasetSummary): string {
   if (d.plugin?.colormap) return d.plugin.colormap;
   if (isWindowMap(d)) return useDisplay.getState().ensureWindowColour(d.id);
   if (d.dpc?.output === "colour") return "hsv"; // a direction: a circular map
+  if (d.complex) return "phase"; // its phase, circular (the magnitude is the brightness)
   if (d.ptycho) return "inferno";
   // A phase map: each phase index in its phase's colour.
   if (d.orientation?.output === "phase" && d.orientation.phases?.length) return `stops:${d.orientation.phases.map((p) => p.colour).join(",")}`;

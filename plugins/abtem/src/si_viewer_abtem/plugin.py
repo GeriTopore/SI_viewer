@@ -37,13 +37,14 @@ from .potentials import (
 )
 from .runs import (
     ANGSTROM_PER_UM, HrtemSettings, ImageSettings, WaveSettings, clear_unfinished, exit_planes_of, finish_run, max_semiangle,
-    new_run, thickness_axis,
+    line_positions, new_run, position_axis, thickness_axis,
 )
 from .ctfs import (
     PSF_POINTS, CtfSettings, combinations, psf_signal, set_sweep_axis, stack_of, sweep_axes, sweep_stack,
     title_of as ctf_title, to_signal as ctf_signal, worker_request as ctf_request,
 )
-from .sections import SectionLine, section
+from .diffraction import CBED_KIND, register as register_diffraction
+from .replace import swap
 from .structures import StructureError, read_structure, structure_atoms
 
 manifest = PluginManifest(
@@ -64,6 +65,8 @@ IMAGE_QUANTITY = "Intensity (incident beam = 1)"
 # Images of every combination of a sweep are one request to the long-running worker.
 IMAGES_TIMEOUT = 600
 CTF_COLORMAP = "phase"
+# A wave's phase (Wavefunction, HRTEM exit wave) is circular: cmocean's phase map.
+PHASE_COLORMAP = "phase"
 # Image processes that mean nothing for a transfer function.
 CTF_HIDDEN_PROCESSES = [
     "rebin", "filters", "mask", "fourier", "columns", "sublattices", "neighbourhoods", "pld", "pca", "curvefit", "align",
@@ -284,6 +287,21 @@ def register(ctx: PluginContext) -> None:
         except StructureError as e:
             raise HTTPException(422, str(e))
 
+    @router.post("/items/{dataset_id}/replace")
+    def post_replace(dataset_id: str, by: str) -> dict:
+        """Update in place: ``by``, a copy just made with other parameters,
+        takes ``dataset_id``'s place (``replace.swap``). Returns the file."""
+        old, new = ctx.session.datasets.get(dataset_id), ctx.session.datasets.get(by)
+        if old is None or new is None:
+            raise HTTPException(404, "Not open")
+        try:
+            swap(ctx.session, old, new)
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        entry = ctx.session.file_of(old)
+        ctx.save_project(entry)
+        return {"file": entry.summary(ctx.session), "dataset_id": old.id}
+
     def potentials_of(model) -> list:
         return [
             d for d in ctx.session.siblings_in_file(model.file_id)
@@ -450,7 +468,8 @@ def register(ctx: PluginContext) -> None:
         project unless ``save`` is false). Returns its file."""
         ds = ctf_object(dataset_id)
         signal, stack = ctf_image(body, ds.title)
-        if signal.data.shape != ds.signal.data.shape:  # an image becomes a stack or back, or has other combinations
+        # An image becomes a stack or back, has other combinations, or (saved before CTFs were complex) another type.
+        if signal.data.shape != ds.signal.data.shape or signal.data.dtype != ds.signal.data.dtype:
             ds.replace_signal(signal)
             ds.kind = classify(signal)
         else:
@@ -494,16 +513,22 @@ def register(ctx: PluginContext) -> None:
         title = f"PSF ({form})"
         settings = {"result": LABEL_PSF.lower(), "ctf": ctf.id, "form": form, "ctf_settings": s.model_dump(), "sizes": result["sizes"]}
         psf = psf_of(ctf)
+        signal = psf_signal(result, form, title)
+        # The coherent probe is a complex wave (phase as colour), the effective one an intensity.
+        colormap = CTF_COLORMAP if form == "coherent" else PSF_COLORMAP
         if psf is None:
             psf = ctx.add_dataset(
-                ctf, psf_signal(result, form, title), title, settings,
-                label=LABEL_PSF, hidden_processes=CTF_HIDDEN_PROCESSES, colormap=PSF_COLORMAP,
+                ctf, signal, title, settings,
+                label=LABEL_PSF, hidden_processes=CTF_HIDDEN_PROCESSES, colormap=colormap,
             )
+        elif signal.data.dtype != psf.signal.data.dtype:
+            # Another form (wave ↔ intensity): a new revision, so it is drawn afresh.
+            psf.replace_signal(signal)
         else:
             # Redrawn in place: its view is kept (a renamed title too).
-            psf.refresh_data(psf_signal(result, form, title))
+            psf.refresh_data(signal)
         # Its contrast is redone each time it is redrawn.
-        psf.plugin = {**psf.plugin, "settings": settings, "recontrast": True}
+        psf.plugin = {**psf.plugin, "settings": settings, "recontrast": True, "colormap": colormap}
         return psf, result
 
     @router.post("/ctfs/{dataset_id}/psf")
@@ -540,40 +565,9 @@ def register(ctx: PluginContext) -> None:
         except engine.ServiceError as e:
             raise HTTPException(502, str(e))
 
-    @router.post("/stacks/{dataset_id}/section")
-    def post_section(dataset_id: str, body: SectionLine) -> dict:
-        """A stack of the plugin (a Potential, a wave's planes) cut along a
-        line through all its depth, with its spatial filter: ``data``
-        (float32, base64) as [plane, position], and the steps in Å."""
-        import base64
-
-        from si_viewer.processing.filters import filter_image
-        from si_viewer.session import DatasetKind
-
-        ds = ctx.session.datasets.get(dataset_id)
-        if ds is None or not ds.plugin or ds.plugin.get("id") != manifest.id or ds.kind is not DatasetKind.STACK:
-            raise HTTPException(404, f"Not a simulated stack: {dataset_id}")
-        data = np.asarray(ds.signal.data)
-        if ds.filter_spec.has_spatial:
-            data = np.stack([filter_image(plane, ds.filter_spec) for plane in data])
-        try:
-            values, n = section(data, body)
-        except ValueError as e:
-            raise HTTPException(422, str(e))
-        z = ds.signal.axes_manager.navigation_axes[0]
-        sx, sy = (a.scale for a in ds.signal.axes_manager.signal_axes)
-        step = float(np.hypot((body.x1 - body.x0) * sx, (body.y1 - body.y0) * sy) / n)
-        return {
-            "shape": list(values.shape),
-            "data": base64.b64encode(values.tobytes()).decode("ascii"),
-            "step": step,
-            "z_step": float(z.scale),
-            "units": "Å",
-        }
-
     def run_under_way() -> bool:
         """Whether any run is writing to a temporary run folder."""
-        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem"))
+        kinds = tuple(f"{manifest.id}:{kind}:" for kind in (HRTEM_KIND, WAVE_KIND, "stem", CBED_KIND))
         return any(j.active and j.kind.startswith(kinds) for j in ctx.app.state.jobs.jobs.values())
 
     def wave_job(potential):
@@ -611,11 +605,24 @@ def register(ctx: PluginContext) -> None:
         planes = source.plugin["settings"]["slices"] + 1
         if max(nx, ny) > MAX_GPTS:
             raise HTTPException(422, f"{nx} × {ny} pixels: the limit is {MAX_GPTS} per side")
-        # Complex values, two floats per pixel of each plane (of each frozen phonon configuration).
-        wave_bytes = 2 * stack_bytes(nx, ny, planes) * (configs or 1)
+        # A probe at each position along a line (Å on the tiled cell).
+        positions, distances = None, []
+        if body.line is not None:
+            if not probe:
+                raise HTTPException(422, "A line of positions needs a probe")
+            try:
+                positions, distances = line_positions(body.line)
+            except ValueError as e:
+                raise HTTPException(422, str(e))
+            extent = [n * p for n, p in zip((nx, ny), source.plugin["settings"]["sampling_xy"])]
+            if not all(0 <= p <= e for xy in positions for p, e in zip(xy, extent)):
+                raise HTTPException(422, f"Line: within {extent[0]:.1f} × {extent[1]:.1f} Å")
+        # Complex values, two floats per pixel of each plane (of each frozen phonon configuration, each position).
+        wave_bytes = 2 * stack_bytes(nx, ny, planes) * (configs or 1) * (len(positions) if positions else 1)
         if wave_bytes > ctx.max_result_bytes:
             size = wave_bytes / 1024**3
-            shape = f"{nx} × {ny} × {planes} planes" + (f" × {configs} configs" if configs else "")
+            shape = f"{nx} × {ny} × {planes} planes" + (f" × {configs} configs" if configs else "") + (
+                f" × {len(positions)} positions" if positions else "")
             raise HTTPException(422, f"{shape} is {size:.1f} GB: the limit is {ctx.max_result_bytes / 1024**3:g} GB")
 
         if not run_under_way():
@@ -633,12 +640,15 @@ def register(ctx: PluginContext) -> None:
             "defocus": body.defocus,
             "cs": body.cs_um * ANGSTROM_PER_UM,
             "tile": body.tile,
-            "position": body.position,
+            "position": None if positions else body.position,
+            # Along a line: a probe at each, the wave kept as [position, plane, x, y].
+            "positions": positions,
             "workers": ctx.threads,
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         title = (
             f"Probe {body.energy_kv:g} kV, {body.semiangle:g} mrad, Δf {body.defocus:g} Å"
+            + (f", s 0–{distances[-1]:.4g} Å" if positions else "")
             if probe else f"Plane wave {body.energy_kv:g} kV"
         )
 
@@ -653,10 +663,12 @@ def register(ctx: PluginContext) -> None:
                 "model": model.id,
                 "potential_id": source.id,
                 "run": f"runs/{run_id}",
-                # wave.npy is [plane, x, y], or [config, plane, x, y] with frozen phonons.
+                # wave.npy is [plane, x, y], or [config, plane, x, y] with frozen phonons; along a line
+                # [position, plane, x, y] / [config, position, plane, x, y].
                 "gpts": result["shape"][-2:],
                 "planes": result["shape"][-3],
                 "configs": result.get("configs", 0),
+                "positions": len(positions) if positions else 0,
                 "sampling_xy": result["sampling"],
                 "extent": result["extent"],
                 "slice_thickness": result["slice_thickness"],
@@ -669,7 +681,7 @@ def register(ctx: PluginContext) -> None:
                 "model": model.plugin["settings"]["file"],
                 "outputs": {"wave": "wave.npy"},
                 "axes": {
-                    "order": (["config"] if settings["configs"] else []) + ["plane", "x", "y"],
+                    "order": (["config"] if settings["configs"] else []) + (["position"] if positions else []) + ["plane", "x", "y"],
                     "sampling": result["sampling"], "slice_thickness": result["slice_thickness"], "units": "Å",
                 },
                 **{k: settings[k] for k in ("gpts", "planes", "configs", "extent", "position", "intensity_scale", "abtem")},
@@ -686,18 +698,37 @@ def register(ctx: PluginContext) -> None:
             else:
                 phase, intensity = np.angle(wave), np.abs(wave) ** 2
                 phase_name, intensity_name = "Wave phase", "Wave intensity"
+            if positions:
+                # Along a line each position is shown with its probe at the centre of the (periodic) tiled
+                # cell, so the frames along s don't move: a roll of whole pixels.
+                # shortcut: to the nearest pixel (≤ half a pixel off); a Fourier shift if sub-pixel matters.
+                centre = [e / 2 for e in result["extent"]]
+                phase, intensity = np.array(phase), np.array(intensity)
+                for k, p in enumerate(positions):
+                    shift = tuple(round((c - x) / s) for c, x, s in zip(centre, p, sampling))
+                    phase[k] = np.roll(phase[k], shift, axis=(-2, -1))
+                    intensity[k] = np.roll(intensity[k], shift, axis=(-2, -1))
             outputs = (
                 (phase_name, phase, "Phase (rad)", "phase", "Phase", WAVE_PHASE_STACK),
                 (intensity_name, intensity * result["intensity_scale"], quantity, "intensity", "Intensity", WAVE_INTENSITY_STACK),
             )
+            # Along a line: [position, plane, x, y], a sweep stack over s, then depth z (plane 0: the incident wave).
+            axes = position_axis(distances) + [{
+                "param": "depth", "name": "z", "units": "Å", "values": [round(k * thickness, 6) for k in range(settings["planes"])],
+            }] if positions else []
             made = None
             try:
                 # Each is added directly under the run, so the last added is listed first.
                 for name, data, label_quantity, output, label, names in outputs:
+                    if axes:
+                        signal = set_sweep_axis(to_stack(data.reshape(-1, *data.shape[-2:]), sampling, 1.0, name, label_quantity), axes)
+                        names = {**sweep_stack(axes), "start": "last"}
+                    else:
+                        signal = to_stack(data, sampling, thickness, name, label_quantity)
                     made = ctx.add_dataset(
-                        run, to_stack(data, sampling, thickness, name, label_quantity), name,
-                        {"result": f"{WAVE_KIND}-{output}", "run": run.id},
+                        run, signal, name, {"result": f"{WAVE_KIND}-{output}", "run": run.id, "sweep": axes},
                         label=label, stack=names, hidden_processes=HIDDEN_PROCESSES,
+                        colormap=PHASE_COLORMAP if output == "phase" else None,
                     )
                 ctx.save_project(entry)
             except Exception:
@@ -1008,6 +1039,7 @@ def register(ctx: PluginContext) -> None:
                     made = ctx.add_dataset(
                         run, signal, name, {"result": f"{HRTEM_KIND}-{output}", "run": run.id}, label=label,
                         stack=sweep_stack(axes) if axes else None, hidden_processes=HIDDEN_PROCESSES if axes else None,
+                        colormap=PHASE_COLORMAP if output == "phase" else None,
                     )
                 current_ctf = ctx.session.datasets.get(ctf.id) if ctf else None
                 if current_ctf is not None:
@@ -1051,4 +1083,5 @@ def register(ctx: PluginContext) -> None:
 
     from .stem import register as register_stem  # noqa: E402
     register_stem(ctx, router, service, potential_object, item, item_file, run_under_way, ctf_object, ctf_settings_of)
+    register_diffraction(ctx, router, service, potential_object, item, item_file, run_under_way, ctf_object, ctf_settings_of)
     ctx.add_router(router)

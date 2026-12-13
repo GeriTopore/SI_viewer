@@ -43,8 +43,43 @@ class ImageSettings(BaseModel):
     coherence: Coherence = "envelope"
 
 
+class ProbeLine(BaseModel):
+    """Probe positions along a line (Å on the tiled cell): from ``start``
+    towards ``end`` every ``step`` (``line_positions``)."""
+
+    start: list[float] = Field(min_length=2, max_length=2)
+    end: list[float] = Field(min_length=2, max_length=2)
+    step: float = Field(gt=0)
+
+
+MAX_LINE_POINTS = 64
+
+
+def line_positions(line: ProbeLine) -> tuple[list[list[float]], list[float]]:
+    """The positions along ``line`` (the start, then every step; the end only
+    when the length is a whole number of steps) and their distances from the
+    start (Å). ValueError if there would be fewer than 2 or more than
+    ``MAX_LINE_POINTS``."""
+    (x0, y0), (x1, y1) = line.start, line.end
+    length = math.hypot(x1 - x0, y1 - y0)
+    count = math.floor(length / line.step + 1e-9) + 1
+    if count < 2:
+        raise ValueError("Line: longer than one step")
+    if count > MAX_LINE_POINTS:
+        raise ValueError(f"Line: {count} positions, at most {MAX_LINE_POINTS}")
+    distances = [k * line.step for k in range(count)]
+    positions = [[x0 + (x1 - x0) * s / length, y0 + (y1 - y0) * s / length] for s in distances]
+    return positions, distances
+
+
+def position_axis(distances: list[float]) -> list[dict]:
+    """Probe positions along a line as a sweep axis (s, Å from its start)."""
+    return [{"param": "position", "name": "s", "units": "Å", "values": [round(s, 6) for s in distances]}]
+
+
 class WaveSettings(BaseModel):
-    """The beam sent through a potential, kept at every depth."""
+    """The beam sent through a potential, kept at every depth; a probe at
+    ``position``, or at each position along ``line``."""
 
     beam: Literal["plane", "probe"] = "plane"
     energy_kv: float = Field(300.0, ge=20, le=1000)
@@ -55,6 +90,7 @@ class WaveSettings(BaseModel):
     cs_um: float = Field(0.0, ge=-100000, le=100000)  # µm
     tile: list[int] = Field(default=[1, 1], min_length=2, max_length=2)
     position: list[float] | None = Field(None, min_length=2, max_length=2)  # Å; None: the centre
+    line: ProbeLine | None = None
 
 
 def exit_planes_of(slices: int, step: int) -> list[int]:

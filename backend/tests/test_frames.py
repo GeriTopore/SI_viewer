@@ -48,6 +48,27 @@ def test_stack_frames(client, stack_path):
     assert client.get(f"/api/datasets/{ds['id']}/spectrum").status_code == 400
 
 
+def test_complex_stack_frames(client, stack_path):
+    import hyperspy.api as hs
+
+    path, data = stack_path
+    ds = client.post("/api/files", json={"path": str(path)}).json()["datasets"][0]
+    session = client.app.state.session
+    d = session.get_dataset(ds["id"])
+    z = (data + 1j * data[::-1]).astype(np.complex64)
+    d.replace_signal(hs.signals.ComplexSignal2D(z))
+    assert d.summary()["complex"] is True
+    url = f"/api/datasets/{ds['id']}/frame"
+    # Every tool sees the magnitude; drawn, the phase (degrees) and the magnitude.
+    np.testing.assert_allclose(_array(client.get(url, params={"index": 1})), np.abs(z[1]), rtol=1e-6)
+    parts = _array(client.get(url, params={"index": 1, "parts": True}))
+    assert parts.shape == (2, 6, 8)
+    np.testing.assert_allclose(parts[0], np.degrees(np.angle(z[1])), atol=1e-4)
+    np.testing.assert_allclose(parts[1], np.abs(z[1]), rtol=1e-6)
+    assert _array(client.get(url, params={"index": 1, "bin": 2, "parts": True})).shape == (2, 3, 4)
+    assert client.get(f"/api/datasets/{ds['id']}/thumbnail").status_code == 200
+
+
 def test_calibrate_axes(client, stack_path):
     path, _ = stack_path
     ds = client.post("/api/files", json={"path": str(path)}).json()["datasets"][0]

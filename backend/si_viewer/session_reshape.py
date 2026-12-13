@@ -21,6 +21,11 @@ from .session import (
 )
 
 
+def _unravel(sweep: list[dict], index: int) -> tuple:
+    """A parameter sweep's flat frame index (C order) as one index per axis."""
+    return np.unravel_index(index, [len(a["values"]) for a in sweep])
+
+
 class ReshapeMixin:
     # ---------- cropping ----------
 
@@ -109,14 +114,25 @@ class ReshapeMixin:
         first, last = sorted(int(f) for f in frames)
         if first < 0 or last >= n:
             raise ValueError(f"Frames {first + 1}–{last + 1} aren't all in {ds.title} (1–{n})")
-        signal = ds.signal.inav[first:last + 1]
-        parts = [f"frames {first + 1}–{last + 1}"]
+        sweep = ((ds.plugin or {}).get("stack") or {}).get("sweep")
+        if sweep and first == last:
+            # One combination of a parameter sweep: an image, named by its values.
+            signal = ds.signal.inav[first]
+            parts = [" · ".join(
+                f"{a['name']} {a['labels'][k] if a.get('labels') else format(a['values'][k], '.4g')} {a['units']}".strip()
+                for a, k in zip(sweep, _unravel(sweep, first))
+            )]
+        else:
+            signal = ds.signal.inav[first:last + 1]
+            parts = [f"frames {first + 1}–{last + 1}"]
         if region is not None:
             h, w = ds.signal.data.shape[-2:]
             rows, cols = self._crop_box(region, h, w)
             signal = signal.isig[cols.start:cols.stop, rows.start:rows.stop]
             parts.append(f"x {cols.start}–{cols.stop - 1}, y {rows.start}–{rows.stop - 1}")
-        return self.copy_as(ds, "cropped", f"{ds.title} ({'; '.join(parts)})", signal=signal.deepcopy())
+        # A sweep's title lists its ranges after a comma; one combination's says its values instead.
+        title = ds.title.split(", ")[0] if sweep and first == last else ds.title
+        return self.copy_as(ds, "cropped", f"{title} ({'; '.join(parts)})", signal=signal.deepcopy())
 
     def _crop_series(self, ds: Dataset, region, lo, hi) -> Dataset:
         """An in-situ series cropped to a rectangle and/or an energy window,

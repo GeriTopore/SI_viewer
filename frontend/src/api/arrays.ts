@@ -36,6 +36,8 @@ export interface Frame {
   shadeHi?: number;
   /** Colours (r, g, b interleaved, 0–1), e.g. an IPF map's. */
   rgb?: Float32Array;
+  /** log10 of an image's values (``shownFrame``): its contrast reaches the maximum. */
+  log?: boolean;
 }
 
 export async function fetchFrame(
@@ -61,7 +63,28 @@ export async function fetchVolume(
   if (region) for (const [k, v] of Object.entries(region)) q.set(k, String(v));
   const { data, shape, meta } = await fetchArray(`/api/datasets/${datasetId}/volume?${q}`, signal);
   const [depth, height, width] = shape;
-  return { data, depth, height, width, bin: Number(meta.bin ?? 1) };
+  // ``zbin`` frames averaged per slice of the volume (a stack of many planes).
+  return { data, depth, height, width, bin: Number(meta.bin ?? 1), zbin: Number(meta.zbin ?? 1) };
+}
+
+/** A depth stack's 2D cross-section: [frame, position], ``step`` apart (axis units). */
+export interface DepthSection {
+  data: Float32Array;
+  depth: number;
+  width: number;
+  step: number;
+}
+
+/** The cross-section asked for by ``body`` (JSON: region, ``across``, ``slab``;
+ * see the backend's ``DepthSectionBody``). */
+export async function fetchDepthSection(datasetId: string, body: string, signal?: AbortSignal): Promise<DepthSection> {
+  const { data, shape, meta } = await fetchArray(`/api/datasets/${datasetId}/depth-section`, signal, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  const [depth, width] = shape;
+  return { data, depth, width, step: Number(meta.step) };
 }
 
 /** A DPC image (or a frame of a DPC stack, or its projection): the direction
@@ -115,11 +138,27 @@ export async function fetchPcaFactor(
   return { data, offset: Number(meta.offset), scale: Number(meta.scale), units: String(meta.units ?? "") };
 }
 
-/** A stack's frame (or projection) as shown: a DPC stack's in colour. */
+/** Complex data as drawn: its phase (degrees) as the colour, its magnitude as
+ * the brightness (up to the 99.5th percentile at full). */
+export async function fetchComplexFrame(
+  datasetId: string,
+  params: { index?: number; projection?: string; bin?: number } = {},
+  signal?: AbortSignal,
+): Promise<Frame> {
+  const q = new URLSearchParams({ parts: "true" });
+  if (params.index !== undefined) q.set("index", String(params.index));
+  if (params.projection) q.set("projection", params.projection);
+  if (params.bin && params.bin > 1) q.set("bin", String(params.bin));
+  const { data, shape } = await fetchArray(`/api/datasets/${datasetId}/frame?${q}`, signal);
+  const [, height, width] = shape;
+  return colourFrame(data, height, width, params.bin ?? 1);
+}
+
+/** A stack's frame (or projection) as shown: a DPC stack's in colour, complex data's by phase and magnitude. */
 export const fetchStackFrame = (
-  d: { id: string; dpc?: { output: string } | null },
+  d: { id: string; dpc?: { output: string } | null; complex?: boolean },
   params: { index?: number; projection?: string; bin?: number },
-) => (d.dpc?.output === "colour" ? fetchDpcFrame(d.id, params) : fetchFrame(d.id, params));
+) => (d.dpc?.output === "colour" ? fetchDpcFrame(d.id, params) : d.complex ? fetchComplexFrame(d.id, params) : fetchFrame(d.id, params));
 
 /** The ADF image of the frame (or range) an in-situ series holds, at the ADF's
  * own resolution (finer than the scan for a sub-scan). */

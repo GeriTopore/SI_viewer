@@ -195,6 +195,54 @@ tab, and the highlighted item decides what is offered, as it does now:
 Tunable steps stay guided: settings, a live preview in the viewer, and the heavy
 part as a cancellable job with its estimated memory and size shown first.
 
+### Parameters on the Info tab (planned 2026-12-10)
+
+The Process tab makes new objects; the **Info** tab shows and edits the one
+selected. User's decisions: abTEM objects only (core datasets unchanged);
+children of an updated object are marked out of date (redone with the
+existing propagate step, nothing starts by itself); Potentials and Models
+show their parameters read-only (a different potential is a new one).
+
+- Core: `host.addInfoSection({id, applies, render})`, drawn in the Inspector
+  after the dataset's own rows, before Axes.
+- Plugin: one *Parameters* section component, locked by default (values as
+  text); *Edit* turns them into the same inputs the creating form uses;
+  *Update* sends them and redoes the object **in place** (same dataset id,
+  new revision, so whatever was made from it is out of date); *Cancel*
+  restores them. A job shows its progress and can be cancelled (the old
+  data is kept until the new is complete).
+- CTF: its form moves from the Process tab to the Info tab (it already
+  edits in place, `PUT /ctfs/{id}`); the Process tab keeps *New CTF*.
+- *Create copy* (user, 2026-12-10): beside Update, a new object of the
+  edited parameters, the original unchanged; on objects without Update
+  (Potential, Model) the only way to change one.
+- Phase A (built 2026-12-10): core `addInfoSection`; plugin `ParamsSection`
+  and `editButtons`; the CTF's form on its Info tab (live preview while
+  edited, not saved; Update saves; Create copy is a new CTF; Cancel or
+  leaving draws it as it was); Potential (`PotentialSection` with
+  `initial`) and Model (`CreateModel` with `initial`): rows, Create copy.
+  An old CTF saved before CTFs were complex becomes complex on its first
+  redraw, a new revision: its PSF goes out of date even after Cancel.
+- Update is **copy then swap** (user, 2026-12-10, replacing per-object
+  redos): the creating form makes a copy by its usual route (a job for
+  runs), then `POST /items/{id}/replace?by={copy}` (`replace.swap`) moves
+  the copy's data, settings, title and backing into the original (same id,
+  new revision); the copy's own children replace the original's of the same
+  kind and label when there is exactly one (a run's pattern), else are added
+  under it (several: e.g. images of other CTFs); swapped ones are restamped,
+  the rest of the original's children are out of date. The copy is removed,
+  and the original's run folder deleted unless a run or a backing file still
+  uses it. The frontend swaps in the job's promise, so an Update finishing
+  after the user moved on still lands.
+- Forms with Update and Create copy (`initial`, `done`, `target` props, an
+  Info section each): HRTEM runs, Wavefunctions, Apply-CTF images (index.js);
+  STEM runs, detector images (one per Update), *Source size and noise*
+  results (stem.js); SAED, CBED runs (diffraction.js). No section: PACBED,
+  CBED patterns, Segments stacks.
+- Still to do: registered redos so that *Propagate* acts on an out-of-date
+  child (until then a child is remade with its own Edit); the middle-column
+  item views that only list a run's settings (Run, CBED) could go.
+
 ## 4. Structure viewer (.cif)
 
 A **Structure** tab in the bottom pane of the middle column, with the usual
@@ -387,11 +435,58 @@ Each phase ends with something usable.
   HRTEM run gives an image stack with the same combinations (worker `images`),
   redone when the CTF changes. Stacks are flat (C order, last parameter
   fastest) with `plugin.stack.sweep` = [{param, name, units, values}]; the
-  viewer shows a slider per parameter. Not yet: STEM refuses a swept CTF;
-  profile/probe tabs use the base values.
-  Next: a grid view and extract (milestone 2), STEM sweeps (3), value vs
-  parameter plots and potential parameters (4). Code: `ctfs.py`, `plugin.py`,
-  `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
+  viewer shows a slider per parameter. Not yet: profile/probe tabs use the base
+  values (STEM: 4g).
+  Each frame is auto-contrasted as a slider moves.
+  Code: `ctfs.py`, `plugin.py`, `tests/test_sweep.py`, `StackView.tsx` (SweepSliders).
+- 4f (built, sweeps milestone 2): *Grid* on a sweep stack shows a panel per
+  value of one or two axes (Columns, Rows; the others stay on their sliders),
+  at most 64 panels, each auto-contrasted or with *Same contrast*. *Extract*
+  (and the image menu) makes the shown combination an image under the stack,
+  titled by its values (core: a sweep's one-frame crop is an image,
+  `session_reshape._crop_frames`; plain stacks keep a stack of one). Code:
+  `StackView.tsx`, `ViewerGrid` `columns`, `tests/test_ptycho.py`.
+  Next: value vs parameter plots and potential parameters (4).
+- 4g (built, sweeps milestone 3): STEM. A STEM run with a swept CTF scans once
+  per combination (worker `stem`, `lenses`; the scan sampling is the widest
+  probe's). With PRISM the plane waves (the widest probe's) go through each
+  phonon configuration once and every lens is summed from them; on the GPU the
+  matrix is built in place and summed in batches of up to 256 positions
+  (30 nm SrTiO3, 480² grid, 21 defoci × 576 positions: 63 s per configuration).
+  Saved: `polar.npy` [combination, x, y, radial] and `segments.npy`
+  [combination, x, y, ring, segment] (without a sweep the old layouts), run
+  settings `sweep` = the CTF's axes, and every detector image (with the run,
+  Generate image, segments) a sweep stack over them; the size limit counts the
+  combinations. Not for a pixelated detector, nor a swept focal/angular spread
+  (a STEM probe doesn't use them). Generate image takes a range on `inner`
+  and/or `outer` (axes after the run's), post-processing a range on `source_size`
+  and/or `dose` (axes after the input's); post-processing a stack processes each
+  frame (noise seed + 7919 · frame). Code: `stem.py`, `worker/stem.py`,
+  `stem.js`, `tests/test_stem.py`.
+  **Segment stack:** a segmented run makes one *Segments* stack ("Segments
+  1 × 4, 0–20 mrad") instead of an image per segment: frames
+  [combination …, segment], the segment axis last (`param` "segment", with
+  `labels` "A", "B", … or "1A", "2B"; sliders, grid, Extract show the labels).
+  With 4 segments per ring its `Detector` record is the layout:
+  `frame_segments` (the segments of each frame, ring × 4 + k), `frame_titles`,
+  `rotation`, `mirror`. *Source size and noise* makes a Segments stack under
+  it (record and labels kept; its own sweep axes go before the segment axis;
+  not processed again); no *Apply to all* (the stack is one image). The core
+  DPC takes the stack's frames as inputs (`id#k`, `plan/phase-imaging.md`
+  4.26d). Segment images of older projects (label *Segment*) open and make
+  their DPC as before. A **Segments** tab under the viewer draws the detector
+  (the STEM form's schematic, the bright-field disc from the stack's
+  `segmented.semiangle`); clicking a segment shows its frame (other axes kept;
+  host `showFrame`, `useShownFrame`), the one shown highlighted, and a
+  *DPC / iDPC* button opens that process (host `openProcess`). Source size and
+  noise previews a stack's shown frame (Compare works on stacks).
+  *Source size and noise* applies only to images the simulation made: its
+  result (`result` "stem-image-processed", `from` its source) is a plain
+  image or stack under that image (badge Image/Stack; processing it again is
+  refused, as a second dose would add noise to counts). Detector images
+  (BF … HAADF, Detector) are objects of their own in the tree
+  (`addObjectLabel`), as is a Segments stack. (Older segment images' results
+  stay beside them under the run with their Segment badge, one set for DPC.)
 - Validation against a published or abTEM tutorial result.
 - Wavefunction (built): a *Wavefunction* process on Potentials sends a plane wave
   or probe (convergence, defocus, Cs, position) through the potential, tiled
@@ -420,25 +515,98 @@ Each phase ends with something usable.
   restarts if it stops. Works round abTEM 1.0.11's `to_diffraction_patterns`
   ignoring `gpts` by setting the grid first. Checked: the profile equals
   −sin χ to 1e-4. Next: apply a CTF to HRTEM runs and exit waves.
-- Cross-section (built): a *Cross-section* bottom tab on the plugin's stacks
-  (Potential, wave Intensity and Phase) cuts every plane along the selected
-  profile line (`POST /stacks/{id}/section`, linear interpolation that wraps
-  at the cell edges, the line's width averaged, the stack's filter applied).
-  While the tab is shown, the image has an x–z and a y–z line (fixed profile
-  lines: through the centre at first, full length, moving only across, never
-  deleted; hidden when the tab is left, kept with their position). *x–z* and
-  *y–z* pick which one the section follows; another drawn line can be picked
-  from the list. Depth runs down from the entrance surface; shown at true
-  aspect or stretched (*Fill*), in the view's colormap (a phase in the
-  circular one). The wheel zooms (up to ×64), dragging pans, a double-click
-  resets. The line tool stays on a plugin tab while lines are dragged. The core
-  gained fixed profile lines (`ProfileLine.fixed`) and, in the plugin host,
-  `useLines`, `getLines`, `addLine`, `updateLine`, `selectLine`,
-  `useColormap` and `colormapLut`.
+- Cross-section: the core's (2026-12-11, user: universal over one-off). The
+  plugin's stacks through depth (Potential, wave Intensity and Phase: stack
+  axis "z") are depth stacks, so they get the core *Cross-section* tab that
+  ptychography slices have (2D mean section by default, 3D view; see
+  `docs/plan/phase-imaging.md` §4.27b). The plugin's own tab, its
+  `POST /stacks/{id}/section`, the host's line / contrast / PNG entries and
+  the core's fixed profile lines were removed. Not carried over: thickness
+  sweeps (stack axis "t") have no cross-section now. Wave and HRTEM phase
+  outputs start in the phase colormap.
 
 ### Phase 5: diffraction
 
-- SAED and CBED, with calibrated reciprocal axes, then PACBED.
+- Built. Patterns are images in 1/Å from the undeflected beam, oriented and
+  calibrated as the pixelated detector's 4D-STEM patterns (`stem.set_k_axes`:
+  kx to the right, ky up, zero at the centre pixel; the beam energy recorded,
+  and the convergence angle for CBED); intensities are the share of the beam.
+  Titles carry the angular range and mrad per pixel. They open on a log scale
+  (core `plugin.log`, a Linear/Log switch in the viewer): log10, contrast from
+  the frame's brightest down 4 decades, each frame of a t stack on its own; a
+  frame with nothing above 10⁻¹⁰ (a vacuum slice) shows black.
+- *Diffraction* (SAED) on an HRTEM run (`POST /runs/{id}/diffraction`): the
+  patterns of the saved exit wave(s) as abTEM's `diffraction_patterns`
+  (|FFT|², served worker command `diffraction`), out to a largest angle
+  (default and limit: the sampling's, rounded down), the direct beam blocked
+  or not; intensities averaged over frozen phonon configurations. An image
+  under the run (label *SAED*); with a thickness range a stack along t
+  (the run's sweep axes, opening on the last plane).
+- *CBED* on a Potential (job, `POST /potentials/{id}/cbed`): a probe formed by
+  a CTF of the project (energy, aperture, defocus, Cs, C5, C12; a CTF with a
+  sweep or no aperture is refused) at a position (default the cell's centre)
+  through the potential (optionally tiled), the pattern at the exit or after
+  every n slices, out to a largest angle; frozen phonons averaged. One *CBED*
+  object under the potential (since 2026-12-10, user: a run made nothing
+  else): the pattern itself, a stack along t with a range, holding the run's
+  settings and its folder (`patterns.npy`, `settings.json`, `manifest.json`
+  in `runs/<id>`). Projects from before keep a CBED run item with the
+  pattern under it (not converted; Update on such a run is refused as
+  another kind, Create copy makes the new form).
+  The position is also a *Probe* marker on the potential's view (one cell:
+  the position modulo the cell; a core `point` view rect): *Pick* places it
+  by clicks (or a drag) there, in the middle tile; *Site* puts it on the
+  model's atom column of a kind ("Mo", "2 S", from `/structures/{model}/atoms`)
+  nearest the tiled cell's centre.
+- *Probe positions along a line* (planned 2026-12-10, user; CBED first, then
+  the Wavefunction's probe):
+  - Position is *Point* or *Line*. A line is `{start: [x, y], end: [x, y],
+    step}` in Å on the tiled cell (the frame `position` uses); the
+    positions are start + k·step along it, k = 0…⌊length/step⌋ (the end
+    only when the length is a whole number of steps), at most
+    `MAX_LINE_POINTS` (64). The backend computes them (one source of truth)
+    and stores `line` in the settings (`position` null).
+  - In the viewer: a `line` kind of plugin view rect (core `viewRects.tsx`,
+    beside `point`): drawn as an arrow start → end with a dot at each
+    position (the spec gives them, `points(d)` in data px); while picked,
+    a press sets the start and dragging sets the end. Drawn on the
+    potential's one-cell view in the middle tile, as the Pick point is
+    (shortcut: a typed line longer than the cell is clipped there).
+  - CBED result: one CBED object, a stack with sweep axes position
+    (`param: "position"`, name `s`, Å along the line) and thickness when
+    both, flat C order [s, t] (worker array [config, plane, position, kx,
+    ky] → mean over configs → [position, plane, kx, ky]); size checked as
+    patterns × positions × planes.
+  - Wavefunction (built): `WaveSettings.line` (a probe only); the worker
+    scans the line's positions (`CustomScan`) and saves `wave.npy` as
+    [position, plane, x, y] (after any config axis); Intensity and Phase
+    are sweep stacks over s then depth z (plane 0 the incident wave),
+    opening on the last frame; size checked × positions. Each position is
+    shown with its probe at the centre of the (periodic) tiled cell, rolled
+    by whole pixels (user, 2026-12-11), so the frames along s don't move;
+    `wave.npy` keeps the waves as computed. The form has the
+    same *Point / Line* switch (typed: its point has no Pick either).
+    `ProbeLine`, `line_positions`, `position_axis` live in `runs.py`.
+  - Built and checked (2026-12-11): CBED and Wavefunction lines on 8768 in
+    MoS2 features (an 8-position CBED line; a 4-position probe line, 64
+    frames s × z, 8 s); real abTEM: each line position equals a
+    single-position run (wave and intensity scale).
+- *Example: probe channelling in Si [110]* (2026-12-11, user; after the
+  abTEM-legacy notebook `probe_propagation_Si.ipynb`), project
+  `examples/abtem/Si channelling`: model [110] × (2, 2, 132), 15.4 × 10.9 ×
+  1014 Å; potential 0.05 Å, 0.384 Å slices, Kirkland, no phonons; probe 200
+  kV, 10 mrad, Δf 450 Å, Cs 1 mm on a Si column, kept at every slice (2642
+  planes). The Cross-section tab (2D, a thin slab through the column) shows
+  the probe channelling. Differs from the notebook: 0.05 Å sampling (under 2 GB), no
+  focal spread. Not built: intensity vs depth on chosen columns.
+- *PACBED* on a pixelated run's 4D-STEM data (`POST /patterns/{id}/pacbed`):
+  the mean over every scan position, computed in the plugin from the lazily
+  loaded patterns, an image under it (label *PACBED*) with the same calibration.
+- Checked: SAED equals abTEM's own patterns of the same exit wave; the
+  brightest spots of Si [001] with the direct beam blocked sit at 220,
+  |g| = 2√2/a.
+- Later: a non-square cell keeps its two k samplings (no `interpolate("uniform")`);
+  CBED with a swept CTF.
 
 ### Phase 6: STEM imaging and quantification
 
@@ -479,15 +647,15 @@ Each phase ends with something usable.
   more rings; alternate tints), the bright-field disc (dashed) and the
   sampling's limit (dotted, when close; else in its caption), redrawn as the
   settings change. A segmented run keeps `segments.npy` ([x, y, ring,
-  segment]; no polar data, so no *Generate image*) and makes an image per
-  segment under the run, ring by ring ("Segment 1A 15–27.5 mrad, 30–90°",
-  badge *Segment*), blurred by the CTF's source size like annular images;
-  *Source size and noise* (and *Apply to all*) work on them. Checked: the
+  segment]; no polar data, so no *Generate image*) and makes one stack of its
+  segments under the run, ring by ring (4g, badge *Segments*; the frames'
+  titles "Segment 1A 15–27.5 mrad, 30–90°"), blurred by the CTF's source
+  size like annular images; *Source size and noise* works on it. Checked: the
   worker's segmented scan on Si [110] (1 × 4, 5–40 mrad at 20 mrad: 94 % of
   the beam in the four segments; each image = its segment). With 4 segments
-  per ring, each segment image carries the standard detector record
-  (`Detector.segments` = ring × 4 + k, `rotation` θ = −(rotation + 45°) mod
-  360, `mirror` true), so the core *DPC / iDPC* process takes them as it
+  per ring, the stack carries the detector record (`Detector.frame_segments`
+  = ring × 4 + k per frame, `rotation` θ = −(rotation + 45°) mod 360,
+  `mirror` true), so the core *DPC / iDPC* process takes its frames as it
   takes Velox quadrants (`plan/phase-imaging.md` 4.26d). Checked on Si STEM (1 × 4,
   0–44.5 mrad): least curl gave 315.6° mirrored against the recorded 315°.
   **Pixelated** (2026-12-09, `PixelatedDetector(max_angle)`; *Largest angle*,
@@ -593,12 +761,17 @@ Each phase ends with something usable.
   CTF or its PSF focused, a bar under the viewer (where a stack's slider
   is) has *CTF / PSF / Both* (what it shows; Both is the grid, side by
   side: host `showDatasets`, `useSelection`, `addViewerControl`); it draws
-  the PSF. The **Probe** tab (on the CTF and on its PSF) has *Coherent /
+  the PSF. The PSF has no row of its own in the dataset pane (user,
+  2026-12-10: one line per CTF; core `host.addUnlisted`, the CTF's row is
+  highlighted while its PSF is shown, and the PSF's Info tab shows the CTF's
+  parameters). The **Probe** tab (on the CTF and on its PSF) has *Coherent /
   Effective* (the PSF image's form), the radial profiles of both, FWHM and
   d50 (coherent → effective). The PSF's contrast is redone each time it is
   redrawn (`plugin.recontrast`: the core's contrast version then includes
-  `data_rev`). New CTFs
-  open in the `phase` colormap. Grid: ~10
+  `data_rev`). The CTF image is complex (abTEM's `to_diffraction_patterns`)
+  and the coherent PSF is the probe's complex wave ψ (Σ|ψ|² = 1), both drawn
+  as the CTF walkthrough shows them: phase as colour (`phase`), magnitude as
+  brightness (core 4.26e); the effective PSF stays an intensity (`inferno`). Grid: ~10
   pixels across 0.51 λ/α, 4 × its radius wide (10–400 Å, ≤ 1024²); the
   image is the middle 3 × d50, binned to ≤ 256². Checked: 300 kV, 33 mrad,
   Δf 54.3 Å, Cs 10 µm gives FWHM 0.30 Å, d50 0.64 Å, the same on 20–80 Å

@@ -43,7 +43,7 @@ const SEGMENTED_DEFAULT = { inner: "", outer: "", rings: "1", segments: "4", rot
 // The STEM process's detector choices.
 const DETECTOR_KINDS = [
   { key: "annular", label: "Annular", title: "A flexible annular detector: the scattering kept, images of any annulus made afterwards" },
-  { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: an image per segment (e.g. for DPC)" },
+  { key: "segmented", label: "Segmented", title: "An annulus cut into rings and segments: a stack of the segments (e.g. for DPC)" },
   { key: "pixelated", label: "Pixelated", title: "A diffraction pattern at every position: 4D-STEM data" },
 ];
 const ALGORITHMS = [
@@ -56,6 +56,7 @@ const DEVICES = [
 ];
 // The least a scan needs of the GPU's memory, in waves beside the potential (the backend's ``gpu_bytes``).
 const GPU_WAVES = 36;
+const GPU_PROPAGATION = 0.5 * 1024 ** 3; // bytes: PRISM's plane waves under way there (the backend's)
 const GPU_SHARE = 0.9; // of the card's free memory, for a run
 // What a scan position costs in PRISM, in plane waves (measured on SrTiO3).
 const PRISM_POSITION = 1 / 8;
@@ -73,23 +74,56 @@ export const STEM_BADGES = {
   haadf: "#7c0899",
   detector: "#04470a",
   segment: "#1f6f8b",
+  segments: "#1f6f8b",
 };
 
-/** Detector rows with their angles: those typed, else their preset's at
- * convergence ``alpha`` (the outer cut to ``top``), and whether they can be used. */
+/** The number of values from ``from`` to ``to`` in ``step`` (null: fewer than two). */
+export const rangeCount = (from, to, step) => {
+  if (![from, to, step].every(Number.isFinite) || step <= 0) return null;
+  const n = Math.floor((to - from) / step + 1e-9) + 1;
+  return n >= 2 ? n : null;
+};
+/** The most combinations of a sweep (the backend's). */
+export const MAX_SWEEP = 100;
+/** The values of a range typed as text ({from, to, step}), or null if it isn't one. */
+const rangeValues = (r) => {
+  const [from, to, step] = [r.from, r.to, r.step].map((x) => (x.trim() === "" ? NaN : Number(x)));
+  const n = rangeCount(from, to, step);
+  return n === null ? null : Array.from({ length: n }, (_, i) => +(from + i * step).toFixed(6));
+};
+/** The ranges typed that are on, as the backend's sweep: {param: {start, stop, step}}. */
+const sweepOf = (ranges) => Object.fromEntries(Object.entries(ranges ?? {}).filter(([, r]) => r)
+  .map(([k, r]) => [k, { start: Number(r.from), stop: Number(r.to), step: Number(r.step) }]));
+/** A detector's angle, or its range if it is swept. */
+const angleText = (x, key) => (x.sweep?.[key] ? `${num(x.sweep[key].start, 2)}–${num(x.sweep[key].stop, 2)}` : num(x[key], 2));
+
+/** Detector rows with their angles: those typed (or a range's first value),
+ * else their preset's at convergence ``alpha`` (the outer cut to ``top``),
+ * and whether they can be used: every inner angle below every outer one. */
 const resolved = (rows, alpha, top) => rows.map((r) => {
   const preset = DETECTORS.find((p) => p.name === r.preset) ?? CUSTOM;
-  const inner = r.inner ?? num(alpha > 0 ? preset.inner(alpha) : 0, 2);
-  const outer = r.outer ?? num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2);
-  const ok = inner.trim() !== "" && outer.trim() !== "" && Number(inner) >= 0 && Number(inner) < Number(outer);
-  return { ...r, inner, outer, ok, beyond: Number(outer) > top };
+  const typed = (key, text) => (r.range?.[key] ? r.range[key].from : r[key] ?? text);
+  const inner = typed("inner", num(alpha > 0 ? preset.inner(alpha) : 0, 2));
+  const outer = typed("outer", num(alpha > 0 ? Math.min(preset.outer(alpha, top), top) : 0, 2));
+  const values = (key, text) => (r.range?.[key] ? rangeValues(r.range[key]) : text.trim() !== "" ? [Number(text)] : null);
+  const lows = values("inner", inner);
+  const highs = values("outer", outer);
+  const ok = !!lows && !!highs && lows.length * highs.length <= MAX_SWEEP && Math.min(...lows) >= 0 && Math.max(...lows) < Math.min(...highs);
+  return { ...r, inner, outer, ok, beyond: !!highs && Math.max(...highs) > top, combinations: lows && highs ? lows.length * highs.length : 0 };
 });
-/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set. */
-const lensSummary = (s) => [
-  `${num(s.energy_kv)} kV`, `${num(s.semiangle, 1)} mrad`, `Δf ${num(s.defocus, 1)} Å`, `Cs ${num(s.cs_um, 2)} µm`,
-  s.c5_mm ? `C5 ${num(s.c5_mm, 2)} mm` : null,
-  s.astigmatism ? `A1 ${num(s.astigmatism, 1)} Å at ${num(s.astigmatism_angle, 1)}°` : null,
-].filter(Boolean).join(" · ");
+/** A CTF's lens as a probe: energy, convergence, defocus, Cs, and C5 and astigmatism when set; a swept setting by its range. */
+const lensSummary = (s) => {
+  const at = (key, label, units, text) => (s.sweep?.[key] ? `${label}${num(s.sweep[key].start, 2)} to ${num(s.sweep[key].stop, 2)}${units}` : text);
+  return [
+    `${num(s.energy_kv)} kV`,
+    at("semiangle", "", " mrad", `${num(s.semiangle, 1)} mrad`),
+    at("defocus", "Δf ", " Å", `Δf ${num(s.defocus, 1)} Å`),
+    at("cs_um", "Cs ", " µm", `Cs ${num(s.cs_um, 2)} µm`),
+    s.c5_mm || s.sweep?.c5_mm ? at("c5_mm", "C5 ", " mm", `C5 ${num(s.c5_mm, 2)} mm`) : null,
+    s.astigmatism || s.sweep?.astigmatism
+      ? at("astigmatism", "A1 ", " Å", `A1 ${num(s.astigmatism, 1)} Å`) + at("astigmatism_angle", " at ", "°", ` at ${num(s.astigmatism_angle, 1)}°`) : null,
+  ].filter(Boolean).join(" · ");
+};
 // A detector's badge colour: its name's own, or the generic one (as the run's images get).
 const badgeOf = (name) => STEM_BADGES[DETECTORS.some((p) => p.name === name) ? name.toLowerCase() : "detector"];
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
@@ -110,7 +144,12 @@ const rectOf = (a, b, width, height) => ({ x0: a[0] * width, x1: b[0] * width, y
 const fractionsOf = (r, width, height) => [[r.x0 / width, 1 - r.y1 / height], [r.x1 / width, 1 - r.y0 / height]];
 const sameRect = (r, q) => !!r && !!q && ["x0", "x1", "y0", "y1"].every((k) => Math.abs(r[k] - q[k]) < 1e-6);
 
-export function activateStem(host, { useProjectCtfs, ctfLabel }) {
+/** A number in short scientific notation (1.2e6). */
+const sci = (x) => Number(x.toPrecision(2)).toExponential().replace("e+", "e");
+/** A saved range ({start, stop, step}) as the form's text boxes ({from, to, step}). */
+const rangeText = (r) => ({ from: String(r.start), to: String(r.stop), step: String(r.step) });
+
+export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, editButtons, infoRow, made }) {
   const { React } = host;
   const h = React.createElement;
 
@@ -119,15 +158,37 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     h("dd", { key: `${key}-d` }, value),
   ];
 
+  const swept = (x) => Object.values(x.range ?? {}).some(Boolean);
   const detectorWarnings = (rows, upTo) => [
-    ...rows.filter((x) => !x.ok).map((x) => h("p", { key: `${x.id}-order`, className: "model-warning small" }, `${x.name}: inner below outer`)),
+    ...rows.filter((x) => !x.ok).map((x) => h("p", {
+      key: `${x.id}-order`, className: "model-warning small",
+    }, `${x.name}: ${swept(x) ? "check the values" : "inner below outer"}`)),
     ...rows.filter((x) => x.ok && x.beyond).map((x) => h("p", { key: `${x.id}-beyond`, className: "model-warning small" }, `${x.name}: outer up to ${upTo}`)),
+    ...rows.filter((x) => x.ok && swept(x)).map((x) => h("p", { key: `${x.id}-combinations`, className: "small" }, `${x.name}: ${x.combinations} combinations`)),
   ];
+
+  /** A setting as a range: its ``plain`` value box, or, with ``range`` ({from,
+   * to, step}, as typed), those three boxes and how many values they make
+   * (— if not a range); the Range button turns it on (``begin``) and off. */
+  function RangeCell({ name, label, range, setRange, begin, plain, disabled }) {
+    const edit = (field) => (e) => setRange({ ...range, [field]: e.target.value });
+    const values = range && rangeValues(range);
+    return h("span", { className: "model-zone", style: range ? { flexWrap: "wrap" } : undefined },
+      label && h("span", { className: "muted small" }, label),
+      range ? ["from", "to", "step"].map((field) => h("input", {
+        key: field, className: "cell-input", type: "text", inputMode: "decimal", value: range[field], "aria-label": `${name} ${field}`,
+        title: field, style: { width: 52 }, disabled, onChange: edit(field),
+      })) : plain,
+      range && h("span", { className: "muted small" }, values ? values.length : "—"),
+      h("button", {
+        className: "secondary", "aria-pressed": !!range, title: `Sweep ${name}`, disabled, onClick: () => setRange(range ? null : begin),
+      }, "Range"));
+  }
 
   /** The detectors: ``fixed`` ones already made (shown as they are), then
    * ``rows`` (``resolved``), renamed with a double-click and removed with ×,
    * and + Detector ▾ to add one from the presets or named by the user. */
-  function DetectorList({ fixed = [], rows, setRows, top, disabled }) {
+  function DetectorList({ fixed = [], rows, setRows, top, disabled, single }) {
     const [renaming, setRenaming] = React.useState(null);
     const [menu, setMenu] = React.useState(null);
     const edit = (id, change) => setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
@@ -153,33 +214,41 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         fixed.map((x, i) => h("li", { key: `fixed-${i}`, className: "layer-row stem-detector made", title: "Already made" },
           swatch(x.name),
           h("span", { className: "layer-label" }, x.name),
-          h("span", { className: "stem-angle" }, num(x.inner, 2)),
-          h("span", { className: "stem-angle" }, num(x.outer, 2)),
+          h("span", { className: "stem-angle" }, angleText(x, "inner")),
+          h("span", { className: "stem-angle" }, angleText(x, "outer")),
           h("span", null))),
-        rows.map((x) => h("li", { key: x.id, className: "layer-row stem-detector", title: "Double-click the name to rename" },
-          swatch(x.name),
-          renaming === x.id
-            ? h("input", {
-              className: "cell-input", autoFocus: true, defaultValue: x.name, maxLength: 24, "aria-label": "Detector name",
-              onFocus: (e) => e.target.select(),
-              onBlur: (e) => {
-                const name = e.target.value.trim();
-                if (name) edit(x.id, { name });
-                setRenaming(null);
-              },
-              onKeyDown: (e) => {
-                if (e.key === "Enter") e.target.blur();
-                if (e.key === "Escape") setRenaming(null);
-              },
-            })
-            : h("span", { className: "layer-label", onDoubleClick: () => !disabled && setRenaming(x.id) }, x.name),
-          angle(`${x.name} inner`, x.inner, (v) => edit(x.id, { inner: v })),
-          angle(`${x.name} outer`, x.outer, (v) => edit(x.id, { outer: v }), { max: top || undefined }),
-          h("button", {
-            className: "icon-button", title: `Remove ${x.name}`, disabled,
-            onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
-          }, "×")))),
-      h("div", { className: "virtual-row" },
+        rows.map((x) => h(React.Fragment, { key: x.id },
+          h("li", { className: "layer-row stem-detector", title: "Double-click the name to rename" },
+            swatch(x.name),
+            renaming === x.id
+              ? h("input", {
+                className: "cell-input", autoFocus: true, defaultValue: x.name, maxLength: 24, "aria-label": "Detector name",
+                onFocus: (e) => e.target.select(),
+                onBlur: (e) => {
+                  const name = e.target.value.trim();
+                  if (name) edit(x.id, { name });
+                  setRenaming(null);
+                },
+                onKeyDown: (e) => {
+                  if (e.key === "Enter") e.target.blur();
+                  if (e.key === "Escape") setRenaming(null);
+                },
+              })
+              : h("span", { className: "layer-label", onDoubleClick: () => !disabled && setRenaming(x.id) }, x.name),
+            angle(`${x.name} inner`, x.inner, (v) => edit(x.id, { inner: v }), { disabled: disabled || !!x.range?.inner }),
+            angle(`${x.name} outer`, x.outer, (v) => edit(x.id, { outer: v }), { max: top || undefined, disabled: disabled || !!x.range?.outer }),
+            single ? h("span", null) : h("button", {
+              className: "icon-button", title: `Remove ${x.name}`, disabled,
+              onClick: () => setRows((all) => all.filter((r) => r.id !== x.id)),
+            }, "×")),
+          // Each angle can be a range instead: from the angle shown, in steps of 5 mrad.
+          h("li", { className: "layer-row stem-range" }, ["inner", "outer"].map((key) => h(RangeCell, {
+            key, name: `${x.name} ${key}`, label: key === "inner" ? "Inner" : "Outer", disabled,
+            range: x.range?.[key] ?? null,
+            setRange: (r) => edit(x.id, { range: { ...x.range, [key]: r } }),
+            begin: { from: x[key], to: num(Math.min(Number(x[key]) + 20, key === "outer" ? top : Infinity), 2), step: "5" },
+          })))))),
+      !single && h("div", { className: "virtual-row" },
         h("button", {
           className: "secondary",
           "aria-haspopup": "menu",
@@ -206,7 +275,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
    * segment A from ``rotation``° counter-clockwise from +kx (ky up, as the
    * images show x and y); the probe's bright-field disc (``alpha``) dashed,
    * the sampling's limit (``top``) dotted. */
-  function SegmentSchematic({ inner, outer, rings, segments, rotation, alpha, top }) {
+  function SegmentSchematic({ inner, outer, rings, segments, rotation, alpha, top, selected, onPick }) {
     const size = 200;
     const c = size / 2;
     const R = 84;
@@ -249,7 +318,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     return h("figure", { className: "stem-schematic" },
       h("svg", { viewBox: `0 0 ${size} ${size}`, role: "img", "aria-label": "Segmented detector" },
         showLimit && h("circle", { className: "seg-limit", cx: c, cy: c, r: rad(top) }),
-        regions.map((g) => h("path", { key: g.name, d: g.d, className: g.shade ? "seg-region alt" : "seg-region", fillRule: "evenodd" })),
+        // With ``onPick``, a click shows that segment (index ring by ring); ``selected`` is the one shown.
+        regions.map((g, i) => h("path", {
+          key: g.name, d: g.d, fillRule: "evenodd",
+          className: `seg-region${g.shade ? " alt" : ""}${i === selected ? " selected" : ""}${onPick ? " pick" : ""}`,
+          ...(onPick && { onClick: () => onPick(i), role: "button", "aria-label": `Segment ${g.name}` }),
+        }, onPick && h("title", null, `Segment ${g.name}`))),
         alpha > 0 && h("circle", { className: "seg-bf", cx: c, cy: c, r: rad(alpha) }),
         regions.filter((g) => g.big).map((g) => h("text", { key: `t${g.name}`, x: g.lx, y: g.ly, className: "seg-name" }, g.name)),
         // The axes, at the bottom left: +kx right, +ky up.
@@ -263,52 +337,61 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         top > 0 && h("span", { className: "seg-key limit" }, ` · limit ${top}`)));
   }
 
-  /** A probe scanned over a Potential, with annular detectors. */
-  function StemSection({ d }) {
+  /** A probe scanned over a Potential, with annular detectors. ``initial`` (a
+   * run's settings), ``done`` and ``target`` (that run): that run edited from
+   * its Info tab, Update replacing it or Create copy. */
+  function StemSection({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const [cellX, cellY] = s.gpts.map((n, i) => n * s.sampling_xy[i]);
     const probeTile = [Math.ceil(STEM.probeExtent / cellX), Math.ceil(STEM.probeExtent / cellY)];
     const [engine, setEngine] = React.useState(null);
     // The probe: a CTF of the project, its lens (energy, aperture as the convergence, aberrations).
     const ctfs = useProjectCtfs(d.file_id, d.id);
-    const [ctfId, setCtfId] = React.useState(() => probeChoice.get(d.id) ?? null);
-    const probeCtfs = (ctfs ?? []).filter((c) => c.settings.semiangle !== null);
+    const [ctfId, setCtfId] = React.useState(() => (initial ? initial.ctf ?? null : probeChoice.get(d.id) ?? null));
+    const probeCtfs = (ctfs ?? []).filter((c) => c.settings.semiangle !== null || c.settings.sweep?.semiangle);
     React.useEffect(() => {
       if (ctfs && !probeCtfs.some((c) => c.id === ctfId)) setCtfId(probeCtfs[0]?.id ?? null);
     }, [ctfs]); // eslint-disable-line react-hooks/exhaustive-deps
-    React.useEffect(() => { if (ctfId) probeChoice.set(d.id, ctfId); }, [d.id, ctfId]);
+    React.useEffect(() => { if (ctfId && !initial) probeChoice.set(d.id, ctfId); }, [d.id, ctfId]); // eslint-disable-line react-hooks/exhaustive-deps
     const lens = probeCtfs.find((c) => c.id === ctfId)?.settings ?? null;
-    const [tile, setTile] = React.useState(probeTile.map(String));
+    const [tile, setTile] = React.useState((initial?.tile ?? probeTile).map(String));
     // The scan area is also a rectangle on the potential's view, moved and resized there.
     const scanKey = scanRectKey(d);
     const scanRect = host.useViewRect(scanKey);
     const [width, height] = s.gpts;
-    const [from, setFrom] = React.useState(() => (scanRect ? fractionsOf(scanRect, width, height)[0].map((v) => num(v, 3)) : ["0", "0"]));
-    const [to, setTo] = React.useState(() => (scanRect ? fractionsOf(scanRect, width, height)[1].map((v) => num(v, 3)) : ["1", "1"]));
-    const [samplingText, setSamplingText] = React.useState("");
-    const [step, setStep] = React.useState(String(STEM.step));
+    const [from, setFrom] = React.useState(() => (initial ? initial.start.map(String)
+      : scanRect ? fractionsOf(scanRect, width, height)[0].map((v) => num(v, 3)) : ["0", "0"]));
+    const [to, setTo] = React.useState(() => (initial ? initial.end.map(String)
+      : scanRect ? fractionsOf(scanRect, width, height)[1].map((v) => num(v, 3)) : ["1", "1"]));
+    // The run's scan sampling is the one it used, whether typed or the Nyquist one.
+    const [samplingText, setSamplingText] = React.useState(initial?.sampling ? String(initial.sampling) : "");
+    const [step, setStep] = React.useState(String(initial?.step ?? STEM.step));
     // The detector scanned with, and a segmented one's settings (text as
     // typed; empty: inner 0, outer the probe's convergence, rotation 0),
     // kept per potential while the page is open.
-    const [kind, setKindState] = React.useState(() => detectorChoice.get(d.id)?.kind ?? "annular");
-    const [seg, setSegState] = React.useState(() => detectorChoice.get(d.id)?.seg ?? SEGMENTED_DEFAULT);
+    // (An edited run's own detector wins over those, and is not remembered.)
+    const remember = (choice) => { if (!initial) detectorChoice.set(d.id, choice); };
+    const [kind, setKindState] = React.useState(() => (initial ? initial.detector ?? "annular" : detectorChoice.get(d.id)?.kind ?? "annular"));
+    const [seg, setSegState] = React.useState(() => (initial
+      ? initial.segmented ? Object.fromEntries(Object.entries(initial.segmented).map(([k, v]) => [k, String(v)])) : SEGMENTED_DEFAULT
+      : detectorChoice.get(d.id)?.seg ?? SEGMENTED_DEFAULT));
     // A pixelated detector's largest angle (mrad, as typed; empty: the sampling's limit).
-    const [pix, setPixState] = React.useState(() => detectorChoice.get(d.id)?.pix ?? "");
-    const setKind = (k) => { setKindState(k); detectorChoice.set(d.id, { kind: k, seg, pix }); };
+    const [pix, setPixState] = React.useState(() => (initial ? String(initial.pixelated?.max_angle ?? "") : detectorChoice.get(d.id)?.pix ?? ""));
+    const setKind = (k) => { setKindState(k); remember({ kind: k, seg, pix }); };
     const setSeg = (patch) => setSegState((old) => {
       const next = { ...old, ...patch };
-      detectorChoice.set(d.id, { kind, seg: next, pix });
+      remember({ kind, seg: next, pix });
       return next;
     });
-    const setPix = (v) => { setPixState(v); detectorChoice.set(d.id, { kind, seg, pix: v }); };
+    const setPix = (v) => { setPixState(v); remember({ kind, seg, pix: v }); };
     // Multislice or PRISM, and PRISM's interpolation (as typed).
-    const [algorithm, setAlgorithm] = React.useState(() => algorithmChoice.get(d.id)?.algorithm ?? "multislice");
-    const [interpolation, setInterpolation] = React.useState(() => algorithmChoice.get(d.id)?.interpolation ?? "1");
-    React.useEffect(() => { algorithmChoice.set(d.id, { algorithm, interpolation }); }, [d.id, algorithm, interpolation]);
-    const [device, setDeviceState] = React.useState(deviceChoice);
+    const [algorithm, setAlgorithm] = React.useState(() => (initial ?? algorithmChoice.get(d.id))?.algorithm ?? "multislice");
+    const [interpolation, setInterpolation] = React.useState(() => String((initial ?? algorithmChoice.get(d.id))?.interpolation ?? "1"));
+    React.useEffect(() => { if (!initial) algorithmChoice.set(d.id, { algorithm, interpolation }); }, [d.id, algorithm, interpolation]);
+    const [device, setDeviceState] = React.useState(() => (initial ? initial.device ?? "cpu" : deviceChoice));
     const onGpu = device === "gpu";
     const setDevice = (k) => {
-      deviceChoice = k;
+      if (!initial) deviceChoice = k;
       setDeviceState(k);
       // The card's free memory changes.
       host.request(`${API}/engine`).then((e) => { if (mounted.current) setEngine(e); }).catch(() => undefined);
@@ -320,11 +403,19 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     const mounted = React.useRef(true);
     const active = job?.status === "queued" || job?.status === "running";
 
-    const finish = React.useCallback((done) => {
+    // ``replace``: the run an Update swaps this one into, even if the user has moved away meanwhile.
+    // ``edit`` ({replace}, from the Edit form; replace null: Create copy) goes through ``made``, the normal path shows the file.
+    const finish = React.useCallback(async (j, edit = null) => {
+      const result = j.status === "done" && j.result?.file ? j.result : null;
+      if (result && edit) {
+        // The job's dataset is the last image the run made (a Segments stack, 4D data): the run is it or its parent.
+        const x = result.file.datasets.find((y) => y.id === result.dataset_id);
+        await made(result.file, x?.plugin?.item === "stem" ? x.id : x?.parent_id, edit.replace);
+      }
       if (!mounted.current) return;
-      setJob(done);
-      if (done.status === "failed") setError(done.error);
-      if (done.status === "done" && done.result?.file) host.showFile(done.result.file, done.result.dataset_id);
+      setJob(j);
+      if (j.status === "failed") setError(j.error);
+      if (result && !edit) host.showFile(result.file, result.dataset_id);
     }, []);
 
     React.useEffect(() => {
@@ -344,7 +435,13 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     }, [d.id, finish]);
 
     const kv = lens?.energy_kv ?? ENERGY.initial;
-    const alpha = lens?.semiangle ?? 0;
+    // A CTF's sweep: a scan for each combination, all at the sampling of the widest probe.
+    const lensSweep = lens?.sweep ?? {};
+    const sweeping = Object.keys(lensSweep).length > 0;
+    const combinations = Object.values(lensSweep).reduce((n, r) => n * (rangeCount(r.start, r.stop, r.step) ?? 1), 1);
+    const aperture = lensSweep.semiangle;
+    const widest = aperture ? aperture.start + ((rangeCount(aperture.start, aperture.stop, aperture.step) ?? 1) - 1) * aperture.step : null;
+    const alpha = widest ?? lens?.semiangle ?? 0;
     const energyOk = !!lens;
     const limit = (wavelength(kv) / (2 * s.potential.sampling)) * ANTIALIAS * 1000;
     const alphaOk = alpha > 0 && alpha <= limit;
@@ -359,7 +456,18 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       const r = rectOf(a, b, width, height);
       if (!sameRect(r, host.getViewRect(scanKey))) host.setViewRect(scanKey, r);
     }, [from.join(), to.join(), regionOk, scanKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    // An edited run's scan moves the rectangle; the rectangle as it was must not move it back.
+    // The rectangle as it was, put back when the edit ends (Cancel, or after Update / Create copy).
+    const savedRect = React.useRef(initial ? { rect: host.getViewRect(scanKey) } : null);
+    React.useEffect(() => () => {
+      if (savedRect.current) host.setViewRect(scanKey, savedRect.current.rect);
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    const adopted = React.useRef(!initial);
     React.useEffect(() => {
+      if (!adopted.current) {
+        adopted.current = true;
+        return;
+      }
       if (!scanRect || (regionOk && sameRect(scanRect, rectOf(a, b, width, height)))) return;
       const [fa, fb] = fractionsOf(scanRect, width, height);
       setFrom(fa.map((v) => num(v, 3)));
@@ -417,7 +525,12 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       ? (segProblem ? null : segValue.rings * segValue.segments)
       : pixelated ? (patternSide ? patternSide * patternSide : null)
       : limit !== null && stepOk ? Math.floor(limit / stepValue) : null;
-    const polarBytes = positions && bins ? positions[0] * positions[1] * bins * 4 : null;
+    const polarBytes = positions && bins ? positions[0] * positions[1] * bins * 4 * combinations : null;
+    // A sweep is a scan for each combination (not for a pixelated detector, and not of a spread, which a probe here doesn't use).
+    const sweepProblem = !sweeping ? null
+      : pixelated ? "The CTF has a sweep: not for a pixelated detector"
+      : lensSweep.focal_spread || lensSweep.angular_spread ? "The CTF sweeps a spread: not used by STEM"
+      : null;
 
     const tiledX = s.gpts[0] * tiles[0];
     const tiledY = s.gpts[1] * tiles[1];
@@ -428,7 +541,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     const divides = !tileOk || !factorOk || (tiledX % factor === 0 && tiledY % factor === 0);
     // PRISM's plane waves (those in the aperture, λ / window apart), and its speed against multislice's wave per position.
     const planeWaves = windowXY && alphaOk ? Math.PI * (alpha / 1000 / wavelength(kv)) ** 2 * windowXY[0] * windowXY[1] : null;
-    const count = positions && positions[0] * positions[1];
+    const count = positions && positions[0] * positions[1] * combinations;
     const speedup = planeWaves && count ? count / (planeWaves + count * PRISM_POSITION) : null;
     const times = (x) => `≈ ${num(x, x < 3 ? 1 : 0)}×`;
     // Measured on the processor: not shown for the GPU.
@@ -439,24 +552,26 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     if (tileOk && positions && polarBytes !== null && (!prism || planeWaves)) {
       const waves = Math.min(resources.threads * STEM.batchBytes, positions[0] * positions[1] * tiledX * tiledY * 8 * 4);
       // PRISM: its matrix (as the backend's ``prism_bytes``).
-      const matrix = planeWaves * tiledX * tiledY * (4 / 9) * 8 * (factor === 1 ? 2 : 3);
+      const matrix = planeWaves * tiledX * tiledY * (4 / 9) * 8 * (onGpu ? (factor === 1 ? 1 : 2) : factor === 1 ? 2 : 3) + (onGpu ? GPU_PROPAGATION : 0);
       const potential = tiledX * tiledY * s.slices * 4;
       memory = onGpu
         ? Math.max(2.2 * potential, potential + Math.max(tiledX * tiledY * 8 * GPU_WAVES, prism ? matrix : 0))
         : potential + polarBytes + (prism ? matrix : waves);
     }
     const gpu = engine?.gpu;
+    const gpuMissing = onGpu && !gpu?.installed;
     const gpuProblem = !onGpu || !engine ? null
       : !gpu ? "No NVIDIA GPU was found"
       : gpu.error ?? (!gpu.installed ? "Set up the GPU first: Settings › Plugins"
       : memory !== null && memory > GPU_SHARE * gpu.free ? `More than the GPU's free memory (${size(gpu.free)})` : null);
     const valid = energyOk && alphaOk && tileOk && regionOk && samplingOk && (!annular || stepOk) && !segProblem
-      && !pixProblem && !tooLarge && !tooMuchPolar && factorOk && divides;
+      && !pixProblem && !sweepProblem && !tooLarge && !tooMuchPolar && factorOk && divides;
 
-    const run = async () => {
+    // ``replace``: the run an Update swaps the result into (none: a new one).
+    const go = async (replace) => {
       setError(null);
       try {
-        finish(await host.runJob(`${API}/potentials/${d.id}/stem`, {
+        const j = await host.runJob(`${API}/potentials/${d.id}/stem`, {
           ctf: ctfId,
           energy_kv: kv,
           semiangle: alpha,
@@ -473,12 +588,14 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
           algorithm,
           interpolation: factor,
           device,
-        }, (j) => { if (mounted.current) setJob(j); }));
+        }, (p) => { if (mounted.current) setJob(p); });
+        await finish(j, done ? { replace } : null);
+        if (done && j.status === "done") done();
       } catch (e) {
         if (mounted.current) setError(e.message);
       }
     };
-    const number = (label, value, set, extra = {}) => h("input", {
+    const number =(label, value, set, extra = {}) => h("input", {
       className: "cell-input",
       type: "number",
       value,
@@ -562,15 +679,18 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         prism && planeWaves && row("Plane waves", `≈ ${Math.round(planeWaves)}`, "PRISM is faster when there are more positions than plane waves"),
         prism && factor > 1 && windowXY && row("Window", `${windowXY.map((x) => x.toFixed(1)).join(" × ")} Å`, "What each position's wave is cut to"),
         speed && row("Speed", speed, "An estimate from the positions and the plane waves"),
+        sweeping && row("Combinations", String(combinations), prism ? "The plane waves are propagated once for all of them" : "A scan for each: its data and time are that many times as much"),
         pixelated && patternSide && row("Patterns", `≈ ${patternSide} × ${patternSide} · ${num(kStep, 3)} mrad`),
         polarBytes !== null && (segmented
-          ? row("Segment data", size(polarBytes), `${bins} segments: an image each`)
+          ? row("Segment data", size(polarBytes), `${bins} segments: a frame each`)
           : pixelated ? row("4D data", `≈ ${size(polarBytes)}`)
           : row("Polar data", size(polarBytes), `${bins} bins`)),
         memory !== null && row(onGpu ? "GPU memory" : "Memory", `≈ ${size(memory)}`, onGpu ? "The least it needs: more is used, up to the card's free memory, to compute faster" : undefined),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
         active && row("Progress", `${Math.round((job.progress ?? 0) * 100)}%${job.message ? ` · ${job.message}` : ""}`)),
       ctfs && !probeCtfs.length && h("p", { className: "model-warning small" }, "Make a CTF with an aperture (New CTF)"),
+      initial && ctfs && !probeCtfs.some((c) => c.id === initial.ctf) && ctfId !== initial.ctf
+        && h("p", { className: "model-warning small" }, "Its CTF was deleted: choose one"),
       energyOk && !alphaOk && h("p", { className: "model-warning small" }, `The CTF's aperture: up to ${limit.toFixed(0)} mrad at this sampling`),
       !tileOk && h("p", { className: "model-warning small" }, `Tiling: 1–${STEM.maxTile}`),
       !regionOk && h("p", { className: "model-warning small" }, "Scan: 0 ≤ from < to ≤ 1"),
@@ -578,6 +698,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       annular && !stepOk && h("p", { className: "model-warning small" }, "Radial bin: 0.1–10 mrad"),
       segProblem && h("p", { className: "model-warning small" }, segProblem),
       pixProblem && h("p", { className: "model-warning small" }, pixProblem),
+      sweepProblem && h("p", { className: "model-warning small" }, sweepProblem),
       tooLarge && h("p", { className: "model-warning small" }, `Limit: ${STEM.maxGpts} pixels per side`),
       tooMuchPolar && resources.note(`${pixelated ? "4D" : "polar"} data`),
       small && h("p", { className: "model-warning small" }, `Small ${factor > 1 ? "window" : "cell"}: the probe can wrap into itself`),
@@ -589,34 +710,83 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       error && h("p", { className: "model-warning small" }, error),
       active
         ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
-        : h("button", { className: "primary", disabled: !valid || !engine?.installed || (onGpu && !gpu?.installed), onClick: run }, "Scan"));
+        : done
+          ? editButtons({ update: () => go(target.id), copy: () => go(null), cancel: done, valid: valid && !!engine?.installed && !gpuMissing })
+          : h("button", { className: "primary", disabled: !valid || !engine?.installed || gpuMissing, onClick: () => go(null) }, "Scan"));
+  }
+
+  /** A STEM run's parameters as Info rows. */
+  const stemRows = (s) => [
+    s.ctf_title && infoRow("Probe", s.ctf_title),
+    infoRow("Lens", lensSummary(s.ctf_settings ?? s)),
+    infoRow("Tiling", s.tile.join(" × ")),
+    infoRow("Scan", `${num(s.start[0], 3)}–${num(s.end[0], 3)} × ${num(s.start[1], 3)}–${num(s.end[1], 3)}`),
+    infoRow("Sampling", `${num(s.sampling, 3)} Å`),
+    infoRow("Detector", s.detector === "pixelated" ? `Pixelated 0–${num(s.pixelated.max_angle, 3)} mrad`
+      : s.detector === "segmented" ? `Segmented ${num(s.segmented.inner, 3)}–${num(s.segmented.outer, 3)} mrad, ${s.segmented.rings} × ${s.segmented.segments}, ${num(s.segmented.rotation, 3)}°`
+      : `Annular, ${num(s.step, 2)} mrad bins`),
+  ];
+
+  /** The potential of a run ``d``, with the form that made it, to edit it. */
+  function StemEdit({ d, done }) {
+    const potential = host.useDataset(d.parent_id);
+    if (!potential) return h("p", { className: "model-warning small" }, "Its potential isn't open");
+    return h(StemSection, { d: potential, initial: d.plugin.settings, done, target: d });
   }
 
   /** Images of a STEM run, each an annulus integrated from its saved polar
    * data (the flexible annular detector's): the run's detectors (those its
    * images are of now), then the ones to make. */
-  function GenerateImage({ d }) {
+  function GenerateImage({ d, initial, done, target }) {
     const s = d.plugin.settings;
     const top = Math.floor(s.max_angle);
-    const [made, setMade] = React.useState([]);
+    const [existing, setExisting] = React.useState([]);
     // The detectors to make: {id, name, preset, inner, outer}; an angle not
     // typed (null) follows the preset. Kept per run while the page is open.
-    const [rows, setRowsState] = React.useState(() => detectorLists.get(d.id) ?? []);
+    // An image edited (``initial``: its settings; ``done``; ``target``: it) is
+    // one detector: its own, not kept, and the only one made.
+    const [rows, setRowsState] = React.useState(() => {
+      const x = initial?.detector;
+      if (!x) return detectorLists.get(d.id) ?? [];
+      return [{
+        id: "detector-edit", name: x.name, preset: DETECTORS.some((p) => p.name === x.name) ? x.name : null,
+        inner: String(x.inner), outer: String(x.outer),
+        range: Object.fromEntries(Object.entries(x.sweep ?? {}).map(([k, r]) => [k, rangeText(r)])),
+      }];
+    });
     const setRows = (change) => setRowsState((old) => {
       const next = typeof change === "function" ? change(old) : change;
-      detectorLists.set(d.id, next);
+      if (!initial) detectorLists.set(d.id, next);
       return next;
     });
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
     // Again whenever the project's summary changes (an image added or deleted).
     const load = React.useCallback(
-      () => host.request(`${API}/stems/${d.id}/detectors`).then((r) => setMade(r.detectors)).catch((e) => setError(e.message)),
+      () => host.request(`${API}/stems/${d.id}/detectors`).then((r) => setExisting(r.detectors)).catch((e) => setError(e.message)),
       [d],
     );
     React.useEffect(() => { load(); }, [load]);
     const pending = resolved(rows, s.semiangle, top);
     const valid = pending.length > 0 && pending.every((x) => x.ok && !x.beyond);
+    // An edited image: its one detector, made and shown (Create copy) or swapped in (Update).
+    const make = async (replace) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const x = pending[0];
+        const r = await host.request(`${API}/stems/${d.id}/detectors`, {
+          method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer), sweep: sweepOf(x.range) }),
+        });
+        await made(r.file, r.dataset_id, replace);
+        done();
+      } catch (e) {
+        setError(e.message);
+      } finally {
+        await load();
+        setBusy(false);
+      }
+    };
     const add = async () => {
       setBusy(true);
       setError(null);
@@ -624,7 +794,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         let last = null;
         for (const x of pending) {
           last = await host.request(`${API}/stems/${d.id}/detectors`, {
-            method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer) }),
+            method: "POST", body: JSON.stringify({ name: x.name, inner: Number(x.inner), outer: Number(x.outer), sweep: sweepOf(x.range) }),
           });
           host.updateFile(last.file);
           setRows((all) => all.filter((r) => r.id !== x.id));
@@ -639,11 +809,27 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       }
     };
     return h("div", { className: "engine-form model-form" },
-      h(DetectorList, { fixed: made, rows: pending, setRows, top, disabled: busy }),
+      h(DetectorList, { fixed: done ? [] : existing, rows: pending, setRows, top, disabled: busy, single: !!done }),
       detectorWarnings(pending, `${top} mrad in this run`),
       error && h("p", { className: "model-warning small" }, error),
-      h("button", { className: "primary", disabled: busy || !valid, onClick: add },
-        busy ? "Generating…" : pending.length > 1 ? `Generate ${pending.length} images` : "Generate image"));
+      done
+        ? editButtons({ update: () => make(target.id), copy: () => make(null), cancel: done, valid, busy })
+        : h("button", { className: "primary", disabled: busy || !valid, onClick: add },
+          busy ? "Generating…" : pending.length > 1 ? `Generate ${pending.length} images` : "Generate image"));
+  }
+
+  /** An annular detector image's parameters as Info rows. */
+  const detectorRows = (s) => [
+    infoRow("Detector", s.detector.name),
+    infoRow("Inner", `${angleText(s.detector, "inner")} mrad`),
+    infoRow("Outer", `${angleText(s.detector, "outer")} mrad`),
+  ];
+
+  /** The run of detector image ``d``, with the form that made it, to edit it. */
+  function DetectorEdit({ d, done }) {
+    const run = host.useDataset(d.parent_id);
+    if (!run) return h("p", { className: "model-warning small" }, "Its run isn't open");
+    return h(GenerateImage, { d: run, initial: d.plugin.settings, done, target: d });
   }
 
   // The post-processing sliders: tiling up to TILE_SLIDER (more typed), the
@@ -672,36 +858,54 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
   /** A STEM image tiled, interpolated, blurred by the source size and given
    * shot noise: previewed in the viewer as the settings change (or beside the
    * image, Compare), made by Apply. */
-  function PostProcess({ d }) {
+  /** ``initial`` (the settings an image was processed with, its ``post``),
+   * ``done`` and ``target`` (that processed image): ``d``'s processing edited
+   * from the target's Info tab, previewed in the target's place; one image
+   * made, by Update (replacing the target) or Create copy. */
+  function PostProcess({ d, initial, done, target }) {
     const sampling = d.axes?.find((a) => !a.navigate)?.scale ?? 0.1;
-    const [tileX, setTileX] = React.useState("1");
-    const [tileY, setTileY] = React.useState("1");
-    const [source, setSource] = React.useState("");
-    const [interpolate, setInterpolate] = React.useState("");
-    const [dose, setDose] = React.useState("");
+    // The image the preview is drawn in.
+    const previewId = target?.id ?? d.id;
+    const [tileX, setTileX] = React.useState(String(initial?.tile[0] ?? 1));
+    const [tileY, setTileY] = React.useState(String(initial?.tile[1] ?? 1));
+    const [source, setSource] = React.useState(initial?.source_size > 0 ? String(initial.source_size) : "");
+    const [interpolate, setInterpolate] = React.useState(initial?.interpolate > 0 ? String(initial.interpolate) : "");
+    const [dose, setDose] = React.useState(initial?.dose > 0 ? String(initial.dose) : "");
     const [seed, setSeed] = React.useState("");
+    // The source size and the dose as ranges ({from, to, step} as typed; null: off), a frame for each combination.
+    const [ranges, setRanges] = React.useState({
+      source_size: initial?.sweep?.source_size ? rangeText(initial.sweep.source_size) : null,
+      dose: initial?.sweep?.dose ? rangeText(initial.sweep.dose) : null,
+    });
     const [compare, setCompare] = React.useState(false);
-    // The noise drawn when no seed is given: the same for the preview and Apply.
-    const [randomSeed] = React.useState(() => Math.floor(Math.random() * 2 ** 31));
+    // The noise drawn when no seed is given: the same for the preview and Apply (an edited image's own).
+    const [randomSeed] = React.useState(() => initial?.seed ?? Math.floor(Math.random() * 2 ** 31));
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState(null);
     const [previewError, setPreviewError] = React.useState(null);
 
     const tile = [parsed(tileX) ?? 1, parsed(tileY) ?? 1];
     const values = { interpolate: parsed(interpolate), source: parsed(source), dose: parsed(dose), seed: parsed(seed) };
+    const sweep = sweepOf(ranges);
+    const rangeLists = Object.values(ranges).filter(Boolean).map(rangeValues);
+    const combinations = rangeLists.reduce((n, list) => n * (list?.length ?? 1), 1);
     const problem =
       !tile.every((n) => Number.isInteger(n) && n >= 1 && n <= TILE_MAX) ? `Tiling: whole numbers from 1 to ${TILE_MAX}`
       : [values.interpolate, values.source, values.dose].some((v) => v !== null && !(v >= 0)) ? "Values must be numbers, 0 or more"
       : values.seed !== null && !(Number.isInteger(values.seed) && values.seed >= 0) ? "Seed: a whole number, 0 or more"
+      : rangeLists.some((list) => !list || Math.min(...list) < 0) || combinations > MAX_SWEEP ? "Check the values"
+      // A dose of 0 is no noise: that frame would be an intensity among counts.
+      : ranges.dose && Math.min(...(rangeValues(ranges.dose) ?? [0])) <= 0 ? "Dose: start above 0"
       : null;
     const tiled = tile[0] !== 1 || tile[1] !== 1;
-    const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0;
+    const something = tiled || values.interpolate > 0 || values.source > 0 || values.dose > 0 || rangeLists.length > 0;
     const body = {
       tile,
       interpolate: values.interpolate > 0 ? values.interpolate : null,
       source_size: values.source > 0 ? values.source : 0,
       dose: values.dose > 0 ? values.dose : null,
       seed: values.seed ?? randomSeed,
+      sweep,
     };
     const bodyKey = JSON.stringify(body);
 
@@ -709,8 +913,11 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     // shown in the viewer in place of the image, or beside it.
     const latest = React.useRef(0);
     const [preview, setPreview] = React.useState(null);
+    // A stack's preview is of the frame its viewer shows.
+    const shown = host.useShownFrame?.(previewId) ?? 0;
+    const frame = d.kind === "stack" ? shown : null;
     React.useEffect(() => {
-      if (problem || !something) {
+      if (problem || !something || (d.kind !== "image" && d.kind !== "stack")) {
         setPreview(null);
         setPreviewError(null);
         return undefined;
@@ -719,7 +926,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       const controller = new AbortController();
       const timer = setTimeout(async () => {
         try {
-          const res = await fetch(`${API}/stem-images/${d.id}/preview`, {
+          const res = await fetch(`${API}/stem-images/${d.id}/preview${frame === null ? "" : `?frame=${frame}`}`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: bodyKey, signal: controller.signal,
           });
           if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail ?? res.statusText);
@@ -737,10 +944,10 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
         clearTimeout(timer);
         controller.abort();
       };
-    }, [bodyKey, problem, something, d.id]);
+    }, [bodyKey, problem, something, d.id, frame]);
     React.useEffect(() => {
-      if (!preview) return host.setImagePreview(d.id, null);
-      host.setImagePreview(d.id, {
+      if (!preview) return host.setImagePreview(previewId, null);
+      host.setImagePreview(previewId, {
         data: preview.data, width: preview.width, height: preview.height, sampling: preview.sampling, units: "Å",
         label: "Preview", compare,
         // New contrast when the values become counts, or the dose changes them.
@@ -748,32 +955,37 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       });
     }, [preview, compare]); // eslint-disable-line react-hooks/exhaustive-deps
     // The image again when the process is left.
-    React.useEffect(() => () => host.setImagePreview(d.id, null), [d.id]);
+    React.useEffect(() => () => host.setImagePreview(previewId, null), [previewId]);
 
-    // The run's detector images (this one first): Apply to all makes each.
+    // The run's detector images (this one first): Apply to all makes each (not when editing one).
     const [siblings, setSiblings] = React.useState([]);
     React.useEffect(() => {
       let stale = false;
+      if (initial) return undefined;
       host.request(`${API}/stem-images/${d.id}/siblings`)
         .then((r) => { if (!stale) setSiblings(r.images); })
         .catch(() => { if (!stale) setSiblings([]); });
       return () => { stale = true; };
     }, [d.id]);
 
-    const run = async (all) => {
+    // ``replace``: the image an Update swaps the result into (none: a new one is shown).
+    const run = async (all, replace) => {
       setBusy(true);
       setError(null);
       try {
         const r = await host.request(`${API}/stem-images/${d.id}/${all ? "post-all" : "post"}`, { method: "POST", body: bodyKey });
-        host.setImagePreview(d.id, null);
-        host.showFile(r.file, all ? r.dataset_ids[0] : r.dataset_id);
+        host.setImagePreview(previewId, null);
+        if (all) host.showFile(r.file, r.dataset_ids[0]);
+        else if (done) await made(r.file, r.dataset_id, replace);
+        else host.showFile(r.file, r.dataset_id);
+        if (done) done();
       } catch (e) {
         setError(e.message);
       } finally {
         setBusy(false);
       }
     };
-    const apply = () => run(false);
+    const apply = () => run(false, null);
 
     const doseExp = values.dose > 0 ? Math.log10(values.dose) : DOSE_EXP[0] - 0.5;
     const tileSlider = (value, set) => ({
@@ -781,6 +993,9 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       onChange: (e) => set(e.target.value),
     });
     const owned = d.plugin.settings?.source_size;
+    const setRange = (key) => (r) => setRanges((all) => ({ ...all, [key]: r }));
+    // A range starts at the value typed (else ``fallback``), five times it in as many steps.
+    const first = (value, fallback) => (value > 0 ? value : fallback);
     return h("div", { className: "engine-form model-form" },
       h("dl", { className: "props" },
         row("Tiling x", h(SliderField, { label: "Tiling along x", value: tileX, setValue: setTileX, slider: tileSlider(tileX, setTileX), disabled: busy }),
@@ -796,37 +1011,70 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
             onChange: (e) => { const v = Number(e.target.value); setInterpolate(v >= sampling ? "" : num(v, 3)); },
           },
         }), `A finer sampling than the image's ${num(sampling, 3)} Å, before the blur`),
-        row("Source size (Å)", h(SliderField, {
-          label: "Source size", value: source, setValue: setSource, disabled: busy, placeholder: "Off",
-          slider: {
-            min: 0, max: SOURCE_SLIDER, step: 0.01, value: Math.min(values.source > 0 ? values.source : 0, SOURCE_SLIDER),
-            onChange: (e) => { const v = Number(e.target.value); setSource(v > 0 ? String(v) : ""); },
-          },
-        }), owned ? `Gaussian σ of the blur; this image already has the probe's ${owned} Å` : "Gaussian σ of the blur"),
-        row("Dose (e⁻/Å²)", h(SliderField, {
-          label: "Dose", value: dose, setValue: setDose, disabled: busy, placeholder: "Off",
-          slider: {
-            min: DOSE_EXP[0] - 0.5, max: DOSE_EXP[1], step: 0.05, value: Math.min(doseExp, DOSE_EXP[1]),
-            onChange: (e) => {
-              const x = Number(e.target.value);
-              setDose(x < DOSE_EXP[0] ? "" : Number((10 ** x).toPrecision(2)).toExponential().replace("e+", "e"));
+        row("Source size (Å)", h(RangeCell, {
+          name: "Source size", range: ranges.source_size, setRange: setRange("source_size"), disabled: busy,
+          begin: { from: String(first(values.source, 0.2)), to: String(+(5 * first(values.source, 0.2)).toFixed(4)), step: String(first(values.source, 0.2)) },
+          plain: h(SliderField, {
+            label: "Source size", value: source, setValue: setSource, disabled: busy, placeholder: "Off",
+            slider: {
+              min: 0, max: SOURCE_SLIDER, step: 0.01, value: Math.min(values.source > 0 ? values.source : 0, SOURCE_SLIDER),
+              onChange: (e) => { const v = Number(e.target.value); setSource(v > 0 ? String(v) : ""); },
             },
-          },
+          }),
+        }), owned ? `Gaussian σ of the blur; this image already has the probe's ${owned} Å` : "Gaussian σ of the blur"),
+        row("Dose (e⁻/Å²)", h(RangeCell, {
+          name: "Dose", range: ranges.dose, setRange: setRange("dose"), disabled: busy,
+          begin: { from: sci(first(values.dose, 1e4)), to: sci(5 * first(values.dose, 1e4)), step: sci(first(values.dose, 1e4)) },
+          plain: h(SliderField, {
+            label: "Dose", value: dose, setValue: setDose, disabled: busy, placeholder: "Off",
+            slider: {
+              min: DOSE_EXP[0] - 0.5, max: DOSE_EXP[1], step: 0.05, value: Math.min(doseExp, DOSE_EXP[1]),
+              onChange: (e) => {
+                const x = Number(e.target.value);
+                setDose(x < DOSE_EXP[0] ? "" : sci(10 ** x));
+              },
+            },
+          }),
         }), "Poisson noise (e.g. 1e6): the image then counts electrons per pixel"),
-        values.dose > 0 && row("Seed", h(SliderField, {
+        (values.dose > 0 || ranges.dose) && row("Seed", h(SliderField, {
           label: "Noise seed", value: seed, setValue: setSeed, disabled: busy, placeholder: String(randomSeed), slider: null,
         }), "The noise drawn; the preview's and the image's are the same"),
         row("Compare", h("input", {
           type: "checkbox", checked: compare, onChange: (e) => setCompare(e.target.checked), "aria-label": "Compare",
         }), "The image and the preview side by side")),
       (problem || error || previewError) && h("p", { className: "model-warning small" }, problem ?? error ?? previewError),
-      h("div", { className: "process-actions" },
-        h("button", { className: "primary", disabled: busy || !!problem || !something, onClick: apply }, busy ? "Processing…" : "Apply"),
-        siblings.length > 1 && h("button", {
-          disabled: busy || !!problem || !something, onClick: () => run(true),
-          title: `The same for every detector of this run: ${siblings.map((s) => s.title).join(", ")}`
-            + (values.dose > 0 ? " (each its own noise)" : ""),
-        }, `Apply to all (${siblings.length})`)));
+      !problem && rangeLists.length > 0 && h("p", { className: "small" }, `${combinations} combinations`),
+      done
+        ? editButtons({ update: () => run(false, target.id), copy: apply, cancel: done, valid: !problem && something, busy })
+        : h("div", { className: "process-actions" },
+          h("button", { className: "primary", disabled: busy || !!problem || !something, onClick: apply }, busy ? "Processing…" : "Apply"),
+          siblings.length > 1 && h("button", {
+            className: "secondary", disabled: busy || !!problem || !something, onClick: () => run(true),
+            title: `The same for every detector of this run: ${siblings.map((s) => s.title).join(", ")}`
+              + (values.dose > 0 ? " (each its own noise)" : ""),
+          }, `Apply to all (${siblings.length})`)));
+  }
+
+  /** A processed STEM image's parameters as Info rows. */
+  const postRows = (s) => {
+    const p = s.post;
+    const range = (key, text) => (p.sweep?.[key] ? `${text(p.sweep[key].start)}–${text(p.sweep[key].stop)}` : null);
+    const sourceText = range("source_size", (x) => num(x, 3)) ?? (p.source_size > 0 ? num(p.source_size, 3) : null);
+    const doseText = range("dose", sci) ?? (p.dose > 0 ? sci(p.dose) : null);
+    return [
+      (p.tile[0] !== 1 || p.tile[1] !== 1) && infoRow("Tiling", p.tile.join(" × ")),
+      p.interpolate > 0 && infoRow("Interpolate", `${num(p.interpolate, 4)} Å`),
+      sourceText && infoRow("Source size", `${sourceText} Å`),
+      doseText && infoRow("Dose", `${doseText} e⁻/Å²`),
+      doseText && infoRow("Seed", p.seed),
+    ];
+  };
+
+  /** The image processed to make ``d``, with the form that did it, to edit it. */
+  function PostEdit({ d, done }) {
+    const source = host.useDataset(d.plugin.settings.from ?? d.parent_id);
+    if (!source) return h("p", { className: "model-warning small" }, "Its image isn't open");
+    return h(PostProcess, { d: source, initial: d.plugin.settings.post, done, target: d });
   }
 
   function StemInfo({ d }) {
@@ -839,14 +1087,19 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
       host.request(`${API}/stems/${d.id}/detectors`).then((r) => { if (!stale) setDetectors(r.detectors); }).catch(() => undefined);
       return () => { stale = true; };
     }, [d]);
+    // A CTF's sweep: a scan for each combination; those settings are shown as the ranges they are.
+    const sweep = s.sweep ?? [];
+    const swept = (param) => sweep.some((a) => a.param === param);
     return h("div", { className: "run-info" },
       h("dl", { className: "props" },
         row("Energy", `${s.energy_kv} kV`),
-        row("Convergence", `${s.semiangle} mrad`),
-        row("Defocus", `${s.defocus} Å`),
-        row("Cs", `${s.cs_um} µm`),
-        s.ctf_settings?.c5_mm ? row("C5", `${s.ctf_settings.c5_mm} mm`) : null,
-        s.ctf_settings?.astigmatism ? row("Astigmatism", `${s.ctf_settings.astigmatism} Å at ${s.ctf_settings.astigmatism_angle}°`) : null,
+        sweep.length > 0 && row("Sweep", sweep.map((a) => `${a.name} ${a.values[0]} to ${a.values[a.values.length - 1]} ${a.units}`).join(" × "),
+          `${sweep.reduce((n, a) => n * a.values.length, 1)} combinations`),
+        !swept("semiangle") && row("Convergence", `${s.semiangle} mrad`),
+        !swept("defocus") && row("Defocus", `${s.defocus} Å`),
+        !swept("cs_um") && row("Cs", `${s.cs_um} µm`),
+        s.ctf_settings?.c5_mm && !swept("c5_mm") ? row("C5", `${s.ctf_settings.c5_mm} mm`) : null,
+        s.ctf_settings?.astigmatism && !swept("astigmatism") ? row("Astigmatism", `${s.ctf_settings.astigmatism} Å at ${s.ctf_settings.astigmatism_angle}°`) : null,
         s.ctf_title && row("Probe", s.ctf_title, "The CTF it was formed by, as it was then"),
         s.source_size ? row("Source size", `${s.source_size} Å`, "Gaussian σ: every detector image is blurred by it") : null,
         row("Tiling", s.tile.join(" × ")),
@@ -860,7 +1113,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
           ? row("Detector", `Segmented ${num(s.segmented.inner, 3)}–${num(s.segmented.outer, 3)} mrad, ${s.segmented.rings} × ${s.segmented.segments}, ${num(s.segmented.rotation, 3)}°`,
             "Rings × segments per ring; segment A from the rotation, counter-clockwise from +kx")
           : row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
-        (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${x.inner}–${x.outer}`).join(", ") : "None"),
+        (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${angleText(x, "inner")}–${angleText(x, "outer")}`).join(", ") : "None"),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
         row("Algorithm", s.algorithm === "prism" ? `PRISM, interpolation ${s.interpolation}` : "Multislice"),
         s.device === "gpu" && row("Run on", "GPU"),
@@ -888,7 +1141,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
 
   host.addProcess({
     id: "stem-post", title: "Source size and noise", tip: "Interpolate, blur by the source size and add shot noise to this STEM image", section: "Simulation",
-    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image",
+    // Only on what the simulation made: processed images (older ones have ``from``) are plain images.
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !d.plugin.settings.from,
     render: (d) => h(PostProcess, { key: d.id, d }),
   });
 
@@ -896,5 +1150,51 @@ export function activateStem(host, { useProjectCtfs, ctfLabel }) {
     item: "stem",
     label: "STEM",
     render: (d) => h(StemInfo, { key: d.id, d }),
+  });
+
+  // The parameters on the Info tab, edited there: a run, an annular detector's image (not a Segments stack's), a processed image.
+  host.addInfoSection({
+    id: "stem",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "stem",
+    render: (d) => h(ParamsSection, { locked: stemRows(d.plugin.settings), form: (done) => h(StemEdit, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "stem-detector",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !d.plugin.settings.from
+      && !d.plugin.settings.segmented && typeof d.plugin.settings.detector === "object",
+    render: (d) => h(ParamsSection, { locked: detectorRows(d.plugin.settings), form: (done) => h(DetectorEdit, { d, done }) }),
+  });
+
+  host.addInfoSection({
+    id: "stem-post",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image-processed" && !!d.plugin.settings.post,
+    render: (d) => h(ParamsSection, { locked: postRows(d.plugin.settings), form: (done) => h(PostEdit, { d, done }) }),
+  });
+
+  /** A Segments stack's detector: click a segment to show its image (the
+   * other axes as they are), and the way to its DPC / iDPC. */
+  function SegmentsTab({ d }) {
+    // A processed stack made before it kept the layout: its source's.
+    const source = host.useDataset(d.plugin.settings.segmented ? undefined : d.plugin.settings.from);
+    const seg = d.plugin.settings.segmented ?? source?.plugin?.settings?.segmented;
+    const shown = host.useShownFrame(d.id);
+    if (!seg) return h("p", { className: "muted small" }, "No detector layout recorded");
+    const n = seg.rings * seg.segments;
+    const selected = shown % n;
+    return h("div", { className: "segments-tab" },
+      h(SegmentSchematic, {
+        ...seg, alpha: seg.semiangle ?? 0, top: 0, selected,
+        onPick: (i) => host.showFrame(d.id, shown - selected + i),
+      }),
+      h("div", null,
+        h("button", { className: "secondary", onClick: () => host.openProcess("dpc"), title: "DPC and iDPC from these segments" }, "DPC / iDPC")));
+  }
+
+  host.addBottomTab({
+    id: "segments",
+    label: "Segments",
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.label === "Segments",
+    render: (d) => h(SegmentsTab, { key: d.id, d }),
   });
 }

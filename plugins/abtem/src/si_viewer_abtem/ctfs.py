@@ -114,8 +114,9 @@ def to_signal(result: dict, title: str):
     import hyperspy.api as hs
     import numpy as np
 
-    array = np.frombuffer(base64.b64decode(result["image"]), np.float32).reshape(result["image_shape"])
-    signal = hs.signals.Signal2D(np.ascontiguousarray(array.T))
+    # Complex: drawn with its phase as the colour and its magnitude (aperture, envelopes) as the brightness.
+    array = np.frombuffer(base64.b64decode(result["image"]), np.complex64).reshape(result["image_shape"])
+    signal = hs.signals.ComplexSignal2D(np.ascontiguousarray(array.T))
     signal.metadata.General.title = title
     signal.metadata.set_item("Signal.quantity", "CTF")
     for axis, name, n, step in zip(signal.axes_manager.signal_axes, ("kx", "ky"), result["image_shape"], result["image_step"]):
@@ -129,16 +130,20 @@ PSF_POINTS = 512  # the PSF image's largest side
 def psf_signal(result: dict, form: str, title: str):
     """The probe the worker returned (``probe``: [x, y], centred) as an image
     in Å from its centre, oriented as the CTF's image (x to the right, y
-    down), so directions in the two agree."""
+    down), so directions in the two agree. The coherent probe is its complex
+    wave ψ (Σ|ψ|² = 1, as abTEM's point spread functions); the effective one
+    an intensity."""
     import base64
 
     import hyperspy.api as hs
     import numpy as np
 
-    array = np.frombuffer(base64.b64decode(result[form]), np.float32).reshape(result["shape"])
-    signal = hs.signals.Signal2D(np.ascontiguousarray(array.T))
+    wave = form == "coherent"
+    array = np.frombuffer(base64.b64decode(result["wave" if wave else form]), np.complex64 if wave else np.float32)
+    array = np.ascontiguousarray(array.reshape(result["shape"]).T)
+    signal = hs.signals.ComplexSignal2D(array) if wave else hs.signals.Signal2D(array)
     signal.metadata.General.title = title
-    signal.metadata.set_item("Signal.quantity", "Share of the beam per pixel")
+    signal.metadata.set_item("Signal.quantity", "ψ" if wave else "Share of the beam per pixel")
     step = float(result["image_sampling"])
     for axis, name, n in zip(signal.axes_manager.signal_axes, ("x", "y"), result["shape"]):
         axis.name, axis.units, axis.scale, axis.offset = name, "Å", step, -step * (n // 2)
@@ -149,12 +154,24 @@ def title_of(s: CtfSettings) -> str:
     return f"CTF {s.energy_kv:g} kV"
 
 
+def axes_of(sweep: dict[str, SweepRange], params: tuple) -> list[dict]:
+    """The swept settings among ``params`` ((field, name, units), in the
+    stack's axis order): {param, name, units, values}."""
+    return [
+        {"param": param, "name": name, "units": units, "values": sweep_values(sweep[param])}
+        for param, name, units in params if param in sweep
+    ]
+
+
 def sweep_axes(s: CtfSettings) -> list[dict]:
     """The swept settings, in ``SWEEP_PARAMS`` order: {param, name, units, values}."""
-    return [
-        {"param": param, "name": name, "units": units, "values": sweep_values(s.sweep[param])}
-        for param, name, units in SWEEP_PARAMS if param in s.sweep
-    ]
+    return axes_of(s.sweep, SWEEP_PARAMS)
+
+
+def points(axes: list[dict]) -> list[dict]:
+    """Every combination of ``axes``' values (the last varies fastest) as
+    {param: value}; ``[{}]`` with no axes."""
+    return [dict(zip((a["param"] for a in axes), values)) for values in itertools.product(*(a["values"] for a in axes))]
 
 
 def combinations(s: CtfSettings) -> list[CtfSettings]:
@@ -185,7 +202,7 @@ def set_sweep_axis(signal, axes: list[dict]):
     axis = signal.axes_manager.navigation_axes[0]
     if len(axes) == 1:
         values = axes[0]["values"]
-        axis.name, axis.units, axis.scale, axis.offset = axes[0]["name"], axes[0]["units"], round(values[1] - values[0], 6), values[0]
+        axis.name, axis.units, axis.scale, axis.offset = axes[0]["name"], axes[0]["units"], round(values[1] - values[0], 6) if len(values) > 1 else 1.0, values[0]
     else:
         axis.name, axis.units, axis.scale, axis.offset = "Combination", "", 1.0, 0.0
     return signal
@@ -196,7 +213,7 @@ def stack_of(signals: list, axes: list[dict]):
     import hyperspy.api as hs
     import numpy as np
 
-    stack = hs.signals.Signal2D(np.stack([s.data for s in signals]))
+    stack = type(signals[0])(np.stack([s.data for s in signals]))  # complex ones (a CTF) stay complex
     stack.metadata.General.title = signals[0].metadata.General.title
     stack.metadata.set_item("Signal.quantity", signals[0].metadata.Signal.quantity)
     for axis, first in zip(stack.axes_manager.signal_axes, signals[0].axes_manager.signal_axes):

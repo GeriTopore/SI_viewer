@@ -13,6 +13,9 @@ import json
 import math
 import shutil
 import tempfile
+import threading
+import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +30,8 @@ from .ctfs import (
     sweep_axes, sweep_of, sweep_stack, sweep_values, value_count,
 )
 from .models import periods, read_model
-from .potentials import HIDDEN_PROCESSES, MAX_GPTS, stack_bytes, to_signal, to_stack
-from .runs import ANGSTROM_PER_UM, clear_unfinished, finish_run, max_semiangle, new_run, wavelength
+from .potentials import HIDDEN_PROCESSES, MAX_GPTS, configs_of, stack_bytes, to_signal, to_stack
+from .runs import ANGSTROM_PER_UM, clear_unfinished, finish_run, max_semiangle, new_run, wavelength, write_records
 
 STEM_KIND = "stem"
 ITEM_STEM = "stem"
@@ -450,6 +453,61 @@ def add_signal(ctx, parent, signal, title: str, settings: dict, label: str | Non
     )
 
 
+def scan_settings(result: dict, segmented: bool) -> dict:
+    """What a run's settings say of its data, from the worker's ``result`` (or
+    ``scan.json``, the same, of a run still under way)."""
+    return {
+        "gpts": result["shape"][:2],
+        "tiled_gpts": result["gpts"],
+        **{k: result[k] for k in ("scan_sampling", "scan_extent", "positions", "abtem")},
+        # Annular: the polar data kept; segmented: the segments.
+        **({} if segmented else {"bins": result["shape"][2], "step": result["step"], "max_angle": result["max_angle"]}),
+    }
+
+
+def manifest_of(settings: dict, model_file: str) -> dict:
+    """The manifest of an annular or segmented run with ``settings``."""
+    if settings["detector"] == "segmented":
+        outputs = {"segments": "segments.npy"}
+        axes = {"order": ["x", "y", "ring", "segment"], "segments": Segmented(**settings["segmented"]).limits(), "angle_units": "mrad, degrees"}
+    else:
+        outputs = {"polar": "polar.npy"}
+        axes = {"order": ["x", "y", "radial"], "radial_step": settings["step"], "radial_units": "mrad"}
+    if settings["sweep"]:  # saved with a leading axis: one scan per combination of the CTF's sweep
+        axes = {**axes, "order": ["combination", *axes["order"]], "sweep": settings["sweep"]}
+    return {
+        "mode": STEM_KIND,
+        "model": model_file,
+        "outputs": outputs,
+        "axes": {**axes, "sampling": settings["scan_sampling"], "extent": settings["scan_extent"], "units": "Å"},
+        **{k: settings[k] for k in ("gpts", "bins", "max_angle", "positions", "abtem") if k in settings},
+    }
+
+
+def pieces_done(folder: Path, frames: int) -> list[int]:
+    """The phonon configurations an unfinished run has saved of each of its
+    ``frames`` (the worker's ``pieces/<frame>-<configurations>.npy``)."""
+    done = [0] * frames
+    for path in (folder / "pieces").glob("*-*.npy"):
+        k, n = (int(x) for x in path.stem.split("-"))
+        done[k] = max(done[k], n)
+    return done
+
+
+def put_frames(image, arrays: list, frames: list[int]) -> None:
+    """Draw ``arrays`` (one per detector combination or segment, each [frame,
+    x, y] from abTEM) into the stack ``image`` at the run's ``frames``. One
+    changed since (rebinned, cropped) is left as it is."""
+    data = np.array(image.signal.data)
+    if data.shape[1:] != arrays[0].shape[:0:-1]:
+        return
+    for i, a in enumerate(arrays):
+        data[[k * len(arrays) + i for k in frames]] = np.flip(np.swapaxes(a, 1, 2), 1)
+    signal = image.signal.deepcopy()
+    signal.data = data
+    image.refresh_data(signal)
+
+
 def _decode(result: dict) -> list[np.ndarray]:
     shape = result["shape"]
     return [np.frombuffer(base64.b64decode(x), np.float32).reshape(shape) for x in result["images"]]
@@ -460,6 +518,8 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
     ``item_file(ds)`` and ``ctf_object(id)`` are the plugin's own lookups (404
     when it is not one); ``ctf_settings_of(ctf)`` its CtfSettings."""
     manifest = ctx.manifest
+    # One at a time draws an unfinished run's images: its job, or a request.
+    drawing = threading.Lock()
 
     def stem_job(potential=None):
         """The STEM run under way on ``potential`` (or on any)."""
@@ -637,6 +697,205 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             raise
         return {"file": entry.summary(ctx.session), "dataset_id": made.id}
 
+    # --- Runs with a sweep: in the project from their start, kept piece by piece, interrupted and resumed ---
+
+    def set_run(run, **values) -> None:
+        """Change what an unfinished ``run`` says of itself (``plugin["run"]``:
+        ``state`` queued, running or interrupted; ``frames``, the phonon
+        configurations done of each of its stack's frames, out of ``configs``;
+        ``seconds`` per scan; ``error``, why it stopped; ``job``)."""
+        if run.plugin.get("run"):
+            run.plugin = {**run.plugin, "run": {**run.plugin["run"], **values}}
+
+    def run_folder(run) -> Path:
+        return ctx.session.file_of(run).path / run.plugin["settings"]["run"]
+
+    def run_job(run):
+        """The job computing ``run``, if one is."""
+        job = ctx.app.state.jobs.jobs.get((run.plugin.get("run") or {}).get("job"))
+        return job if job is not None and job.active else None
+
+    def images_of(run) -> list:
+        """The images the run's own data makes (not those processed from one)."""
+        return [
+            d for d in ctx.session.siblings_in_file(run.file_id)
+            if d.parent_id == run.id and d.plugin and d.plugin.get("settings", {}).get("result") == RESULT_IMAGE
+            and not d.plugin["settings"].get("from") and d.signal.data.ndim == 3
+        ]
+
+    def integrated(run, limits, frames: list[int] | None) -> list[np.ndarray]:
+        """The run's images of ``limits`` ([inner, outer] each; None: its
+        segments), each [frame, x, y]: of its ``frames`` as they are so far,
+        or (None) of its finished data."""
+        s = run.plugin["settings"]
+        folder = run_folder(run)
+        source = {"polar": str(folder / "polar.npy")} if frames is None else {"pieces": str(folder), "frames": frames}
+        return _decode(service.call("stem-integrate", {
+            **source, "segmented": limits is None, "step": s.get("step"), "sampling": s["scan_sampling"],
+            "limits": limits or [], "source_size": s.get("source_size", 0.0),
+        }))
+
+    def limits_of(image) -> list | None:
+        detector = image.plugin["settings"].get("detector")
+        return AddDetector(**detector).limits() if detector else None
+
+    def unfinished_frames(run) -> list[int]:
+        return [k for k, n in enumerate(run.plugin["run"]["frames"]) if n]
+
+    def redrawn(image) -> None:
+        """Its contrast follows its data while the run goes on."""
+        image.plugin = {**image.plugin, "recontrast": True}
+
+    def blank(run, arrays: list) -> np.ndarray:
+        """``arrays`` (one per detector combination or segment, [frame, x, y]
+        of the frames begun) among all the run's frames, the others empty."""
+        state = run.plugin["run"]
+        out = np.full((len(state["frames"]), len(arrays), *arrays[0].shape[1:]), np.nan, np.float32)
+        out[unfinished_frames(run)] = np.stack(arrays, axis=1)
+        return out
+
+    def catch_up(run) -> bool:
+        """Bring an unfinished run and its images up to what its folder holds.
+        Returns whether anything was new."""
+        with drawing:
+            state = run.plugin.get("run")
+            folder = run_folder(run)
+            if state is None:
+                return False
+            frames = pieces_done(folder, len(state["frames"]))
+            new = [k for k, (n, old) in enumerate(zip(frames, state["frames"])) if n != old]
+            if not new:
+                return False
+            s = run.plugin["settings"]
+            segmented = s["detector"] == "segmented"
+            scan = json.loads((folder / "scan.json").read_text(encoding="utf-8"))
+            run.plugin = {**run.plugin, "settings": {**s, **scan_settings(scan, segmented)}}
+            set_run(run, frames=frames)
+            begun = [k for k in new if frames[k]]
+            images = images_of(run)
+            for image in images:
+                put_frames(image, integrated(run, limits_of(image), begun), begun)
+            if segmented and not images:
+                stack = blank(run, integrated(run, None, unfinished_frames(run)))
+                redrawn(add_segment_stack(run, np.moveaxis(stack, 1, 0), Segmented(**s["segmented"]), scan["scan_sampling"]))
+            return True
+
+    def launch(run, title: str, save: bool = False):
+        """Compute ``run`` (from where it was), as a job. ``save``: the project too, once it has started."""
+        entry, folder = ctx.session.file_of(run), run_folder(run)
+        path = folder / "request.json"
+        request = json.loads(path.read_text(encoding="utf-8"))
+        # The project may have moved since.
+        model = item(run.plugin["settings"]["model"], "model")
+        request.update(folder=str(folder), model=str(item_file(model)), workers=ctx.threads)
+        path.write_text(json.dumps(request), encoding="utf-8")
+        before = sum(pieces_done(folder, len(run.plugin["run"]["frames"])))
+
+        def on_message(job, message: dict) -> None:
+            if ctx.session.datasets.get(run.id) is not run:  # deleted, or its project closed
+                ctx.app.state.jobs.cancel(job.id)
+                return
+            if run.plugin["run"]["state"] == "queued":
+                set_run(run, state="running")
+                job.changes += 1
+                if save:
+                    ctx.save_project(entry)
+            if "piece" in message:
+                try:
+                    catch_up(run)
+                except Exception:  # only what is shown meanwhile: the run goes on, and draws all at its end
+                    traceback.print_exc()
+                done = sum(run.plugin["run"]["frames"]) - before
+                if done > 0:
+                    set_run(run, seconds=(time.time() - job.started) / done)
+                job.changes += 1
+
+        def on_end(job) -> None:
+            set_run(run, state="interrupted", error=job.error)
+
+        set_run(run, state="queued", error=None)
+        job = ctx.submit_process(
+            f"{STEM_KIND}:{run.parent_id}", title,
+            [str(engine.python_path()), "-I", str(engine.WORKER), "stem", str(path)],
+            lambda result: finish(run, model, result), on_message=on_message, on_end=on_end, resumable=True,
+        )
+        set_run(run, job=job.id)
+        return job
+
+    def finish(run, model, result: dict) -> dict:
+        """``run`` has all its data: its images made of it, the project saved, the pieces removed."""
+        if ctx.session.datasets.get(run.id) is not run:
+            raise ValueError("The run was deleted while it was computed")
+        entry, folder = ctx.session.file_of(run), run_folder(run)
+        with drawing:
+            s = run.plugin["settings"]
+            segmented = s["detector"] == "segmented"
+            s = {**s, **scan_settings(result, segmented)}
+            run.plugin = {**run.plugin, "settings": s}
+            write_records(folder, json.loads((folder / "settings.json").read_text(encoding="utf-8")), manifest_of(s, model.plugin["settings"]["file"]))
+            images_file = folder / "images.npy"
+            arrays = np.load(images_file) if images_file.exists() else []
+            images, every = images_of(run), list(range(len(run.plugin["run"]["frames"])))
+            for image in images:
+                put_frames(image, list(arrays) if segmented else integrated(run, limits_of(image), None), every)
+                image.plugin = {k: v for k, v in image.plugin.items() if k != "recontrast"}
+            if not segmented:
+                add_images(run, arrays, [Detector(**d) for d in s["detectors"]], s["scan_sampling"])
+            elif not images:
+                add_segment_stack(run, arrays, Segmented(**s["segmented"]), s["scan_sampling"])
+            images_file.unlink(missing_ok=True)
+            run.plugin = {k: v for k, v in run.plugin.items() if k != "run"}
+        ctx.save_project(entry)
+        # The saved project no longer needs them.
+        shutil.rmtree(folder / "pieces", ignore_errors=True)
+        for name in ("request.json", "scan.json", "lock"):
+            (folder / name).unlink(missing_ok=True)
+        made = images_of(run)
+        return {"file": entry.summary(ctx.session), "dataset_id": made[-1].id if made else run.id}
+
+    def unfinished(dataset_id: str):
+        run = stem_object(dataset_id)
+        if not run.plugin.get("run"):
+            raise HTTPException(409, "This run is finished")
+        return run
+
+    @router.post("/stems/{dataset_id}/interrupt")
+    def post_interrupt(dataset_id: str) -> dict:
+        """Stop an unfinished run, keeping the scans it has done. Returns the file."""
+        run = unfinished(dataset_id)
+        job = run_job(run)
+        if job is not None:
+            ctx.app.state.jobs.cancel(job.id)
+        set_run(run, state="interrupted")
+        return {"file": ctx.session.file_of(run).summary(ctx.session)}
+
+    @router.post("/stems/{dataset_id}/resume")
+    def post_resume(dataset_id: str) -> dict:
+        """Go on with an interrupted run: its job, and the file."""
+        run = unfinished(dataset_id)
+        if run_job(run) is not None:
+            raise HTTPException(409, "This run is already under way")
+        if not (run_folder(run) / "request.json").is_file():
+            raise HTTPException(404, f"{run.plugin['settings']['run']} is missing from the project")
+        if not engine.status()["installed"]:
+            raise HTTPException(409, "Install abTEM first")
+        if run.plugin["settings"].get("device") == "gpu" and not (engine.gpu() or {}).get("installed"):
+            raise HTTPException(409, "Set up the GPU first: Settings › Plugins")
+        job = launch(run, run.title)
+        return {**job.summary(), "file": ctx.session.file_of(run).summary(ctx.session)}
+
+    @router.post("/stems/{dataset_id}/catch-up")
+    def post_catch_up(dataset_id: str) -> dict:
+        """Bring a run that isn't under way up to what its folder holds (more
+        than its project, if the app was closed during it). Returns the file
+        if that changed it."""
+        run = stem_object(dataset_id)
+        try:
+            changed = run_job(run) is None and catch_up(run)
+        except engine.ServiceError as e:
+            raise HTTPException(502, str(e))
+        return {"file": ctx.session.file_of(run).summary(ctx.session) if changed else None}
+
     @router.get("/potentials/{dataset_id}/stem")
     def get_stem(dataset_id: str) -> dict:
         """The STEM run under way on the potential, if any."""
@@ -657,7 +916,8 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         a job. Its result is a STEM run under the potential holding the polar
         data (to the sampling's limit) that every annulus is integrated from
         afterwards (Generate image); an image for each of ``detectors`` too,
-        if any are given."""
+        if any are given. With a CTF's sweep the run is in the project from
+        its start (``file``), and can be interrupted and resumed."""
         source = potential_object(dataset_id)
         model = item(source.plugin["settings"]["model"], "model")
         entry = ctx.session.file_of(source)
@@ -694,7 +954,7 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
 
         if not run_under_way():
             clear_unfinished(entry.path)
-        run_id, folder = new_run(entry.path)
+        run_id, folder = new_run(entry.path, keep=bool(run_axes))
         wanted = {**body.model_dump(), **record, "sampling": numbers["sampling"], "potential": potential_settings, "sweep": run_axes}
         request = {
             **potential_settings,
@@ -723,13 +983,26 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             **({"lenses": [{
                 "semiangle": c.semiangle, "defocus": c.defocus, "cs": c.cs_um * ANGSTROM_PER_UM, "c5": c.c5_mm * ANGSTROM_PER_MM,
                 "c12": c.astigmatism, "phi12": math.radians(c.astigmatism_angle),
-            } for c in combos]} if run_axes else {}),
+            } for c in combos], "resumable": True} if run_axes else {}),
         }
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         swept = " × ".join(f"{a['name']} {span_text(a['values'])} {a['units']}" for a in run_axes)
         title = f"STEM {body.energy_kv:g} kV, " + (swept or f"{body.semiangle:g} mrad, Δf {body.defocus:g} Å")
         if body.algorithm == "prism":
             title += ", PRISM" + (f" interpolation {body.interpolation}" if body.interpolation > 1 else "")
+
+        if run_axes:
+            (folder / "settings.json").write_text(json.dumps(wanted, indent=2), encoding="utf-8")
+            shape, extent = numbers["shape"], [(e - s) * c for s, e, c in zip(body.start, body.end, numbers["cell"])]
+            run = ctx.add_item(entry, ITEM_STEM, LABEL_STEM, title, {
+                **wanted, "result": STEM_KIND, "model": model.id, "potential_id": source.id, "run": f"runs/{run_id}",
+                # As planned; as computed once the first scan is done (``scan_settings``).
+                "gpts": shape, "tiled_gpts": [n * t for n, t in zip(request["gpts"], body.tile)],
+                "scan_sampling": [x / n for x, n in zip(extent, shape)], "scan_extent": extent, "positions": math.prod(shape),
+            }, f"{body.energy_kv:g} kV", parent=source)
+            run.plugin = {**run.plugin, "run": {"state": "queued", "frames": [0] * len(combos), "configs": configs_of(potential_settings) or 1}}
+            job = launch(run, title, save=True)
+            return {**job.summary(), "file": entry.summary(ctx.session)}
 
         def on_result(result: dict) -> dict:
             current = ctx.session.datasets.get(source.id)
@@ -746,32 +1019,12 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
                 "model": model.id,
                 "potential_id": source.id,
                 "run": f"runs/{run_id}",
-                "gpts": result["shape"][:2],
-                "tiled_gpts": result["gpts"],
-                "scan_sampling": result["scan_sampling"],
-                "scan_extent": result["scan_extent"],
-                "positions": result["positions"],
-                "abtem": result["abtem"],
-                # Annular: the polar data kept; segmented: the segments.
-                **({} if segmented else {"bins": result["shape"][2], "step": result["step"], "max_angle": result["max_angle"]}),
+                **scan_settings(result, segmented),
             }
             images_file = folder / "images.npy"
             images = np.load(images_file) if images_file.exists() else []
             images_file.unlink(missing_ok=True)
-            axes = (
-                {"order": ["x", "y", "ring", "segment"], "segments": body.segmented.limits(), "angle_units": "mrad, degrees"}
-                if segmented
-                else {"order": ["x", "y", "radial"], "radial_step": result["step"], "radial_units": "mrad"}
-            )
-            if run_axes:  # saved with a leading axis: one scan per combination of the CTF's sweep
-                axes = {**axes, "order": ["combination", *axes["order"]], "sweep": run_axes}
-            final = finish_run(folder, run_id, wanted, {
-                "mode": STEM_KIND,
-                "model": model.plugin["settings"]["file"],
-                "outputs": {"segments": "segments.npy"} if segmented else {"polar": "polar.npy"},
-                "axes": {**axes, "sampling": result["scan_sampling"], "extent": result["scan_extent"], "units": "Å"},
-                **{k: settings[k] for k in ("gpts", "bins", "max_angle", "positions", "abtem") if k in settings},
-            })
+            final = finish_run(folder, run_id, wanted, manifest_of(settings, model.plugin["settings"]["file"]))
             run = ctx.add_item(entry, ITEM_STEM, LABEL_STEM, title, settings, f"{body.energy_kv:g} kV", parent=current)
             try:
                 # Shown: the last image made, else the run (to generate images from).
@@ -812,12 +1065,19 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
         the run, saved. Returns the file and the image."""
         run = stem_object(dataset_id)
         settings = run.plugin["settings"]
+        if settings.get("detector") != "segmented" and run.plugin.get("run") and "max_angle" not in settings:
+            raise HTTPException(409, "Its first scan isn't done yet")
         if "max_angle" not in settings:
             raise HTTPException(422, "A segmented run keeps its segments only: its images are made with it")
         limits = body.limits()
         if max(o for _, o in limits) > settings["max_angle"]:
             raise HTTPException(422, f"Outer angle: the run holds up to {settings['max_angle']:.0f} mrad")
         entry = ctx.session.file_of(run)
+        with drawing:
+            if run.plugin.get("run"):
+                made = draw_unfinished(run, body)
+                ctx.save_project(entry)
+                return {"file": entry.summary(ctx.session), "dataset_id": made.id}
         polar = entry.path / settings["run"] / "polar.npy"
         if not polar.is_file():
             raise HTTPException(404, f"{settings['run']}/polar.npy is missing from the project")
@@ -841,6 +1101,18 @@ def register(ctx, router, service, potential_object, item, item_file, run_under_
             ctx.session._remove(made)
             raise
         return {"file": entry.summary(ctx.session), "dataset_id": made.id}
+
+    def draw_unfinished(run, body: AddDetector):
+        """An image of a run still under way (or interrupted): the frames it
+        has begun, the mean of their phonon configurations so far; the rest
+        are empty. It follows the run from then on (``catch_up``)."""
+        try:
+            stack = blank(run, integrated(run, body.limits(), unfinished_frames(run)))
+        except engine.ServiceError as e:
+            raise HTTPException(502, str(e))
+        made = add_images(run, [stack.reshape(-1, *stack.shape[2:])], [body], run.plugin["settings"]["scan_sampling"])[0]
+        redrawn(made)
+        return made
 
     def stem_image(dataset_id: str):
         """An image a STEM run made (not one processed from it)."""

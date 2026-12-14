@@ -2,7 +2,8 @@
 
 A run is written to ``runs/.tmp-<id>`` while it computes, and becomes
 ``runs/<id>`` (with ``settings.json`` and ``manifest.json``) only when it has
-finished, so a cancelled or failed run leaves no result behind.
+finished, so a cancelled or failed run leaves no result behind. One that can be
+resumed is in ``runs/<id>`` from its start, with what it has done so far.
 """
 
 from __future__ import annotations
@@ -148,10 +149,10 @@ def max_semiangle(energy_kv: float, sampling: float) -> float:
     return wavelength(energy_kv) / (2 * sampling) * ANTIALIAS * 1000
 
 
-def new_run(project: Path) -> tuple[str, Path]:
-    """A new run's id and its temporary folder."""
+def new_run(project: Path, keep: bool = False) -> tuple[str, Path]:
+    """A new run's id and its temporary folder (``keep``: its final one)."""
     run_id = uuid.uuid4().hex[:10]
-    folder = project / "runs" / f"{TMP_PREFIX}{run_id}"
+    folder = project / "runs" / (run_id if keep else f"{TMP_PREFIX}{run_id}")
     folder.mkdir(parents=True)
     return run_id, folder
 
@@ -164,10 +165,14 @@ def clear_unfinished(project: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def finish_run(folder: Path, run_id: str, settings: dict, manifest: dict) -> Path:
-    """Write the run's records and give it its final folder."""
+def write_records(folder: Path, settings: dict, manifest: dict) -> None:
     (folder / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def finish_run(folder: Path, run_id: str, settings: dict, manifest: dict) -> Path:
+    """Write the run's records and give it its final folder."""
+    write_records(folder, settings, manifest)
     (folder / "request.json").unlink(missing_ok=True)
     final = folder.parent / run_id
     folder.rename(final)

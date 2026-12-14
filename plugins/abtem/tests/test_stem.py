@@ -55,8 +55,12 @@ if sys.argv[-1] == "serve":
         message = json.loads(line)
         request = message["request"]
         SEEN.write_text(json.dumps(message))
-        if message["command"] == "stem-integrate":
-            p = np.load(request["polar"])
+        if message["command"] == "stem-integrate" and request.get("segmented"):
+            p = np.stack([np.load(pathlib.Path(request["pieces"], "pieces", f"{{k:04d}}-0001.npy")) for k in request["frames"]])
+            out = encode([p[..., r, s] for r in range(p.shape[-2]) for s in range(p.shape[-1])])
+        elif message["command"] == "stem-integrate":
+            p = np.load(request["polar"]) if "polar" in request else np.stack(
+                [np.load(pathlib.Path(request["pieces"], "pieces", f"{{k:04d}}-0001.npy")) for k in request["frames"]])
             out = encode([p[..., int(i):int(o)].sum(axis=-1) for i, o in request["limits"]])
         elif message["command"] == "ctf":
             array = np.zeros((4, 4), np.complex64)
@@ -98,11 +102,33 @@ def swept(a):
     return np.stack([(c + 1) * a for c in range(len(request["lenses"]))]) if sweep else a
 
 
+
+def scans(a, **scan):
+    # Each combination's scan kept as it is made, those kept before not made again. At 97 kV
+    # the worker stops for good after two new ones, as long as some are left.
+    if not request.get("resumable"):
+        return
+    (folder / "pieces").mkdir(exist_ok=True)
+    (folder / "scan.json").write_text(json.dumps({{
+        "shape": list(a.shape[1:]), "scan_sampling": [0.2, 0.3], "scan_extent": [0.6, 0.6], "positions": X * Y, "gpts": [4, 3], "abtem": "1.0.11", **scan}}))
+    new = 0
+    for c, one in enumerate(a):
+        file = folder / "pieces" / f"{{c:04d}}-0001.npy"
+        if file.exists():
+            continue
+        if new == 2 and request["energy"] == 97e3:
+            time.sleep(60)
+        np.save(file, one)
+        new += 1
+        print(json.dumps({{"progress": (c + 1) / len(a), "piece": [c, 1]}}), flush=True)
+
+
 if request.get("detector") == "segmented":
     seg = request["segmented"]
     n = seg["rings"] * seg["segments"]
     # Segment k holds k + 1 everywhere (so tests can tell them apart).
     segments = np.stack([np.full((X, Y), k + 1, np.float32) for k in range(n)], axis=-1).reshape(X, Y, seg["rings"], seg["segments"])
+    scans(swept(segments))
     np.save(folder / "segments.npy", swept(segments))
     np.save(folder / "images.npy", np.stack([swept(np.full((X, Y), k + 1, np.float32)) for k in range(n)]))
     print(json.dumps({{"result": {{
@@ -122,6 +148,7 @@ if request.get("detector") == "pixelated":
     }}}}))
     sys.exit()
 p = swept(polar())
+scans(p, step=1.0, max_angle=131.0)
 np.save(folder / "polar.npy", p)
 images = [p[..., int(d["inner"]):int(d["outer"])].sum(axis=-1) for d in request.get("detectors", [])]
 if images:
@@ -1230,3 +1257,192 @@ def test_real_abtem_swept_scan_matches_one_scan_per_combination(tmp_path, monkey
         np.testing.assert_array_equal(swept[3], post(tmp_path / "image.npy", seed=5 + 3 * 7919, source_size=0.3))
     finally:
         service.close()
+
+
+# --- Runs with a sweep are interrupted and resumed ------------------------------------------------------------------
+
+
+def _until(client, run_id, done):
+    """The unfinished run once ``done`` of its scans are made."""
+    t0 = time.time()
+    while True:
+        run = client.app.state.session.datasets[run_id]
+        if sum(run.plugin["run"]["frames"]) >= done and run.plugin["run"]["state"] == "running":
+            return run
+        assert time.time() - t0 < 20, run.plugin["run"]
+        time.sleep(0.01)
+
+
+def _ended(client, job_id):
+    t0 = time.time()
+    while client.app.state.jobs.jobs[job_id].active:
+        assert time.time() - t0 < 20
+        time.sleep(0.01)
+    return client.app.state.jobs.jobs[job_id]
+
+
+def _start_slow(client, potential, **extra):
+    """A run of 6 combinations at 97 kV (the worker stops after two new ones): its job and id."""
+    r = client.post(_url(potential), json={"ctf": _swept_ctf(client, energy_kv=97), **extra})
+    assert r.status_code == 200, r.text
+    run = next(d for d in r.json()["file"]["datasets"] if (d["plugin"] or {}).get("item") == "stem")
+    return r.json(), run
+
+
+def _haadf(client, run_id):
+    r = client.post(f"/api/plugins/abtem/stems/{run_id}/detectors", json={"name": "HAADF", "inner": 90, "outer": 130})
+    assert r.status_code == 200, r.text
+    return client.app.state.session.datasets[r.json()["dataset_id"]]
+
+
+def test_a_swept_run_is_interrupted_resumed_and_finished(setup):
+    client, potential, project, _ = setup
+    job, run = _start_slow(client, potential)
+    # In the project from its start, with its plan.
+    assert job["resumable"] and run["parent_id"] == potential and run["plugin"]["run"]["frames"] == [0] * 6 and run["plugin"]["run"]["configs"] == 1
+    stem_url = f"/api/plugins/abtem/stems/{run['id']}"
+    live = _until(client, run["id"], 2)
+    assert live.plugin["settings"]["max_angle"] == 131 and live.plugin["run"]["seconds"] > 0
+    assert client.post(f"{stem_url}/resume").status_code == 409  # under way
+
+    # An image made now: the frames done; the others are empty, and drawn as they are made.
+    image = _haadf(client, run["id"])
+    assert [float(f[0, 0]) for f in image.signal.data[:2]] == pytest.approx([40 * 101, 2 * 40 * 101]) and np.isnan(image.signal.data[2:]).all()
+    assert image.plugin["recontrast"] and image.plugin["stack"]["sweep"] == run["plugin"]["settings"]["sweep"]
+
+    r = client.post(f"{stem_url}/interrupt")
+    shown = next(d for d in r.json()["file"]["datasets"] if d["id"] == run["id"])
+    assert shown["plugin"]["run"]["state"] == "interrupted" and shown["plugin"]["run"]["frames"] == [1, 1, 0, 0, 0, 0]
+    assert _ended(client, job["id"]).status == "cancelled"
+    assert (project / run["plugin"]["settings"]["run"] / "request.json").is_file()
+
+    rev = image.data_rev
+    second = client.post(f"{stem_url}/resume").json()
+    _until(client, run["id"], 4)
+    client.post(f"{stem_url}/interrupt")
+    _ended(client, second["id"])
+    assert image.data_rev > rev and not np.isnan(image.signal.data[:4]).any() and np.isnan(image.signal.data[4:]).all()
+
+    done = _wait(client, client.post(f"{stem_url}/resume").json())
+    assert done["status"] == "done", done["error"]
+    finished = client.app.state.session.datasets[run["id"]]
+    folder = project / finished.plugin["settings"]["run"]
+    assert "run" not in finished.plugin and "recontrast" not in image.plugin
+    assert [float(f[0, 0]) for f in image.signal.data] == pytest.approx([(k + 1) * 40 * 101 for k in range(6)])
+    assert sorted(x.name for x in folder.iterdir()) == ["manifest.json", "polar.npy", "settings.json"]
+    assert json.loads((folder / "settings.json").read_text())["energy_kv"] == 97
+    assert client.post(f"{stem_url}/resume").status_code == 409 and client.post(f"{stem_url}/interrupt").status_code == 409
+
+
+def test_a_run_goes_on_after_the_app_was_closed(setup):
+    client, potential, project, _ = setup
+    job, run = _start_slow(client, potential)
+    _until(client, run["id"], 1)
+    _haadf(client, run["id"])  # saves the project
+    _until(client, run["id"], 2)
+    client.app.state.session.close_file(run["file_id"])
+    client.app.state.jobs.cancel(job["id"])
+    _ended(client, job["id"])
+
+    again = Session()
+    open_project(again, project / "project.hspy")
+    reopened = TestClient(create_app(again, plugins=[abtem]))
+    assert again.datasets[run["id"]].plugin["run"]["state"] == "interrupted"
+    # What was done since the project was saved is found in the run's folder.
+    again.datasets[run["id"]].plugin["run"]["frames"] = [1, 0, 0, 0, 0, 0]
+    caught = reopened.post(f"/api/plugins/abtem/stems/{run['id']}/catch-up").json()
+    assert caught["file"] and again.datasets[run["id"]].plugin["run"]["frames"] == [1, 1, 0, 0, 0, 0]
+    assert reopened.post(f"/api/plugins/abtem/stems/{run['id']}/catch-up").json() == {"file": None}
+    second = reopened.post(f"/api/plugins/abtem/stems/{run['id']}/resume").json()
+    _until(reopened, run["id"], 4)
+    reopened.post(f"/api/plugins/abtem/stems/{run['id']}/interrupt")
+    _ended(reopened, second["id"])
+    assert _wait(reopened, reopened.post(f"/api/plugins/abtem/stems/{run['id']}/resume").json())["status"] == "done"
+    image = next(d for d in again.datasets.values() if d.parent_id == run["id"])
+    assert [float(f[0, 0]) for f in image.signal.data] == pytest.approx([(k + 1) * 40 * 101 for k in range(6)])
+
+
+def test_deleting_an_unfinished_run_stops_it_and_undo_brings_it_back_interrupted(setup):
+    client, potential, project, _ = setup
+    job, run = _start_slow(client, potential)
+    live = _until(client, run["id"], 2)
+    session = client.app.state.session
+    token = session.delete_dataset(live)
+    client.app.state.jobs.cancel(job["id"])
+    _ended(client, job["id"])
+    session.undo(token)
+    assert session.datasets[run["id"]].plugin["run"]["state"] == "interrupted"
+    assert (project / run["plugin"]["settings"]["run"] / "pieces").is_dir()
+
+
+def test_a_failed_swept_run_can_be_resumed(setup):
+    client, potential, _, _ = setup
+    r = client.post(_url(potential), json={"ctf": _swept_ctf(client, energy_kv=99)}).json()
+    assert _ended(client, r["id"]).status == "failed"
+    run = next(d for d in client.app.state.session.datasets.values() if (d.plugin or {}).get("item") == "stem")
+    assert run.plugin["run"]["state"] == "interrupted" and run.plugin["run"]["error"] == "worker failed on purpose"
+    # Nothing done yet: no image, and no run in its place.
+    assert client.post(f"/api/plugins/abtem/stems/{run.id}/detectors", json={"name": "BF", "inner": 0, "outer": 20}).status_code == 409
+
+
+def test_a_segmented_runs_stack_fills_while_it_runs(setup):
+    client, potential, _, _ = setup
+    seg = {"inner": 10, "outer": 40, "rings": 2, "segments": 4, "rotation": 45}
+    job, run = _start_slow(client, potential, detector="segmented", segmented=seg)
+    _until(client, run["id"], 2)
+    client.post(f"/api/plugins/abtem/stems/{run['id']}/interrupt")
+    _ended(client, job["id"])
+    stack = next(d for d in client.app.state.session.datasets.values() if d.parent_id == run["id"])
+    n = 8
+    assert stack.signal.data.shape[0] == 6 * n
+    # Frames [combination, segment]: segment k of combination c holds (c + 1)(k + 1).
+    assert [float(f[0, 0]) for f in stack.signal.data[: 2 * n]] == [(c + 1) * (k + 1) for c in range(2) for k in range(n)]
+    assert np.isnan(stack.signal.data[2 * n:]).all()
+
+
+def test_real_abtem_resumed_scan_is_the_whole_one(tmp_path):
+    """Stopped after each scan and gone on with, a run's data is an uninterrupted one's."""
+    import subprocess
+
+    if not (engine.DEFAULT_ENV / engine.READY).is_file():
+        pytest.skip("abTEM is not installed")
+    import ase.io
+    from ase.build import bulk
+
+    ase.io.write(tmp_path / "model.extxyz", bulk("Si", cubic=True), format="extxyz")
+    lens = {"semiangle": 20, "cs": 0, "c5": 0, "c12": 0, "phi12": 0}
+
+    def request(name, algorithm, **extra):
+        folder = tmp_path / f"{name}-{algorithm}"
+        folder.mkdir()
+        (folder / "request.json").write_text(json.dumps({
+            "gpts": [28, 28], "slice_thickness": 1.0, "parametrization": "lobato", "projection": "infinite",
+            "phonon_configs": 2, "phonon_sigma": 0.1, "phonon_seed": 0, "model": str(tmp_path / "model.extxyz"), "folder": str(folder),
+            "energy": 200e3, "tile": [2, 2], "start": [0, 0], "end": [0.5, 0.5], "scan_sampling": 0.7, "detector": "annular", "step": 1,
+            "algorithm": algorithm, "interpolation": 1, "workers": 1, "lenses": [{**lens, "defocus": 0}, {**lens, "defocus": 40}], **extra,
+        }))
+        return folder
+
+    def compute(folder, pieces=None):
+        """Run the worker, killed once it has made ``pieces`` more; those it made."""
+        process = subprocess.Popen(
+            [str(engine.python_path(engine.DEFAULT_ENV)), "-I", str(engine.WORKER), "stem", str(folder / "request.json")],
+            stdout=subprocess.PIPE, text=True,
+        )
+        made = []
+        for line in process.stdout:
+            message = json.loads(line)
+            if "piece" in message:
+                made.append(message["piece"])
+                if len(made) == pieces:
+                    process.kill()
+        process.stdout.close()
+        assert process.wait() == 0 or pieces
+        return made
+
+    for algorithm in ("multislice", "prism"):
+        whole, resumed = request("whole", algorithm), request("resumed", algorithm, resumable=True)
+        compute(whole)
+        # Scan by scan: every focus of a configuration, then the next one.
+        assert compute(resumed, 1) == [[0, 1]] and compute(resumed, 2) == [[1, 1], [0, 2]] and compute(resumed) == [[1, 2]]
+        np.testing.assert_allclose(np.load(resumed / "polar.npy"), np.load(whole / "polar.npy"), rtol=1e-4, atol=1e-9)

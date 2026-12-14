@@ -10,6 +10,7 @@ import {
 import { useLayers } from "../state/layers";
 import { useDisplay } from "../state/display";
 import { useUi } from "../state/ui";
+import { usePlugins } from "../plugins/host";
 import { isColour, swatchBackground } from "../viewer/colormaps";
 import { allowsProcess, datasetTooltip, isBackgroundRemoved, isDeconvolved, isLineScan, isThickness, isWindowMap, isZlpShift, kindLabel, shapeLabel } from "../format";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
@@ -108,6 +109,7 @@ export function DatasetList() {
   // Propagating a change: the triangles, the path drawn red, the dialog.
   const propagation = usePropagate(allDatasets(files));
   const exportFormats = useExportFormats();
+  const pluginMenus = usePlugins((s) => s.datasetMenus);
   // Link groups: candidates for the right-clicked EELS spectrum image.
   const [partners, setPartners] = useState<EelsPartner[] | null>(null);
   const menuId = menu?.d.eels ? menu.d.id : null;
@@ -265,6 +267,7 @@ export function DatasetList() {
             {isColourMap(d) && <ColourDot d={d} />}
             <LinkGlyph d={d} files={files} colour={colourOf.get(d.id)} dpc={tree.dpcLinked.get(d.id)} />
             <StackGlyph d={d} />
+            <RunGlyph d={d} />
             {titleOf(d)}
           </span>
           <span className="dataset-shape">{shapeLabel(d)}</span>
@@ -284,6 +287,7 @@ export function DatasetList() {
             {isColourMap(d) && <ColourDot d={d} />}
             <LinkGlyph d={d} files={files} colour={colourOf.get(d.id)} dpc={tree.dpcLinked.get(d.id)} />
             <StackGlyph d={d} />
+            <RunGlyph d={d} />
             {titleOf(d)}
           </span>
           <span className="dataset-shape">{shapeLabel(d)}</span>
@@ -435,6 +439,7 @@ export function DatasetList() {
           y={menu.y}
           onClose={() => setMenu(null)}
           items={[
+            ...pluginMenus.flatMap((items) => items(menu.d)),
             { label: "Rename…", onSelect: () => setRenaming(menu.d.id) },
             ...eelsItems(menu.d, partners, files),
             ...(menu.d.kind === "stack" && allowsProcess(menu.d, "align") ? [{ label: "Align frames…", onSelect: () => openAlignment(menu.d) }] : []),
@@ -504,8 +509,28 @@ function eelsItems(d: DatasetSummary, partners: EelsPartner[] | null, files: Fil
   return items;
 }
 
-/** Chain mark on a spectrum image that is linked with others, or on one of
- * a segmented detector's images (``dpc``: the images it is linked with). */
+/** A run that isn't finished, before its title: under way, a ring filled as
+ * far as it is, around a play mark; interrupted, a pause mark in a plain ring. */
+function RunGlyph({ d }: { d: DatasetSummary }) {
+  const run = d.plugin?.run;
+  if (!run) return null;
+  const total = run.frames.length * run.configs;
+  const part = total ? run.frames.reduce((a, b) => a + b, 0) / total : 0;
+  const stopped = run.state === "interrupted";
+  const text = `${{ queued: "Waiting to run", running: "Running", interrupted: "Interrupted" }[run.state]}, ${Math.floor(part * 100)}% done`;
+  return (
+    <span className={`link-glyph run-glyph ${run.state}`} title={`${text}. Right-click to ${stopped ? "resume" : "interrupt"}`} role="img" aria-label={text}>
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.5">
+        <circle className="run-track" cx="7" cy="7" r="6" />
+        {!stopped && <circle cx="7" cy="7" r="6" pathLength="100" strokeDasharray={`${part * 100} 100`} transform="rotate(-90 7 7)" />}
+        {stopped
+          ? <path d="M5.5 4.8v4.4M8.5 4.8v4.4" strokeLinecap="round" />
+          : <path d="M5.6 4.4 9.6 7l-4 2.6Z" fill="currentColor" stroke="none" />}
+      </svg>
+    </span>
+  );
+}
+
 /** A small pile of frames next to a stack's title. */
 function StackGlyph({ d }: { d: DatasetSummary }) {
   if (d.kind !== "stack") return null;
@@ -520,6 +545,8 @@ function StackGlyph({ d }: { d: DatasetSummary }) {
   );
 }
 
+/** Chain mark on a spectrum image that is linked with others, or on one of
+ * a segmented detector's images (``dpc``: the images it is linked with). */
 function LinkGlyph({
   d, files, colour, dpc,
 }: { d: DatasetSummary; files: FileSummary[]; colour?: number; dpc?: string[] }) {

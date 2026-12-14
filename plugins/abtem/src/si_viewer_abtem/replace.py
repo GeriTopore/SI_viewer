@@ -40,6 +40,8 @@ def swap(session, old, new) -> None:
     if they aren't the same kind of object in the same project."""
     if old.id == new.id or old.file_id != new.file_id or _kind(old, False) != _kind(new, False) or not (old.plugin or {}).get("id"):
         raise ValueError("Only a copy of the same kind of object, in the same project, can replace it")
+    if old.plugin.get("run") or new.plugin.get("run"):
+        raise ValueError("An unfinished run can't be replaced, nor replace another")
     ancestor = new
     while ancestor is not None:
         if ancestor.id == old.id:

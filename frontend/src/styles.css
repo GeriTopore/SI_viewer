@@ -3123,6 +3123,19 @@ button.primary:disabled {
   color: var(--muted);
 }
 
+/* A run that isn't finished: under way (its ring fills), or interrupted */
+.run-glyph {
+  vertical-align: -3px;
+}
+
+.run-glyph.running {
+  color: var(--accent);
+}
+
+.run-glyph:not(.interrupted) .run-track {
+  opacity: 0.3;
+}
+
 /* Box around a linked EELS pair (two file blocks, or two rows of one file) */
 .pair-box {
   position: relative;

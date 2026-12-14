@@ -9,7 +9,7 @@ import { GB, gb, useSettings } from "../state/settings";
 import { useUi, type BottomTab, type BrowserPick } from "../state/ui";
 import { useViewRects, type PluginViewRect, type ViewRect } from "./viewRects";
 import { useImagePreviews, type ImagePreview } from "./imagePreviews";
-import { ContextMenu } from "../components/ContextMenu";
+import { ContextMenu, type MenuItem } from "../components/ContextMenu";
 import { pluginIcons } from "../components/ProcessIcons";
 import { openProcess } from "../components/ProcessLink";
 
@@ -97,6 +97,10 @@ export interface PluginHost {
   /** Shown under the plugin's name in the Settings window. */
   addSettings: (render: () => ReactNode) => void;
   addInfoSection: (section: PluginInfoSection) => void;
+  /** Entries for the right-click menu of a dataset's row ([] for none), before the app's. */
+  addDatasetMenu: (items: (d: DatasetSummary) => MenuItem[]) => void;
+  /** Show a short message. */
+  notify: (message: string) => void;
   /** Keep the datasets ``test`` picks out of the dataset pane (shown through another, e.g. a CTF's PSF). */
   addUnlisted: (test: (d: DatasetSummary) => boolean) => void;
   /** List this plugin's datasets with ``label`` each as an object of its own
@@ -180,11 +184,12 @@ interface PluginsState {
   viewRects: PluginViewRect[];
   settings: { plugin: string; render: () => ReactNode }[];
   infoSections: PluginInfoSection[];
+  datasetMenus: ((d: DatasetSummary) => MenuItem[])[];
 }
 
 export const usePlugins = create<PluginsState>(() => ({
   plugins: [], processes: [], bottomTabs: [], viewerControls: [], commands: [], projectPanels: [], itemViews: [], viewRects: [], settings: [],
-  infoSections: [],
+  infoSections: [], datasetMenus: [],
 }));
 
 const pickPath = (pick: Omit<BrowserPick, "resolve">) =>
@@ -223,6 +228,7 @@ export async function runCommand(command: PluginCommand) {
 
 async function runJob(path: string, body: unknown, onUpdate?: (job: JobSummary) => void) {
   const job = await request<JobSummary>(path, { method: "POST", body: JSON.stringify(body) });
+  if (job.file) useDatasets.getState().replaceFile(job.file);
   return followPluginJob(job, onUpdate);
 }
 
@@ -253,6 +259,7 @@ export async function loadPlugins() {
     const projectPanels: PluginsState["projectPanels"] = [];
     const itemViews: PluginsState["itemViews"] = [];
     const infoSections: PluginInfoSection[] = [];
+    const datasetMenus: PluginsState["datasetMenus"] = [];
     const viewRects: PluginViewRect[] = [];
     const settings: PluginsState["settings"] = [];
     try {
@@ -272,6 +279,8 @@ export async function loadPlugins() {
         addItemView: (v: PluginItemView) => itemViews.push({ ...v, plugin: plugin.id }),
         addSettings: (render: () => ReactNode) => settings.push({ plugin: plugin.id, render }),
         addInfoSection: (s: PluginInfoSection) => infoSections.push({ ...s, id: `plugin:${plugin.id}:${s.id}` }),
+        addDatasetMenu: (items) => datasetMenus.push(items),
+        notify: (message) => useLayers.getState().notify(message),
         addUnlisted: (test) => useUnlisted.setState((s) => ({ tests: [...s.tests, test] })),
         addObjectLabel: (label: string) => objectLabels.add(label),
         pickPath,
@@ -320,6 +329,7 @@ export async function loadPlugins() {
       viewRects: [...s.viewRects, ...viewRects],
       settings: [...s.settings, ...settings],
       infoSections: [...s.infoSections, ...infoSections],
+      datasetMenus: [...s.datasetMenus, ...datasetMenus],
     }));
   }
 }

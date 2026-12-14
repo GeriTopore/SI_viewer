@@ -111,6 +111,12 @@ const lensSummary = (s) => {
 };
 // A detector's badge colour: its name's own, or the generic one (as the run's images get).
 const badgeOf = (name) => STEM_BADGES[DETECTORS.some((p) => p.name === name) ? name.toLowerCase() : "detector"];
+/** A time left (s) in words: "40 s", "12 min", "2 h 5 min". */
+const timeText = (s) => {
+  const min = Math.round(s / 60);
+  return s < 60 ? `${Math.round(s)} s` : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
+};
+
 const wavelength = (kv) => 12.39842 / Math.sqrt(kv * (2 * 510.99895 + kv));
 const num = (x, digits = 4) => String(+Number(x).toFixed(digits));
 const size = (bytes) => {
@@ -677,7 +683,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
       gpuProblem && h("p", { className: "model-warning small" }, gpuProblem),
       error && h("p", { className: "model-warning small" }, error),
       active
-        ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id) }, "Cancel")
+        ? h("button", { className: "secondary", disabled: !job.id, onClick: () => host.cancelJob(job.id), title: job.resumable ? INTERRUPT_TIP : undefined }, job.resumable ? "Interrupt" : "Cancel")
         : done
           ? editButtons({ update: () => go(target.id), copy: () => go(null), cancel: done, valid: valid && !!engine?.installed && !gpuMissing })
           : h("button", { className: "primary", disabled: !valid || !engine?.installed || gpuMissing, onClick: () => go(null) }, "Scan"));
@@ -707,7 +713,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
    * images are of now), then the ones to make. */
   function GenerateImage({ d, initial, done, target }) {
     const s = d.plugin.settings;
-    const top = Math.floor(s.max_angle);
+    // (A run just begun doesn't have its data's limits yet.)
+    const top = Math.floor(s.max_angle ?? 0);
     const [existing, setExisting] = React.useState([]);
     // The detectors to make: {id, name, preset, inner, outer}; an angle not
     // typed (null) follows the preset. Kept per run while the page is open.
@@ -776,6 +783,7 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
         setBusy(false);
       }
     };
+    if (!top) return h("p", { className: "muted small" }, "Ready once its first scan is done");
     return h("div", { className: "engine-form model-form" },
       h(DetectorList, { fixed: done ? [] : existing, rows: pending, setRows, top, disabled: busy, single: !!done }),
       detectorWarnings(pending, `${top} mrad in this run`),
@@ -1045,6 +1053,58 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     return h(PostProcess, { d: source, initial: d.plugin.settings.post, done, target: d });
   }
 
+  const isUnfinished = (d) => d.plugin?.id === "abtem" && !!d.plugin.run;
+  // An image of a run that isn't finished: its frames fill as they are made.
+  const isPartial = (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !!d.plugin.recontrast;
+  const INTERRUPT_TIP = "Keeps every scan done; only the current one is lost";
+
+  /** ``change``: "interrupt" or "resume" the unfinished run ``d``. */
+  async function changeRun(d, change) {
+    try {
+      const r = await host.request(`${API}/stems/${d.id}/${change}`, { method: "POST" });
+      if (r.file) host.updateFile(r.file);
+    } catch (e) {
+      host.notify(`Could not ${change} ${d.title}: ${e.message}`);
+    }
+  }
+
+  /** How far the run ``d`` (or the one image ``d`` is of) is, and its Interrupt or Resume. */
+  function RunSection({ d }) {
+    const parent = host.useDataset(d.parent_id);
+    const shown = host.useShownFrame(d.id);
+    const run = isUnfinished(d) ? d : parent;
+    const state = run && run.plugin?.run;
+    const interrupted = state?.state === "interrupted";
+    // Its folder can hold more than the project saved (the app closed during the run).
+    React.useEffect(() => {
+      if (!interrupted) return;
+      host.request(`${API}/stems/${run.id}/catch-up`, { method: "POST" })
+        .then((r) => { if (r.file) host.updateFile(r.file); }).catch(() => undefined);
+    }, [run?.id, interrupted]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!state) return null;
+    const { frames, configs, seconds } = state;
+    const total = frames.length * configs;
+    const done = frames.reduce((a, b) => a + b, 0);
+    // An image's frames: each combination's, for every combination of its detector (or segment).
+    const perScan = d === run ? 0 : (d.navigation_shape[0] ?? 0) / frames.length;
+    const here = perScan ? frames[Math.floor(shown / perScan)] : undefined;
+    return h("section", null,
+      h("div", { className: "section-header" }, h("h3", null, "Run")),
+      h("dl", { className: "props" },
+        infoRow("Status", { queued: "Waiting to run", running: "Running", interrupted: "Interrupted" }[state.state]),
+        infoRow("Scans done", `${done} of ${total}`),
+        configs > 1 && infoRow("Frames", `${frames.filter((n) => n === configs).length} of ${frames.length} finished`),
+        here !== undefined && infoRow("This frame", here === configs ? "Finished" : here ? `${here} of ${configs} configurations` : "Not scanned yet"),
+        seconds > 0 && done < total && infoRow("Time left", `≈ ${timeText(seconds * (total - done))}`)),
+      state.error && h("p", { className: "model-warning small" }, state.error),
+      h("div", { style: { display: "flex", gap: 8, marginTop: 8 } }, interrupted
+        ? h("button", { className: "primary", onClick: () => changeRun(run, "resume") }, "Resume")
+        : h("button", { className: "secondary", onClick: () => changeRun(run, "interrupt"), title: INTERRUPT_TIP }, "Interrupt"),
+        // Its annular detectors' images can be made already, and fill as the run goes on.
+        d === run && d.plugin.settings.max_angle
+          && h("button", { className: "secondary", onClick: () => host.openProcess("plugin:abtem:stem-detector"), title: "The scans done so far; it fills as the run goes on" }, "Generate image…")));
+  }
+
   function StemInfo({ d }) {
     const s = d.plugin.settings;
     const [lx, ly] = s.scan_extent;
@@ -1074,18 +1134,18 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
         row("Scan", `${num(s.start[0], 3)}–${num(s.end[0], 3)} × ${num(s.start[1], 3)}–${num(s.end[1], 3)} of the cell`),
         row("Sampling", `${s.scan_sampling.map((x) => num(x, 3)).join(" × ")} Å`),
         row("Positions", `${s.gpts.join(" × ")} · ${num(lx, 2)} × ${num(ly, 2)} Å`),
-        !s.detector || s.detector === "annular" ? row("Polar data", `${s.bins} bins of ${s.step} mrad`) : null,
+        (!s.detector || s.detector === "annular") && s.bins ? row("Polar data", `${s.bins} bins of ${s.step} mrad`) : null,
         s.detector === "pixelated"
           ? row("Detector", `Pixelated 0–${num(s.pixelated.max_angle, 3)} mrad, ${s.pattern_shape.join(" × ")} · ${s.angular_sampling.map((x) => num(x, 3)).join(" × ")} mrad`)
           : s.detector === "segmented"
           ? row("Detector", `Segmented ${num(s.segmented.inner, 3)}–${num(s.segmented.outer, 3)} mrad, ${s.segmented.rings} × ${s.segmented.segments}, ${num(s.segmented.rotation, 3)}°`,
             "Rings × segments per ring; segment A from the rotation, counter-clockwise from +kx")
-          : row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
+          : s.max_angle && row("Scattering kept", `0–${Math.floor(s.max_angle)} mrad`, "Any annulus within it: Generate image"),
         (!s.detector || s.detector === "annular") && row("Detectors", detectors.length ? detectors.map((x) => `${x.name} ${angleText(x, "inner")}–${angleText(x, "outer")}`).join(", ") : "None"),
         row("Potential", `${s.potential.sampling} Å · ${s.potential.slice_thickness} Å slices`),
         row("Algorithm", s.algorithm === "prism" ? `PRISM, interpolation ${s.interpolation}` : "Multislice"),
         s.device === "gpu" && row("Run on", "GPU"),
-        row("abTEM", s.abtem),
+        s.abtem && row("abTEM", s.abtem),
         row("Folder", s.run)));
   }
 
@@ -1109,8 +1169,8 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
 
   host.addProcess({
     id: "stem-post", title: "Source size and noise", tip: "Interpolate, blur by the source size and add shot noise to this STEM image", section: "Simulation",
-    // Only on what the simulation made: processed images (older ones have ``from``) are plain images.
-    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !d.plugin.settings.from,
+    // Only on what the simulation made: processed images (older ones have ``from``) are plain images. Once its run is finished.
+    applies: (d) => d.plugin?.id === "abtem" && d.plugin.settings?.result === "stem-image" && !d.plugin.settings.from && !isPartial(d),
     render: (d) => h(PostProcess, { key: d.id, d }),
   });
 
@@ -1120,11 +1180,23 @@ export function activateStem(host, { useProjectCtfs, ctfLabel, ParamsSection, ed
     render: (d) => h(StemInfo, { key: d.id, d }),
   });
 
+  // A run with a sweep while it isn't finished: interrupted and resumed from its row's menu and the Info tab.
+  host.addDatasetMenu((d) => (!isUnfinished(d) ? []
+    : d.plugin.run.state === "interrupted"
+      ? [{ label: "Resume", onSelect: () => changeRun(d, "resume") }]
+      : [{ label: "Interrupt", title: INTERRUPT_TIP, onSelect: () => changeRun(d, "interrupt") }]));
+
+  host.addInfoSection({
+    id: "stem-run",
+    applies: (d) => isUnfinished(d) || isPartial(d),
+    render: (d) => h(RunSection, { d }),
+  });
+
   // The parameters on the Info tab, edited there: a run, an annular detector's image (not a Segments stack's), a processed image.
   host.addInfoSection({
     id: "stem",
     applies: (d) => d.plugin?.id === "abtem" && d.plugin.item === "stem",
-    render: (d) => h(ParamsSection, { locked: stemRows(d.plugin.settings), form: (done) => h(StemEdit, { d, done }) }),
+    render: (d) => h(ParamsSection, { locked: stemRows(d.plugin.settings), form: !isUnfinished(d) && ((done) => h(StemEdit, { d, done })) }),
   });
 
   host.addInfoSection({

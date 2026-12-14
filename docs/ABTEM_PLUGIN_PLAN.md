@@ -470,6 +470,24 @@ Each phase ends with something usable.
   and/or `dose` (axes after the input's); post-processing a stack processes each
   frame (noise seed + 7919 · frame). Code: `stem.py`, `worker/stem.py`,
   `stem.js`, `tests/test_stem.py`.
+  **Interrupt and resume** (2026-12-14): a run with a sweep is in the project
+  from its start, in `runs/<id>` with its `request.json` and
+  `plugin["run"]` = {state: queued | running | interrupted, frames: [phonon
+  configurations done of each combination], configs, seconds per scan, error,
+  job}; that key is gone once it is finished. The worker (`"resumable"` in the
+  request) goes configuration by configuration and, in each, lens by lens, and
+  saves each lens's running sum after every scan
+  (`pieces/<lens>-<configurations>.npy`, renamed into place): what is there
+  isn't computed again, so an interruption costs the current scan, and the
+  phonon seeds make the result the uninterrupted one's. A `lock` file lets one
+  process at a time compute a run. Routes `POST /stems/{id}/interrupt`,
+  `/resume` and `/catch-up` (after the app was closed during it: its images up
+  to what the folder holds). Images made meanwhile (Generate image; a
+  segmented run's stack by itself) have empty (NaN) frames for the scans not
+  begun, and are redrawn after every scan. The row's icon, its right-click
+  entries (core `host.addDatasetMenu`), the Info tab's *Run* section and the
+  job list interrupt or resume. Not for single scans or pixelated detectors.
+  Core: `submit_process(on_message, on_end, resumable)`, `Job.changes`.
   **Segment stack:** a segmented run makes one *Segments* stack ("Segments
   1 × 4, 0–20 mrad") instead of an image per segment: frames
   [combination …, segment], the segment axis last (`param` "segment", with

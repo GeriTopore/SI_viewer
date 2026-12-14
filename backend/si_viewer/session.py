@@ -204,6 +204,7 @@ class Dataset:
     curve_fits: object | None = field(default=None, repr=False)
     curve_fits_version: tuple = ()
     # A plugin's result: {"id": plugin id, "settings": {...}}; saved with projects.
+    # ``run``, while it is unfinished: {"state": queued | running | interrupted, …}.
     plugin: dict | None = None
     # Bumped whenever the data is recomputed, so clients refresh caches.
     revision: int = 0

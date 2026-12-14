@@ -8,8 +8,7 @@ import { Chevron } from "./Icons";
 const POLL_BUSY = 700;
 const POLL_IDLE = 4000;
 
-const running = (status: JobSummary["status"] | undefined) => status === "queued" || status === "running";
-const active = (j: JobSummary) => running(j.status);
+const active = (j: JobSummary) => j.status === "queued" || j.status === "running";
 
 /** Background jobs (fitting every pixel, alignments, background removal…):
  * a folder tab on the window's bottom edge at the left ("Jobs", with the
@@ -19,7 +18,7 @@ const active = (j: JobSummary) => running(j.status);
 export function JobsFlap() {
   const [open, setOpen] = useState(false);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const seen = useRef(new Map<string, JobSummary["status"]>());
+  const seen = useRef(new Map<string, JobSummary>());
   const [now, setNow] = useState(() => Date.now() / 1000);
 
   useEffect(() => {
@@ -30,10 +29,13 @@ export function JobsFlap() {
       try {
         const list = await api.listJobs(3);
         if (stopped) return;
-        // A job seen running that has now finished: bring in its results.
-        const finished = list.some((j) => !active(j) && running(seen.current.get(j.id)));
-        seen.current = new Map(list.map((j) => [j.id, j.status]));
-        if (finished) void useDatasets.getState().syncFiles();
+        // A job seen running that has now finished, or has results already: bring them in.
+        const changed = list.some((j) => {
+          const before = seen.current.get(j.id);
+          return (before && active(before) && !active(j)) || (j.changes ?? 0) > (before?.changes ?? 0);
+        });
+        seen.current = new Map(list.map((j) => [j.id, j]));
+        if (changed) void useDatasets.getState().syncFiles();
         setJobs(list);
         setNow(Date.now() / 1000);
         busy = list.some(active);
@@ -107,7 +109,7 @@ function JobRow({ job, now, onChange }: { job: JobSummary; now: number; onChange
       <div className="jobs-row-title" title={job.title}>{job.title}</div>
       {ended ? (
         <div className="jobs-row-status small">
-          {job.status === "done" ? "Done" : job.status === "failed" ? "Failed" : "Cancelled"}
+          {job.status === "done" ? "Done" : job.status === "failed" ? "Failed" : job.resumable ? "Interrupted" : "Cancelled"}
           {took !== null && job.status === "done" && ` in ${duration(took)}`}
           {ago !== null && <span className="muted"> · {duration(ago)} ago</span>}
           {job.status === "failed" && job.error && <div className="field-error">{job.error}</div>}
@@ -122,7 +124,7 @@ function JobRow({ job, now, onChange }: { job: JobSummary; now: number; onChange
               {job.status === "queued" ? "Waiting" : job.message || "Running"} {job.status === "running" && `${pct}%`}
             </span>
             <button className="link-button" onClick={() => api.cancelJob(job.id).then(onChange).catch(() => {})}>
-              Cancel
+              {job.resumable ? "Interrupt" : "Cancel"}
             </button>
           </div>
         </div>

@@ -128,6 +128,25 @@ def test_cancel_kills_the_process_and_its_children():
     _wait(lambda: not _alive(child))
 
 
+def test_a_process_passes_its_messages_on_and_tells_when_it_stops_without_a_result():
+    jobs = JobManager()
+    said, ended = [], []
+    start = lambda code: jobs.submit_process(  # noqa: E731
+        "t", "t", [sys.executable, "-c", code], on_message=lambda job, m: said.append(m), on_end=lambda job: ended.append((job.id, job.error)), resumable=True,
+    )
+    done = start("import json; print(json.dumps({'piece': 1})); print(json.dumps({'result': {}}))")
+    _wait(lambda: not done.active)
+    assert done.status == "done" and said == [{"piece": 1}, {"result": {}}] and ended == [] and done.summary()["resumable"]
+    long = start("import time; time.sleep(30)")
+    queued, failing = start("pass"), start("import sys; sys.exit('went wrong')")
+    _wait(lambda: long.status == "running")
+    jobs.cancel(queued.id)  # before it began
+    assert ended == [(queued.id, None)]
+    jobs.cancel(long.id)
+    _wait(lambda: not failing.active)
+    assert ended == [(queued.id, None), (long.id, None), (failing.id, "went wrong")]
+
+
 def test_process_jobs_do_not_block_normal_jobs():
     jobs = JobManager()
     long = jobs.submit_process("t", "long", [sys.executable, "-c", "import time; time.sleep(30)"])

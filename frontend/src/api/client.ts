@@ -4,6 +4,18 @@ export type Technique = "EDS" | "EELS";
 export type TechniqueSource = "metadata" | "dm_tag" | "energy_axis" | "user";
 
 /** A dataset made by a plugin; ``item`` when it is a tree item, not data. */
+/** An unfinished run of a plugin: a stack computed piece by piece. */
+export interface PluginRun {
+  state: "queued" | "running" | "interrupted";
+  /** The passes done of each of its stack's frames, out of ``configs``. */
+  frames: number[];
+  configs: number;
+  /** How long one pass of one frame takes (s), once known. */
+  seconds?: number;
+  /** Why it stopped, if it failed. */
+  error?: string | null;
+}
+
 export interface DatasetPlugin {
   id: string;
   item?: string;
@@ -15,6 +27,8 @@ export interface DatasetPlugin {
   /** Contrast redone whenever its data is redrawn in place (a new
    * ``data_rev``), not only on a new revision. */
   recontrast?: boolean;
+  /** A run that isn't finished: it can be interrupted and resumed. */
+  run?: PluginRun;
   /** Shown as log10 of its values unless switched (e.g. a diffraction pattern). */
   log?: boolean;
   /** What a stack's frames and projections are called. */
@@ -1357,6 +1371,12 @@ export interface JobSummary {
   created?: number;
   started?: number | null;
   finished?: number | null;
+  /** What it has done is kept: cancelling it only interrupts it. */
+  resumable?: boolean;
+  /** How many times it has changed the datasets so far. */
+  changes?: number;
+  /** The file it changed as it started, if it did. */
+  file?: FileSummary;
   /** Left out of the list of jobs (``listJobs``). */
   result?: {
     file: FileSummary;

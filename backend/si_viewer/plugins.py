@@ -132,10 +132,13 @@ class PluginContext:
         command: Sequence[str],
         on_result: Callable[[dict], dict] | None = None,
         cwd: str | Path | None = None,
+        on_message: Callable[[Job, dict], None] | None = None,
+        on_end: Callable[[Job], None] | None = None,
+        resumable: bool = False,
     ) -> Job:
         """Run ``command`` as a cancellable job (see ``JobManager.submit_process``)."""
         return self.app.state.jobs.submit_process(
-            f"{self.manifest.id}:{kind}", title, command, on_result, cwd
+            f"{self.manifest.id}:{kind}", title, command, on_result, cwd, on_message, on_end, resumable,
         )
 
 

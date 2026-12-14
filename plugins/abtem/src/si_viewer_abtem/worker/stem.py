@@ -10,7 +10,9 @@ detector (an image per segment).
 from __future__ import annotations
 
 import base64
+import json
 import math
+import sys
 
 # Probes per task at most, and the largest share of memory (bytes) a batch of
 # waves may hold, so that progress is fine-grained but batches stay small.
@@ -57,16 +59,124 @@ def _matrix_in_place(main, matrix, max_batch: int, start: float, span: float):
     return matrix.build(lazy=False, max_batch=max_batch)
 
 
-def _scanning(k: int, n: int) -> str:
-    return f"Scanning the probe ({k + 1} of {n})" if n > 1 else "Scanning the probe"
+def _scanning(k: int, n: int, i: int = 0, configs: int = 1) -> str:
+    """Progress: scan ``k`` of ``n`` (a sweep's), of phonon configuration ``i`` of ``configs``."""
+    parts = ([f"{k + 1} of {n}"] if n > 1 else []) + ([f"configuration {i + 1} of {configs}"] if configs > 1 else [])
+    return "Scanning the probe" + (f" ({', '.join(parts)})" if parts else "")
 
 
-def _averaged(sums: list, measured, n: int) -> list:
-    """The measurement of each lens: its sum over ``n`` phonon configurations, as ``measured``."""
-    return [
-        type(measured).from_array_and_metadata(total / n, axes_metadata=measured.axes_metadata, metadata=measured.metadata)
-        for total in sums
-    ]
+class _Sums:
+    """Each lens's scan summed over the phonon configurations, which are added in order."""
+
+    def __init__(self, lenses: int, start: float = 0.0, span: float = 1.0) -> None:
+        self.start, self.span = start, span  # its part of the progress
+        self.counts = [0] * lenses  # the configurations added
+        self.totals = [0.0] * lenses
+        self.measured = None
+
+    def wanted(self, i: int) -> list[int]:
+        """The lenses still without configuration ``i``."""
+        return [k for k, n in enumerate(self.counts) if n <= i]
+
+    def progress(self, configs: int) -> tuple[float, float]:
+        """Where the progress is, and what one scan adds to it."""
+        total = len(self.counts) * configs
+        return self.start + self.span * sum(self.counts) / total, self.span / total
+
+    def add(self, k: int, measured, array) -> None:
+        self.measured = measured
+        self.totals[k] = self.totals[k] + array
+        self.counts[k] += 1
+
+    def averaged(self) -> list:
+        """Each lens's measurement: its mean over the configurations."""
+        m = self.measured
+        return [
+            type(m).from_array_and_metadata(total / n, axes_metadata=m.axes_metadata, metadata=m.metadata)
+            for total, n in zip(self.totals, self.counts)
+        ]
+
+
+PIECES = "pieces"
+
+
+def _pieces(folder) -> dict:
+    """What an unfinished run has saved in ``folder``: {lens: (configurations
+    summed, file)}. A lens's newer sum is written before its older one goes."""
+    from pathlib import Path
+
+    out = {}
+    for path in Path(folder, PIECES).glob("*-*.npy"):
+        k, n = (int(x) for x in path.stem.split("-"))
+        if n > out.get(k, (0,))[0]:
+            out[k] = (n, path)
+    return out
+
+
+class _SavedSums(_Sums):
+    """``_Sums`` kept in the run's ``folder``, each lens's as soon as a
+    configuration is added: what is there when a run starts isn't computed
+    again, so that it goes on from where it was stopped."""
+
+    def __init__(self, lenses: int, folder, main, describe) -> None:
+        super().__init__(lenses)
+        from pathlib import Path
+
+        self.folder, self.main, self.describe = Path(folder), main, describe
+        (self.folder / PIECES).mkdir(exist_ok=True)
+        for k, (n, _) in _pieces(folder).items():
+            self.counts[k] = n
+
+    def add(self, k: int, measured, array) -> None:
+        import numpy as np
+
+        old = _pieces(self.folder).get(k)
+        total = np.asarray(array, np.float32) + (np.load(old[1]) if old else 0)
+        count = self.counts[k] + 1
+        # Written beside, then renamed: stopped at any moment, no file is half written.
+        writing, scan = self.folder / PIECES / "writing.tmp", self.folder / "scan.json"
+        if not scan.exists():
+            writing.write_text(json.dumps(self.describe(measured, total)), encoding="utf-8")
+            writing.replace(scan)
+        with open(writing, "wb") as f:
+            np.save(f, total)
+        writing.replace(self.folder / PIECES / f"{k:04d}-{count:04d}.npy")
+        if old:
+            try:
+                old[1].unlink()
+            except OSError:
+                pass  # being read (Windows): the newer one counts
+        self.counts[k] = count
+        self.main.emit(piece=[k, count])
+
+
+def _mean(folder, k: int):
+    """Lens ``k``'s scan as an unfinished run has it: the mean over the configurations done."""
+    import numpy as np
+
+    n, path = _pieces(folder)[k]
+    return np.load(path) / np.float32(n)
+
+
+def _locked(folder):
+    """The run's lock, held while this process lives: one process at a time
+    computes it, even if two copies of the app have it open."""
+    from pathlib import Path
+
+    f = open(Path(folder) / "lock", "a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise SystemExit("This run is already being computed") from None
+    return f
 
 
 def _gpu_batch(n_positions: int, gpts: tuple[int, int], free: int, most: int = GPU_BATCH) -> int:
@@ -75,53 +185,59 @@ def _gpu_batch(n_positions: int, gpts: tuple[int, int], free: int, most: int = G
     return int(max(1, min(by_memory, most, n_positions // GPU_TASKS)))
 
 
-def _multislice(main, request: dict, potential, scan, detector, lenses: list[dict]) -> list:
-    """The scan by multislice on the GPU, one for each of ``lenses``: one phonon
-    configuration at a time, each built once, with as many positions in a
-    batch as fit beside it. Returns a measurement per lens, averaged over the
-    configurations."""
+def _multislice(main, request: dict, potential, scan, detector, lenses: list[dict], sums) -> None:
+    """The scan by multislice, one for each of ``lenses``, added to ``sums``:
+    one phonon configuration at a time, each built once; on the GPU with as
+    many positions in a batch as fit beside it."""
     import abtem
-    import cupy
     import numpy as np
 
-    pool = cupy.get_default_memory_pool()
+    memory_errors, pool, workers = (), None, request["workers"]
+    if request.get("device") == "gpu":
+        import cupy
+
+        memory_errors, pool = cupy.cuda.memory.OutOfMemoryError, cupy.get_default_memory_pool()
     blocks = [block for _, _, block in potential.generate_blocks(1)]
     n_positions = int(np.prod(scan.shape))
-    sums = [0.0] * len(lenses)
     for i, block in enumerate(blocks):
-        start, span = 0.05 + 0.9 * i / len(blocks), 0.9 / len(blocks)
+        wanted = sums.wanted(i)
+        if not wanted:
+            continue
+        start, each = sums.progress(len(blocks))
+        span = each * len(wanted)
         block = block.item() if isinstance(block, np.ndarray) else block
         if not isinstance(block, abtem.PotentialArray):
-            block = main._compute(block.build(), 1, start, 0.1 * span, "Building the potential slices")
-        batch = _gpu_batch(n_positions, block.gpts, pool.get_limit() - pool.used_bytes())
-        part = 0.9 * span / len(lenses)
-        for k, lens in enumerate(lenses):
+            block = main._compute(block.build(), workers, start, 0.1 * span, "Building the potential slices")
+        batch = _gpu_batch(n_positions, block.gpts, pool.get_limit() - pool.used_bytes()) if pool else _batch(n_positions, block.gpts)
+        part = 0.9 * span / len(wanted)
+        for j, k in enumerate(wanted):
+            lens = lenses[k]
             probe = abtem.Probe(energy=request["energy"], semiangle_cutoff=lens["semiangle"], aberrations=_aberrations(lens))
             probe.grid.match(block)
             while True:
-                pool.free_all_blocks()
+                if pool:
+                    pool.free_all_blocks()
                 lazy = probe.scan(block, scan=scan, detectors=detector, max_batch=batch)
                 try:
-                    measured = main._compute(lazy, 1, start + 0.1 * span + k * part, part, _scanning(k, len(lenses)))
+                    measured = main._compute(lazy, workers, start + 0.1 * span + j * part, part, _scanning(k, len(lenses), i, len(blocks)))
                     break
-                except cupy.cuda.memory.OutOfMemoryError:
+                except memory_errors:
                     if batch == 1:
                         raise
                     batch //= 2
-            sums[k] = sums[k] + np.asarray(measured.array)
+            sums.add(k, measured, np.asarray(measured.array))
             del lazy
         del block
-    return _averaged(sums, measured, len(blocks))
 
 
-def _prism(main, request: dict, potential, scan, detector, lenses: list[dict]) -> list:
+def _prism(main, request: dict, potential, scan, detector, lenses: list[dict], sums) -> None:
     """The scan by PRISM (abTEM's SMatrix): the probe's plane waves taken
     through the potential once, then added up for every position and each of
     ``lenses`` (the waves are the widest one's, whose others are part of). Equal to
     multislice at ``interpolation`` 1. abTEM's ``SMatrix.scan`` gives the same
     but computes every phonon configuration at once, each with a matrix of
     its own in memory; here they take turns, and the waves and the positions
-    go in batches, so progress shows. Returns a measurement per lens."""
+    go in batches, so progress shows. Each lens's is added to ``sums``."""
     import abtem
     import dask
     import numpy as np
@@ -132,9 +248,12 @@ def _prism(main, request: dict, potential, scan, detector, lenses: list[dict]) -
     blocks = [block for _, _, block in potential.generate_blocks(1)]
     n_positions = int(np.prod(scan.shape))
     widest = max(lens["semiangle"] for lens in lenses)
-    sums = [0.0] * len(lenses)
     for i, block in enumerate(blocks):
-        start, span = 0.15 + 0.8 * i / len(blocks), 0.8 / len(blocks)
+        wanted = sums.wanted(i)
+        if not wanted:
+            continue
+        start, part = sums.progress(len(blocks))
+        span = part * len(wanted)
         block = block.item() if isinstance(block, np.ndarray) else block
         if not isinstance(block, abtem.PotentialArray):
             block = main._compute(block.build(), workers, start, 0.1 * span, "Building the potential slices")
@@ -145,7 +264,7 @@ def _prism(main, request: dict, potential, scan, detector, lenses: list[dict]) -
         # Sized to the potential's grid, as multislice's: the matrix itself is cropped to the angles kept.
         fixed = validate_detectors(detector, matrix.dummy_probes(downsample=False))[0]
         # A position costs about an eighth of a plane wave.
-        waves = span * len(matrix) / (len(matrix) + len(lenses) * n_positions / 8)
+        waves = span * len(matrix) / (len(matrix) + len(wanted) * n_positions / 8)
         max_batch = _batch(len(matrix), matrix.gpts)
         if request.get("device") == "gpu":
             built = _matrix_in_place(main, matrix, max_batch, start, waves)
@@ -165,18 +284,18 @@ def _prism(main, request: dict, potential, scan, detector, lenses: list[dict]) -
             return built.reduce(scan=part, detectors=fixed.copy(), ctf=ctf.copy(), max_batch_reduction=sums_batch)
 
         parts = [part.item() if isinstance(part, np.ndarray) else part for _, _, part in scan.generate_blocks((rows, -1))]
-        each = (span - waves) / len(lenses)
-        for k, lens in enumerate(lenses):
+        each = (span - waves) / len(wanted)
+        for j, k in enumerate(wanted):
+            lens = lenses[k]
             ctf = abtem.CTF(semiangle_cutoff=lens["semiangle"], energy=request["energy"], aberration_coefficients=_aberrations(lens))
             measured = main._compute(
                 # Interpolated, each thread copies the part of the matrix it needs: two at a time.
                 dask.delayed([dask.delayed(reduce)(part, ctf) for part in parts]), workers if factor == 1 else min(workers, 2),
-                start + waves + k * each, each, _scanning(k, len(lenses)),
+                start + waves + j * each, each, _scanning(k, len(lenses), i, len(blocks)),
             )
             # [..., x, y and the detector's two axes]: the parts are along x.
-            sums[k] = sums[k] + np.concatenate([np.asarray(m.array) for m in measured], axis=-4)
+            sums.add(k, measured[0], np.concatenate([np.asarray(m.array) for m in measured], axis=-4))
         del built
-    return _averaged(sums, measured[0], len(blocks))
 
 
 def _extent(scan) -> list[float]:
@@ -237,7 +356,9 @@ def stem(request: dict, main) -> dict:
     read and remove). With ``lenses`` (a CTF's sweep: each a dict of
     semiangle, defocus, cs, c5, c12, phi12) a scan is made with each, and the
     saved data have a leading axis, one per lens (the images too:
-    [detector, combination, x, y]). ``main``: the worker's module, for its potential."""
+    [detector, combination, x, y]); if it is ``resumable``, each scan is also
+    kept as it is made (``_SavedSums``), and those kept before aren't made
+    again. ``main``: the worker's module, for its potential."""
     from pathlib import Path
 
     import abtem
@@ -248,9 +369,11 @@ def stem(request: dict, main) -> dict:
         main.use_gpu()
         request = {**request, "workers": 1}  # one thread feeds the card
     folder = Path(request["folder"])
+    resumable = bool(request.get("resumable"))
+    lock = _locked(folder) if resumable else None  # noqa: F841 - held until this process ends
     tx, ty = request["tile"]
     crystal = main._potential(request, (tx, ty))
-    if not gpu and getattr(crystal, "num_configurations", 1) == 1:
+    if not gpu and not resumable and getattr(crystal, "num_configurations", 1) == 1:
         # Built once, instead of again for every batch of probes.
         crystal = main._compute(crystal.build(), request["workers"], 0.05, 0.1, "Building the potential slices")
 
@@ -278,10 +401,34 @@ def stem(request: dict, main) -> dict:
     gpts = tuple(int(n) for n in crystal.gpts)
     swept = "lenses" in request
     lenses = request["lenses"] if swept else [request]
-    if request.get("algorithm") == "prism":
-        measurements = _prism(main, request, crystal, scan, detector, lenses)
-    elif gpu:
-        measurements = _multislice(main, request, crystal, scan, detector, lenses)
+    scan_sampling = [float(s) for s in scan.sampling]
+
+    def described(array, step=None) -> dict:
+        """What the run's data is; ``array``: [(combination,) x, y, …]."""
+        return {
+            "shape": list(array.shape[-4:] if segmented else array.shape[-3:]),
+            "scan_sampling": scan_sampling,
+            # The scan's own size: with a sweep, the array's first axis is the combinations.
+            "scan_extent": _extent(scan),
+            **({} if segmented else {"step": step, "max_angle": float(step * array.shape[-1])}),
+            "positions": n_positions,
+            "gpts": list(gpts),
+            "abtem": abtem.__version__,
+        }
+
+    if resumable:
+        sums = _SavedSums(
+            len(lenses), folder, main,
+            lambda m, total: described(_scan_of(total, segmented), None if segmented else float(m.radial_sampling)),
+        )
+        (_prism if request.get("algorithm") == "prism" else _multislice)(main, request, crystal, scan, detector, lenses, sums)
+        array = np.stack([_scan_of(_mean(folder, k), segmented) for k in range(len(lenses))])
+        step = json.loads((folder / "scan.json").read_text(encoding="utf-8")).get("step")
+        return _finished(array, step, request, folder, described, segmented)
+    if request.get("algorithm") == "prism" or gpu:
+        sums = _Sums(len(lenses), *((0.05, 0.9) if gpu else (0.15, 0.8)))
+        (_prism if request.get("algorithm") == "prism" else _multislice)(main, request, crystal, scan, detector, lenses, sums)
+        measurements = sums.averaged()
     else:
         measurements = []
         for k, lens in enumerate(lenses):
@@ -293,66 +440,53 @@ def stem(request: dict, main) -> dict:
             ))
     if pixelated:  # (not with a sweep)
         return _pixelated_result(measurements[0], scan, folder, n_positions, gpts)
-    # [..., x, y, radial or ring, azimuthal (one bin) or segment]. Frozen phonons are
-    # averaged by abTEM; any other leading axes are averaged here.
-    arrays = [np.asarray(m.array, np.float32) for m in measurements]
-    arrays = [a.reshape((-1,) + a.shape[-4:]).mean(axis=0) for a in arrays]
-    array = np.stack(arrays) if swept else arrays[0]
-    if segmented:
-        return _segmented_result(array, scan, request, folder, n_positions, gpts)
-
-    array = array[..., 0]
-    scan_sampling = [float(s) for s in scan.sampling]
-    np.save(folder / "polar.npy", array)
-    step = float(measurements[0].radial_sampling)
-    max_angle = step * array.shape[-1]
-    # Images now only for detectors asked for with the run (usually none: they
-    # are generated from the polar data afterwards).
-    limits = [(d["inner"], min(d["outer"], max_angle)) for d in request.get("detectors", [])]
-    if limits:
-        images = _images(array, step, scan_sampling, limits, request.get("source_size", 0.0))
-        np.save(folder / "images.npy", np.stack(images))
-    return {
-        "shape": list(array.shape[-3:]),
-        "scan_sampling": scan_sampling,
-        # The scan's own size: with a sweep, the array's first axis is the combinations.
-        "scan_extent": _extent(scan),
-        "step": step,
-        "max_angle": float(max_angle),
-        "positions": n_positions,
-        "gpts": list(gpts),
-        "abtem": abtem.__version__,
-    }
+    arrays = [_scan_of(np.asarray(m.array, np.float32), segmented) for m in measurements]
+    step = None if segmented else float(measurements[0].radial_sampling)
+    return _finished(np.stack(arrays) if swept else arrays[0], step, request, folder, described, segmented)
 
 
-def _segmented_result(array, scan, request: dict, folder, n_positions: int, gpts) -> dict:
-    """A segmented detector's scan (``array``: [x, y, ring, segment], with a
-    leading combination axis for a sweep) saved: ``segments.npy`` (float32:
-    the share of the beam on each segment) and ``images.npy`` ([segment, x,
-    y], with the combination axis after segment; one image per segment, ring
-    by ring, blurred by the source size), for the caller to read."""
-    import abtem
+def _scan_of(array, segmented: bool):
+    """A scan from abTEM's array ([…, x, y, radial or ring, azimuthal (one
+    bin) or segment]): [x, y, radial], or [x, y, ring, segment]. Frozen
+    phonons are averaged by abTEM; any other leading axes are averaged here."""
+    array = array.reshape((-1,) + array.shape[-4:]).mean(axis=0)
+    return array if segmented else array[..., 0]
+
+
+def _finished(array, step, request: dict, folder, described, segmented: bool) -> dict:
+    """The run's data (``array``, its first axis the combinations with a
+    sweep) saved, with the images asked for; returns what it is (``described``)."""
     import numpy as np
 
-    np.save(folder / "segments.npy", array)
-    scan_sampling = [float(s) for s in scan.sampling]
-    source_size = request.get("source_size", 0.0)
+    out = described(array, step)
+    blur = request.get("source_size", 0.0)
+    if segmented:
+        np.save(folder / "segments.npy", array)
+        np.save(folder / "images.npy", np.stack(_segment_images(array, out["scan_sampling"], blur)))
+        return out
+    np.save(folder / "polar.npy", array)
+    # Images now only for detectors asked for with the run (usually none: they
+    # are generated from the polar data afterwards).
+    limits = [(d["inner"], min(d["outer"], out["max_angle"])) for d in request.get("detectors", [])]
+    if limits:
+        np.save(folder / "images.npy", np.stack(_images(array, step, out["scan_sampling"], limits, blur)))
+    return out
+
+
+def _segment_images(array, sampling, source_size: float = 0.0) -> list:
+    """An image per segment of a segmented detector's scan (``array``: [x, y,
+    ring, segment], with a leading combination axis for a sweep), ring by
+    ring: [x, y], or [combination, x, y], blurred by the source size."""
+    import numpy as np
+
     images = []
     for r in range(array.shape[-2]):
         for s in range(array.shape[-1]):
             image = np.ascontiguousarray(array[..., r, s])
             if source_size:
-                image = np.stack([_blur(f, scan_sampling, source_size) for f in image]) if image.ndim == 3 else _blur(image, scan_sampling, source_size)
+                image = np.stack([_blur(f, sampling, source_size) for f in image]) if image.ndim == 3 else _blur(image, sampling, source_size)
             images.append(image)
-    np.save(folder / "images.npy", np.stack(images))
-    return {
-        "shape": list(array.shape[-4:]),
-        "scan_sampling": scan_sampling,
-        "scan_extent": _extent(scan),
-        "positions": n_positions,
-        "gpts": list(gpts),
-        "abtem": abtem.__version__,
-    }
+    return images
 
 
 def _pixelated_result(measurement, scan, folder, n_positions: int, gpts) -> dict:
@@ -391,10 +525,19 @@ def integrate(request: dict) -> dict:
     """Annuli of a run's polar data (``polar``: .npy, [x, y, radial], or with
     a leading combination axis): ``limits`` is a list of [inner, outer] (mrad),
     blurred by the run's ``source_size`` (Å, if any). Returns the images
-    (float32 [x, y], or [combination, x, y]; base64) and their shape."""
+    (float32 [x, y], or [combination, x, y]; base64) and their shape. Of an
+    unfinished run: ``pieces`` (its folder) and ``frames`` (the combinations
+    wanted), each the mean of what it has so far; ``segmented``: an image per
+    segment instead of annuli."""
     import numpy as np
 
-    polar = np.load(request["polar"], mmap_mode="r")
+    if "pieces" in request:
+        segmented = bool(request.get("segmented"))
+        polar = np.stack([_scan_of(_mean(request["pieces"], k), segmented) for k in request["frames"]])
+        if segmented:
+            return _encode(_segment_images(polar, request["sampling"], request.get("source_size", 0.0)))
+    else:
+        polar = np.load(request["polar"], mmap_mode="r")
     return _encode(_images(polar, request["step"], request["sampling"], request["limits"], request.get("source_size", 0.0)))
 
 

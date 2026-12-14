@@ -684,6 +684,8 @@ def open_project(
             for k in FIELDS:
                 if k not in ("id", "file_id") and k in rec:  # fields added since keep their defaults
                     setattr(ds, k, rec[k])
+            if (ds.plugin or {}).get("run"):
+                ds.plugin["run"]["state"] = "interrupted"  # it was under way when saved
             ds.quantities = quantities
             if rec.get("backing") and not stored:
                 _restore_axes(ds, rec.get("axes"))

@@ -39,6 +39,11 @@ class Job:
     created: float = field(default_factory=time.time)
     started: float | None = None
     finished: float | None = None
+    # What it has done so far is kept: cancelling it only interrupts it.
+    resumable: bool = False
+    # Counts the times it changed the datasets while running: clients fetch them again.
+    changes: int = 0
+    _on_end: Callable[["Job"], None] | None = field(default=None, repr=False)
     _cancel: threading.Event = field(default_factory=threading.Event, repr=False)
     # A job run as a separate process: killed when cancelled.
     _process: subprocess.Popen | None = field(default=None, repr=False)
@@ -74,6 +79,7 @@ class Job:
             "id": self.id, "kind": self.kind, "title": self.title, "status": self.status,
             "progress": self.progress, "message": self.message, "error": self.error,
             "created": self.created, "started": self.started, "finished": self.finished,
+            "resumable": self.resumable, "changes": self.changes,
         }
         if with_result:
             out["result"] = self.result
@@ -111,14 +117,20 @@ class JobManager:
         command: Sequence[str],
         on_result: Callable[[dict], dict] | None = None,
         cwd: str | Path | None = None,
+        on_message: Callable[[Job, dict], None] | None = None,
+        on_end: Callable[[Job], None] | None = None,
+        resumable: bool = False,
     ) -> Job:
         """Run ``command`` as a job in its own process.
 
         It writes JSON lines to stdout: ``{"progress": 0.4, "message": "…"}``
         as it goes and ``{"result": {…}}`` at the end; other lines are ignored.
         ``on_result`` turns that result into the job's. Cancelling kills it.
+        ``on_message`` is given every message as it comes; ``on_end`` is
+        called if the job stops without a result (cancelled or failed,
+        ``job.error``), before its status says so.
         """
-        job = Job(id=uuid.uuid4().hex[:10], kind=kind, title=title)
+        job = Job(id=uuid.uuid4().hex[:10], kind=kind, title=title, resumable=resumable, _on_end=on_end)
         self.jobs[job.id] = job
 
         def run() -> None:
@@ -126,6 +138,7 @@ class JobManager:
                 job.status, job.finished = "cancelled", time.time()
                 return
             job.status, job.started = "running", time.time()
+            status = "failed"
             try:
                 with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as stderr:
                     process = subprocess.Popen(
@@ -149,23 +162,28 @@ class JobManager:
                             job.message = msg["message"]
                         if isinstance(msg.get("result"), dict):
                             result = msg["result"]
+                        if on_message:
+                            on_message(job, msg)
                     code = process.wait()
                     if job._cancel.is_set():
-                        job.status = "cancelled"
+                        status = "cancelled"
                     elif code != 0:
                         stderr.seek(0)
                         lines = [x for x in stderr.read().splitlines() if x.strip()]
-                        job.status = "failed"
                         job.error = lines[-1] if lines else f"Process exited with code {code}"
                     else:
                         job.result = on_result(result) if on_result else result
-                        job.progress, job.status = 1.0, "done"
+                        job.progress, status = 1.0, "done"
             except Exception as e:  # reported to the client
-                job.status, job.error = "failed", str(e) or type(e).__name__
+                job.error = str(e) or type(e).__name__
                 traceback.print_exc()
+                if job._process is not None:
+                    _kill(job._process)
             finally:
                 job._process = None
-                job.finished = time.time()
+                if status != "done":
+                    self._ended(job)
+                job.status, job.finished = status, time.time()
 
         self._process_executor.submit(run)
         return job
@@ -196,10 +214,20 @@ class JobManager:
         self._executor.submit(run)
         return job
 
+    @staticmethod
+    def _ended(job: Job) -> None:
+        """Tell who started ``job`` that it stopped without a result."""
+        if job._on_end is not None:
+            try:
+                job._on_end(job)
+            except Exception:  # the job's own end must be recorded all the same
+                traceback.print_exc()
+
     def cancel(self, job_id: str) -> Job:
         job = self.jobs[job_id]
         job._cancel.set()
         if job.status == "queued":
+            self._ended(job)
             job.status, job.finished = "cancelled", time.time()
         if (process := job._process) is not None:
             _kill(process)
